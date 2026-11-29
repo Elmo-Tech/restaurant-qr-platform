@@ -7,6 +7,14 @@ The platform team (not restaurant staff) curates product photos through the Next
 
 The library supports five suitable sectors: RESTAURANT, CAFE, SWEETS, BUTCHER, HOME_FOOD. Each picture also has a human-verified presentation: RAW, COOKED or READY_TO_SERVE. These classifications are independent from its canonical food Tags. A photo of raw beef for a butcher and a cooked beef dish for a restaurant may share BEEF but must never be treated as interchangeable. A restaurant may also offer raw food; business type alone cannot determine a photo's preparation.
 
+## Owner-approved taxonomy amendment (2026-11-29)
+
+The preceding sector/presentation description and original admin workflow below are legacy behavior during the staged migration, not the target UX. The target is a global, seed-managed Group -> Category -> optional Subcategory hierarchy with multilingual AR/EN/IT labels and stable codes. Groups are organizational only; no taxonomy CRUD or management screen. An image belongs to at most one category and one valid child subcategory. Group is derived from Category. Category may be null during migration (unclassified); future publication must enforce a valid classification and canonical tags. Presentation values become the canonical `RAW`, `COOKED` and `READY_TO_SERVE` tags; `UNSPECIFIED` adds no tag. Never infer preparation from a protein or a related tag.
+
+The target UI has search, group/category/subcategory/tag/status filters, the existing tag dictionary, image editing and bulk operations. Approve-and-publish becomes one explicit atomic operation with actor/time audit; archival keeps existing files and restores to Draft. Safe permanent deletion of unused images, if implemented, must prove no product references and respect shared storage. No source or licensing input fields are introduced. Existing provenance and authorized sourcing requirements are unchanged. Product-image assignment, menu import integration and automatic matching remain out of scope.
+
+Milestone 1 adds nullable taxonomy relations, seeded labels, presentation tags and a deterministic read-only backfill planner. It does not edit any asset, change a status, remove the legacy columns/checks, or expose the new UI/API. The legacy publish path remains active until later milestones replace all relevant writers and readers. This staged checkpoint is not a complete feature or a deployment candidate by itself. See `FOOD_IMAGE_TAXONOMY_PHASE1.md` for isolated verification and data-preservation rules.
+
 ## Storage and database
 Image bytes live in the existing Docker uploads volume; PostgreSQL stores an opaque /media path, hash, file metadata, review and publication status. The isolated, additive models are FoodTag, FoodTagAlias, FoodTagRelation, FoodImageAsset and FoodImageTag.
 

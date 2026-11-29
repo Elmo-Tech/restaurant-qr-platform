@@ -1776,6 +1776,8 @@ The owner explicitly removed source/copyright/usage-rights input fields from the
 
 Implementation contract: `docs/01-domain/PLATFORM_FOOD_IMAGE_LIBRARY_SPEC.md`. Future restaurant image selection and menu-import integration require separate design/approval before implementation.
 
+**Amendment (2026-11-29, owner-approved scope; implementation in progress on `feat/food-library-taxonomy-lifecycle`).** Replace the library's sector and presentation classification with seed-managed `Group -> Category -> Subcategory` plus canonical tags. Groups organize the library only, never constrain a Restaurant's business type or eligibility. No taxonomy management UI or CRUD endpoints; only a future authenticated read-only taxonomy endpoint. Keep the existing tag dictionary. Replace separate review and publish actions with a single explicit, atomic approve-and-publish action in a later milestone; retain approval audit, Draft/Published/Archived states and safe archival/deletion. Do not add source/license fields to the UI. Historical source records and authorized sourcing rules remain unchanged. Legacy image migration preserves IDs, files, hashes, tags, statuses and historical review data; ambiguous images require manual classification and no Draft is automatically published. The first milestone is additive schema, seed and read-only migration planning. Legacy fields and checks remain until all writers/importers, API and UI are updated safely. No live migration/seed/backfill, merge or deploy without separate approval.
+
 ---
 
 ### DEC-074 — Product Add-ons and Size Add-ons, with separate Product / Size presets (2026-11-21)

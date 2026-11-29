@@ -1,8 +1,8 @@
 /**
  * Curated, platform-wide FOOD vocabulary (not restaurant category names).
  * One code per concept; ar/en/it are carefully reviewed labels, not machine-translated aliases.
- * Avoid ambiguous synonyms: plain "meat"/"لحم" is NOT beef, and "raw" is a Presentation State.
- * The seed CLI never guesses image state or suitable business sector from these tags.
+ * Avoid ambiguous synonyms: plain "meat"/"لحم" is NOT beef, and raw/cooked describe presentation, not ingredients.
+ * Presentation tags do not prove the contents of an image; human review remains necessary.
  */
 export interface FoodTagSeed {
   code: string;
@@ -344,6 +344,9 @@ GINGER|زنجبيل|Ginger|Zenzero|||
 SAFFRON|زعفران|Saffron|Zafferano|||
 `,
   PREPARATION: String.raw`
+RAW|نيء|Raw|Crudo|ني|Uncooked|Non cotto
+COOKED|مطبوخ|Cooked|Cotto|مطهي||Cucinato
+READY_TO_SERVE|جاهز للتقديم|Ready to serve|Pronto da servire|||
 GRILLED|مشوي|Grilled|Alla griglia|مشوية|Grill|Grigliato
 FRIED|مقلي|Fried|Fritto|مقلية||
 DEEP_FRIED|غزير الزيت|Deep fried|Fritto in immersione|مقلي عميق||

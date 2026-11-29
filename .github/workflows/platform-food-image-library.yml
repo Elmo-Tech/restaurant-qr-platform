@@ -7,6 +7,8 @@ on:
       - 'apps/api/prisma/**'
       - 'apps/api/src/platform/**'
       - 'apps/api/scripts/seed-food-tags.ts'
+      - 'apps/api/scripts/seed-food-taxonomy.ts'
+      - 'scripts/check-food-taxonomy-ci.cjs'
       - 'apps/api/scripts/import-food-images.ts'
       - 'apps/api/scripts/prepare-owner-approved-food-images.ts'
       - 'apps/api/scripts/import-reviewed-local-food-images.ts'
@@ -34,16 +36,16 @@ jobs:
         env:
           POSTGRES_USER: wayta_library_ci
           POSTGRES_PASSWORD: library_ci_only
-          POSTGRES_DB: wayta_library_scratch
+          POSTGRES_DB: wayta_library_scratch_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U wayta_library_ci -d wayta_library_scratch"
+          --health-cmd "pg_isready -U wayta_library_ci -d wayta_library_scratch_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
     env:
       NODE_ENV: test
-      DATABASE_URL: postgresql://wayta_library_ci:library_ci_only@127.0.0.1:5432/wayta_library_scratch?schema=public
+      DATABASE_URL: postgresql://wayta_library_ci:library_ci_only@127.0.0.1:5432/wayta_library_scratch_test?schema=public
       CORS_ORIGIN: http://localhost:3000
       PLATFORM_ORIGIN: http://localhost:3001
       NEXT_PUBLIC_API_URL: http://localhost:3001
@@ -57,7 +59,17 @@ jobs:
       - run: npm ci
       - run: npm run db:validate
       - run: npm run db:generate
-      - name: Apply forward-only migration chain to disposable PostgreSQL 18
+      - name: Apply legacy migrations and create pre-taxonomy fixtures
+        shell: bash
+        run: |
+          migration=apps/api/prisma/migrations/20261201100000_food_image_taxonomy_foundation
+          temporary="$(mktemp -d)"
+          mv "$migration" "$temporary/"
+          trap 'mv "$temporary/20261201100000_food_image_taxonomy_foundation" "$migration"; rmdir "$temporary"' EXIT
+          npm exec --workspace=apps/api -- prisma migrate deploy
+          npm run seed:food-tags --workspace=apps/api -- --apply
+          node scripts/check-food-taxonomy-ci.cjs legacy
+      - name: Apply forward-only taxonomy migration to disposable PostgreSQL 18
         run: npm exec --workspace=apps/api -- prisma migrate deploy
       - name: Validate large trilingual seed without writing
         run: npm run seed:food-tags --workspace=apps/api
@@ -108,8 +120,18 @@ jobs:
             await db.end();
           })().catch(e => { console.error(e); process.exitCode = 1; });
           NODE
-      - name: Unit tests for matching, multi-sector safety, review and publication
-        run: npm exec --workspace=apps/api -- jest --runInBand food-tag-matcher.spec.ts food-library.service.spec.ts food-tag-dictionary.service.spec.ts
+      - name: Verify taxonomy seed, legacy constraints and read-only migration plan
+        env:
+          WAYTA_FOOD_TAXONOMY_DEV_APPLY: '1'
+        run: |
+          npm run seed:food-taxonomy --workspace=apps/api
+          npm run seed:food-taxonomy --workspace=apps/api -- --apply-seed --expected-database-name wayta_library_scratch_test
+          node scripts/check-food-taxonomy-ci.cjs seeded
+          npm run seed:food-taxonomy --workspace=apps/api -- --apply-seed --expected-database-name wayta_library_scratch_test
+          npm run --silent seed:food-taxonomy --workspace=apps/api -- --plan-existing --expected-database-name wayta_library_scratch_test > "$RUNNER_TEMP/wayta-food-plan.json"
+          node scripts/check-food-taxonomy-ci.cjs verify
+      - name: Unit tests for taxonomy, matching, multi-sector safety, review and publication
+        run: npm exec --workspace=apps/api -- jest --runInBand food-taxonomy-catalog.spec.ts food-tag-matcher.spec.ts food-library.service.spec.ts food-tag-dictionary.service.spec.ts
       - name: Validate Food Image Importer offline DRY RUN
         run: npm run import:food-images --workspace=apps/api -- --manifest docs/01-domain/food-image-import.example.json
       - name: ISO Republic Latte pilot manifest offline DRY RUN (unapproved)
