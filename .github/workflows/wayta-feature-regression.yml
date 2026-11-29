@@ -312,9 +312,9 @@ jobs:
           'src/app/staff/restaurants/[restaurantId]/settings/languages/LanguagesWorkspace.tsx'
 
   tables-browser:
-    # The T1 and T2 runners use a local API fixture, not a real Backend or database.
+    # Tables runners use a local API fixture, not a real Backend or database.
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -337,6 +337,11 @@ jobs:
         env:
           K2_SKIP_BROWSER_INSTALL: '1'
         run: bash apps/web/e2e/tables-t2/run.sh tables.spec.cjs
+      - name: Tables T3 responsive session detail
+        if: ${{ !cancelled() }}
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+        run: bash apps/web/e2e/tables-t3/run.sh tables.spec.cjs
       - name: Keep the browser run logs, traces and RTL / LTR screenshots
         if: always()
         uses: actions/upload-artifact@v4

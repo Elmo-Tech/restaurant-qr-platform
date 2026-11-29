@@ -377,10 +377,12 @@ for (const locale of ['ar', 'en']) {
       const box = await panel.boundingBox();
       if (width < 640) {
         expect(Math.round(box.width)).toBe(width);
-      } else if (ar) {
-        expect(Math.round(box.x)).toBe(0); // RTL: the panel opens from the left (inline end)
       } else {
-        expect(Math.round(box.x + box.width)).toBe(width); // LTR: from the right
+        // T3: sufficient workspace uses an inline split, at the inline end of the grid.
+        await expect(panel).not.toHaveAttribute('aria-modal', 'true');
+        const gridBox = await page.getByTestId('tables-grid').boundingBox();
+        if (ar) expect(box.x + box.width).toBeLessThanOrEqual(gridBox.x + 1);
+        else expect(gridBox.x + gridBox.width).toBeLessThanOrEqual(box.x + 1);
       }
       expect(await noOverflow(page)).toBe(true);
       const shots = path.join(process.env.K2_ARTIFACTS, 'screenshots');

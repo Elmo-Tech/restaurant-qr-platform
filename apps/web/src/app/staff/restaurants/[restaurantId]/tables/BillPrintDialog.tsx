@@ -10,6 +10,7 @@ import { describeError } from '../../../../../lib/menu/error-message';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 import * as sessionsApi from '../../../../../lib/table-sessions/api';
 import type { SessionSummaryDocument } from '../../../../../lib/table-sessions/types';
+import { trapDialogTab } from './trapDialogTab';
 import {
   SessionBillPrintPortal,
   SessionBillView,
@@ -38,6 +39,7 @@ export function BillPrintDialog({
   const [error, setError] = useState<string | null>(null);
   const [paper, setPaper] = useState<BillPaper>('receipt');
   const closeRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -45,15 +47,21 @@ export function BillPrintDialog({
   });
 
   useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault();
         onCloseRef.current();
+      } else if (panelRef.current) {
+        trapDialogTab(event, panelRef.current);
       }
     }
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      if (opener?.isConnected && opener !== document.body) opener.focus();
+    };
   }, []);
 
   useEffect(() => {
@@ -85,8 +93,10 @@ export function BillPrintDialog({
         <div className="absolute inset-0 bg-foreground/45" onClick={onClose} aria-hidden="true" />
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-0 sm:p-6">
           <div
+            ref={panelRef}
             role="dialog"
             aria-modal="true"
+            tabIndex={-1}
             aria-labelledby="bill-dialog-title"
             className="pointer-events-auto flex h-full w-full flex-col bg-card shadow-xl sm:h-auto sm:max-h-[calc(100vh-48px)] sm:max-w-[860px] sm:rounded-xl"
           >
