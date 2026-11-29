@@ -1,0 +1,50 @@
+$ node -v
+v24.15.0
+✔ the floating button is not rendered on the Dashboard root or on Tables, at any width (1.243916ms)
+✔ the floating button keeps its existing behavior on every other route (0.197791ms)
+✔ the Dashboard keeps its single existing header entry (no duplicate), gated exactly as before (0.59ms)
+✔ Tables offers the same guest-menu entry in its existing header, after the page actions (0.182667ms)
+✔ Table cards are untouched by the fix (0.082333ms)
+✔ branch and status switches immediately invalidate an in-flight history response (17.468167ms)
+✔ failed reconciliation after an uncertain order write disables actions until a successful read (2.197542ms)
+✔ unknown close outcome and failed read cannot cause a duplicate close (0.981541ms)
+✔ late retry results cannot replace newer session truth (0.670834ms)
+✔ a stale branch board disables session and order actions even with fresh session detail (0.550958ms)
+✔ a session from another branch cannot be mutated from the selected board (0.653959ms)
+✔ read-only capabilities are passed to rounds and do not expose session close (0.983167ms)
+✔ ReadErrorAlert retries a read once at a time and keeps Retry focusable (0.654417ms)
+✔ Orders list: initial failure and failed refresh are distinguished, loaded orders are kept (0.212458ms)
+✔ Orders branch change clears the previous scope error so loading is visible (0.101625ms)
+✔ Order detail read failure offers Retry (a read) inside an accessible dialog (0.191833ms)
+✔ detail dialog: focus moves in, Tab/Shift+Tab are trapped, Escape closes (0.116583ms)
+✔ closing the detail returns focus to the Order card that opened it (0.111291ms)
+✔ ORDER_STATUS_CHANGED keeps its explanation and re-reads without repeating the transition (0.172542ms)
+✔ a failed conflict re-read keeps stale mutating actions disabled (0.09525ms)
+✔ a late transition response cannot overwrite or re-open a different Order detail (0.078459ms)
+✔ late Order detail responses cannot replace a closed or newer Order (0.601916ms)
+✔ Tables board: silent refresh failure keeps the last board and labels it out of date (0.182083ms)
+✔ Tables list failure keeps its Retry, now with a localized title (0.138458ms)
+✔ Retry never targets a table-session or order write (0.302042ms)
+✔ new error copy exists in English and Arabic (0.143208ms)
+✔ no new Backend capability: the grid uses only the existing table and session reads / writes (1.287584ms)
+✔ attention data comes only from the board: pending orders, never invented ready counts or payment states (0.420417ms)
+✔ touched inline Arabic / English messages now live in the i18n resources (0.168708ms)
+✔ T1 safeguards are preserved around the new grid (0.114875ms)
+✔ polling never moves cards under someone using the grid (0.141958ms)
+✔ session lifecycle, QR ordering and table availability render as separate facts (0.069791ms)
+✔ groups come from session state first, then table availability and ordering (0.714042ms)
+✔ the attention order puts pending tables first, then by group and natural table number (0.920333ms)
+✔ the order inside a group never depends on counts or time, so a refresh of the same situation is identical (0.075583ms)
+✔ table numbers sort naturally, including Arabic-Indic digits and mixed labels (0.283125ms)
+✔ search matches the table number, ignoring case, spaces and Arabic-Indic digits (0.092667ms)
+✔ filters and counts are accurate: open = every open session; the rest are exact groups; no board row = all only (0.210583ms)
+✔ the pending summary counts tables and the orders the board reports, nothing invented (0.074083ms)
+✔ a held order keeps positions, drops tables that left and appends new ones in attention order (0.09375ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 211.578417
