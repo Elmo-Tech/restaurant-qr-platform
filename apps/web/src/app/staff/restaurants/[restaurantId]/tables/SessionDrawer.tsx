@@ -66,7 +66,7 @@ export function SessionDrawer({
   boardFresh: boolean;
   isBoardFresh: () => boolean;
   onMutationStart: () => boolean;
-  onMutationEnd: () => void;
+  onMutationEnd: (drawerIsCurrent: boolean) => void;
   /** The Membership's permission keys: only the order actions they allow are offered (the Backend enforces). */
   permissions: string[];
   canViewOrders: boolean;
@@ -245,7 +245,7 @@ export function SessionDrawer({
         setActionError(describeError(error));
       }
     } finally {
-      onMutationEnd();
+      onMutationEnd(isCurrent());
       if (isCurrent()) {
         mutationRef.current = false;
         setIsSubmitting(false);
@@ -297,7 +297,7 @@ export function SessionDrawer({
       });
       await load();
     } finally {
-      onMutationEnd();
+      onMutationEnd(isCurrent());
       if (isCurrent()) {
         mutationRef.current = false;
         setBusyOrderId(null);

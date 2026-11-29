@@ -25,9 +25,15 @@ T4 tests cover Arabic RTL and English LTR, phone and desktop, READY emphasis and
 
 Screenshots: [English desktop READY](t4-en-1920-ready.png), [Arabic phone READY](t4-ar-360-ready.png), [English recovered SERVED](t4-en-recovered-served.png).
 
+## Review follow-up: return during a pending write
+
+The original implementation reproduced a race: returning to session A before its pending mutation settled allowed a pre-settlement detail read to survive after the board refreshed. The [pre-fix regression log](return-race-before-fix.txt) shows that no post-settlement session detail read was issued. The targeted fix invalidates a replacement drawer's old/in-flight read after the abandoned mutation settles, requiring a new authoritative read before actions are enabled.
+
+The Node 24 [focused recovery run](return-race-node24.txt) passed 3 cases: success, a committed write with a 503 unknown outcome and failed recovery followed by Retry, and a late pre-settlement READY response arriving after the fresh SERVED response. All require one guarded write and no stale READY action. The Orders link is now clicked in English desktop and Arabic mobile, with minimal stubbed Orders list and detail responses. The full combined `bash apps/web/e2e/tables-t4/run.sh` run passed 10 tests under Node 24 ([log](t4-review-node24.txt)); the T4 CI step runs all T4 specs, including these additions. The 44 focused Node tests, web typecheck and focused source/browser lint were also rerun successfully. Initial navigation fixture runs encountered cold Next dev compilation / Fast Refresh and a fixture synchronization issue; the passing run warms the destination first. The late-read fixture was adjusted for concurrent StrictMode reads before the final passing run.
+
 ## Limitations
 
-- The in-memory browser stub does not prove real Backend authorization, tenant/branch isolation, database concurrency or transport behavior. The stub lacks Orders endpoints: the browser test checks the exact existing deep-link URL but does not navigate to a real Orders detail.
+- The in-memory browser stub does not prove real Backend authorization, tenant/branch isolation, database concurrency or transport behavior. Orders navigation is exercised against minimal browser-stubbed Orders list/detail responses, not a real Backend.
 - Browser testing was Chromium only; physical devices, Safari/WebKit, screen readers, text zoom and formal accessibility compliance were not tested. The T1–T3 evidence limitations remain applicable.
 - The first attempted T4 browser run used Node 26; it was rerun successfully on Node 24 as recorded above. Initial lint attempts used an incorrect executable path and then the wrong working directory; corrected focused source and browser-suite lint commands passed.
-- No backend, API, schema, dependency or deployment changes were made. CI on the T4 PR must still complete independently.
+- No backend, API, schema, dependency or deployment changes were made. CI on each T4 PR head must still complete independently.
