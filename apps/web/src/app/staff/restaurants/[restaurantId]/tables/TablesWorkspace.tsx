@@ -61,6 +61,8 @@ export interface TablesWorkspaceProps {
   sessionCaps: SessionCapabilities;
   /** The Membership's permission keys: the session panel offers only the order actions they allow (UX only). */
   permissions: string[];
+  /** Orders page permission and package entitlement, resolved from the Membership. */
+  canViewOrders: boolean;
   /** The Restaurant's saved QR appearance, applied to the table QR panel. */
   qrStyle: QrStyle;
   /** Restaurant logo path (drawn in the QR center when the style asks for it). */
@@ -104,6 +106,7 @@ export function TablesWorkspace({
   webOrigin,
   sessionCaps,
   permissions,
+  canViewOrders,
   qrStyle,
   logoAssetPath,
   initialSessionId = null,
@@ -141,6 +144,7 @@ export function TablesWorkspace({
   const [openTarget, setOpenTarget] = useState<TableRow | null>(null);
   const [isOpening, setIsOpening] = useState(false);
   const [isDrawerMutating, setIsDrawerMutating] = useState(false);
+  const [drawerReadRevision, setDrawerReadRevision] = useState(0);
   const [openError, setOpenError] = useState<string | null>(null);
   const [pastTable, setPastTable] = useState<{ id: string; tableNumber: string } | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
@@ -1048,7 +1052,7 @@ export function TablesWorkspace({
       {drawerTarget ? (
         <div ref={detailPaneRef} data-testid="tables-detail-pane" className={splitAvailable ? "sticky top-4 h-[calc(100vh-5rem)] min-h-[24rem] w-[min(48%,32rem)] shrink-0" : ""}>
         <SessionDrawer
-          key={`${selectedBranchId}:${drawerTarget.id}:${drawerTarget.intent ?? ''}`}
+          key={`${selectedBranchId}:${drawerTarget.id}:${drawerTarget.intent ?? ''}:${drawerReadRevision}`}
           presentation={splitAvailable ? "split" : "modal"}
           boardFresh={boardFresh}
           boardBranchId={selectedBranchId}
@@ -1062,8 +1066,11 @@ export function TablesWorkspace({
             setIsBoardLoading(true);
             return true;
           }}
-          onMutationEnd={() => {
+          onMutationEnd={(drawerIsCurrent) => {
             if (!mountedRef.current || scopeRef.current !== renderScope) return;
+            // A replacement drawer may have read before this write settled. Discard
+            // that read (including any still in flight) and reconcile after settlement.
+            if (!drawerIsCurrent) setDrawerReadRevision((revision) => revision + 1);
             drawerMutationRef.current = false;
             setIsDrawerMutating(false);
             if (selectedBranchRef.current) void loadBoard(selectedBranchRef.current, { silent: true });
@@ -1077,6 +1084,7 @@ export function TablesWorkspace({
           }}
           caps={sessionCaps}
           permissions={permissions}
+          canViewOrders={canViewOrders}
           intent={drawerTarget.intent}
           onClose={() => setDrawerTarget(null)}
         />

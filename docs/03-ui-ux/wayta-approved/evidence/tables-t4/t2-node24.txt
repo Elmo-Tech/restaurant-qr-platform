@@ -1,0 +1,35 @@
+Tables route compiled in 103s (HTTP 200).
+
+Running 27 tests using 1 worker
+
+(node:15245) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 apps/web/e2e/tables-t2/tables.spec.cjs:59:3 › attention-first crowded grid › pending tables lead, then open sessions, available, ordering closed and inactive, each in natural number order (5.4s)
+  ✓   2 apps/web/e2e/tables-t2/tables.spec.cjs:95:3 › attention-first crowded grid › filters, counts and search stay accurate and agree with what is shown (5.9s)
+  ✓   3 apps/web/e2e/tables-t2/tables.spec.cjs:132:3 › polling keeps positions safe › a new pending order moves its table up on the next refresh when nobody is using the grid (4.6s)
+  ✓   4 apps/web/e2e/tables-t2/tables.spec.cjs:142:3 › polling keeps positions safe › with focus in the grid a refresh updates card content but not positions, and the action reaches the intended table (5.8s)
+  ✓   5 apps/web/e2e/tables-t2/tables.spec.cjs:170:3 › polling keeps positions safe › pointer activity over the grid holds positions; they update a few seconds after it stops (5.3s)
+  ✓   6 apps/web/e2e/tables-t2/tables.spec.cjs:206:3 › branch context › switching branch moves context, counts, attention and filter to the new branch (11.7s)
+  ✓   7 apps/web/e2e/tables-t2/tables.spec.cjs:223:3 › branch context › a member with one branch still sees which branch the grid shows (4.7s)
+  ✓   8 apps/web/e2e/tables-t2/tables.spec.cjs:231:3 › permissions › read-only: attention order and pending visibility, no mutating action, a view-only note, no request (6.0s)
+  ✓   9 apps/web/e2e/tables-t2/tables.spec.cjs:247:3 › permissions › without session access: tables and QR only, natural order, no session data or filters (5.0s)
+  ✓  10 apps/web/e2e/tables-t2/tables.spec.cjs:264:3 › loading, empty, failed, stale and view-only states › the grid waits for the first board read instead of showing cards that then jump (4.6s)
+  ✓  11 apps/web/e2e/tables-t2/tables.spec.cjs:272:3 › loading, empty, failed, stale and view-only states › a branch without tables shows the empty state with its create action (4.7s)
+  ✓  12 apps/web/e2e/tables-t2/tables.spec.cjs:279:3 › loading, empty, failed, stale and view-only states › a failed table list offers a read-only Retry (5.0s)
+  ✓  13 apps/web/e2e/tables-t2/tables.spec.cjs:288:3 › loading, empty, failed, stale and view-only states › a failed first board read shows tables without session data or actions; Retry restores attention order (5.2s)
+  ✓  14 apps/web/e2e/tables-t2/tables.spec.cjs:299:3 › loading, empty, failed, stale and view-only states › a stale board keeps the last attention view for reference without mutating actions (4.8s)
+  ✓  15 apps/web/e2e/tables-t2/tables.spec.cjs:311:3 › loading, empty, failed, stale and view-only states › table ordering switched off: table QRs read as a view-only menu, distinct from ordering closed (6.9s)
+  ✓  16 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › ar at 360px: crowded grid, direction, columns and no overflow (4.4s)
+  ✓  17 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › ar at 390px: crowded grid, direction, columns and no overflow (4.9s)
+  ✓  18 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › ar at 768px: crowded grid, direction, columns and no overflow (5.0s)
+  ✓  19 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › ar at 1024px: crowded grid, direction, columns and no overflow (5.6s)
+  ✓  20 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › ar at 1365px: crowded grid, direction, columns and no overflow (5.7s)
+  ✓  21 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › ar at 1920px: crowded grid, direction, columns and no overflow (5.0s)
+  ✓  22 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › en at 360px: crowded grid, direction, columns and no overflow (6.5s)
+  ✓  23 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › en at 390px: crowded grid, direction, columns and no overflow (5.0s)
+  ✓  24 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › en at 768px: crowded grid, direction, columns and no overflow (5.5s)
+  ✓  25 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › en at 1024px: crowded grid, direction, columns and no overflow (10.3s)
+  ✓  26 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › en at 1365px: crowded grid, direction, columns and no overflow (5.3s)
+  ✓  27 apps/web/e2e/tables-t2/tables.spec.cjs:325:5 › en at 1920px: crowded grid, direction, columns and no overflow (5.8s)
+
+  27 passed (4.3m)

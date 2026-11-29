@@ -1,0 +1,18 @@
+Tables route compiled in 92s (HTTP 200).
+
+Running 10 tests using 1 worker
+
+(node:17927) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 apps/web/e2e/tables-t4/mutation-recovery.spec.cjs:15:2 › returning to a pending order reconciles success before another mutation (5.6s)
+  ✓   2 apps/web/e2e/tables-t4/mutation-recovery.spec.cjs:15:2 › returning to a pending order reconciles unknown before another mutation (5.4s)
+  ✓   3 apps/web/e2e/tables-t4/mutation-recovery.spec.cjs:15:2 › returning to a pending order reconciles late-read before another mutation (5.5s)
+  ✓   4 apps/web/e2e/tables-t4/orders-navigation.spec.cjs:14:3 › en: READY round opens its actual Orders detail (8.6s)
+  ✓   5 apps/web/e2e/tables-t4/orders-navigation.spec.cjs:14:3 › ar: READY round opens its actual Orders detail (7.3s)
+  ✓   6 apps/web/e2e/tables-t4/tables.spec.cjs:36:3 › en: READY is distinct from SERVED at 1920px (5.0s)
+  ✓   7 apps/web/e2e/tables-t4/tables.spec.cjs:36:3 › ar: READY is distinct from SERVED at 360px (5.5s)
+  ✓   8 apps/web/e2e/tables-t4/tables.spec.cjs:51:1 › without orders.view the READY round has no Orders link (10.8s)
+  ✓   9 apps/web/e2e/tables-t4/tables.spec.cjs:61:1 › without table or dashboard ordering entitlement the workspace is gated (2.5s)
+  ✓  10 apps/web/e2e/tables-t4/tables.spec.cjs:71:1 › pending mutation, session switch and authoritative recovery never resend or leak old state (5.4s)
+
+  10 passed (2.6m)

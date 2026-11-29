@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Alert } from '../../../../../components/ui/Alert';
 import { Button } from '../../../../../components/ui/Button';
 import { LoadingState } from '../../../../../components/ui/LoadingState';
@@ -52,6 +53,7 @@ export function SessionDrawer({
   onMutationStart,
   onMutationEnd,
   permissions,
+  canViewOrders,
   intent,
   presentation = 'modal',
   onClose,
@@ -64,9 +66,10 @@ export function SessionDrawer({
   boardFresh: boolean;
   isBoardFresh: () => boolean;
   onMutationStart: () => boolean;
-  onMutationEnd: () => void;
+  onMutationEnd: (drawerIsCurrent: boolean) => void;
   /** The Membership's permission keys: only the order actions they allow are offered (the Backend enforces). */
   permissions: string[];
+  canViewOrders: boolean;
   intent?: SessionDrawerIntent;
   /** Split fills a bounded workspace container; modal overlays the viewport. */
   presentation?: 'modal' | 'split';
@@ -98,6 +101,7 @@ export function SessionDrawer({
   }, []);
   const intentHandledRef = useRef(false);
   const mountedRef = useRef(false);
+  const generationRef = useRef(0);
   const requestRef = useRef(0);
   const freshRef = useRef(false);
   const detailRef = useRef<SessionDetail | null>(null);
@@ -136,11 +140,13 @@ export function SessionDrawer({
 
   useEffect(() => {
     mountedRef.current = true;
+    generationRef.current += 1;
     queueMicrotask(() => {
       if (mountedRef.current) void load();
     });
     return () => {
       mountedRef.current = false;
+      generationRef.current += 1;
       freshRef.current = false;
       requestRef.current += 1;
     };
@@ -209,12 +215,14 @@ export function SessionDrawer({
   ) {
     if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current || !onMutationStart()) return;
     mutationRef.current = true;
+    const generation = generationRef.current;
+    const isCurrent = () => mountedRef.current && generationRef.current === generation;
     freshRef.current = false;
     setIsSubmitting(true);
     setActionError(null);
     try {
       const updated = await action();
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       detailRef.current = updated;
       freshRef.current = true;
       setDetail(updated);
@@ -222,7 +230,7 @@ export function SessionDrawer({
       setDialog(null);
       setNotice(successNotice);
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
         return;
@@ -237,9 +245,11 @@ export function SessionDrawer({
         setActionError(describeError(error));
       }
     } finally {
-      mutationRef.current = false;
-      onMutationEnd();
-      if (mountedRef.current) setIsSubmitting(false);
+      onMutationEnd(isCurrent());
+      if (isCurrent()) {
+        mutationRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   }
 
@@ -250,12 +260,14 @@ export function SessionDrawer({
    * reported the same way the Orders page reports it.
    */
   async function handleOrderTransition(round: SessionRound, to: OrderStatus) {
-    if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current) return;
+    if (!canViewOrders || !boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current) return;
     const current = detailRef.current?.rounds.find((item) => item.order.id === round.order.id);
     if (!current || current.order.status !== round.order.status ||
         !getAvailableTransitions(current.order.status, permissions, current.order.type).some((item) => item.to === to)) return;
     if (!onMutationStart()) return;
     mutationRef.current = true;
+    const generation = generationRef.current;
+    const isCurrent = () => mountedRef.current && generationRef.current === generation;
     freshRef.current = false;
     const orderId = round.order.id;
     setBusyOrderId(orderId);
@@ -265,10 +277,10 @@ export function SessionDrawer({
         expectedStatus: round.order.status,
         status: to,
       });
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       await load();
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
         return;
@@ -285,9 +297,11 @@ export function SessionDrawer({
       });
       await load();
     } finally {
-      mutationRef.current = false;
-      onMutationEnd();
-      if (mountedRef.current) setBusyOrderId(null);
+      onMutationEnd(isCurrent());
+      if (isCurrent()) {
+        mutationRef.current = false;
+        setBusyOrderId(null);
+      }
     }
   }
 
@@ -444,10 +458,13 @@ export function SessionDrawer({
                   {detail.rounds.map((round) => (
                     <article
                       key={round.order.id}
+                      data-ready-order={round.order.status === 'READY' ? 'true' : undefined}
                       className={`rounded-lg border p-3 ${
                         round.order.status === 'PENDING'
                           ? 'border-dashed border-warning/50 bg-warning-soft/40'
-                          : 'border-border'
+                          : round.order.status === 'READY'
+                            ? 'border-success/50 bg-success-soft/40'
+                            : 'border-border'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -503,9 +520,17 @@ export function SessionDrawer({
                         <span>&nbsp;</span>
                         <Money amount={round.order.totalAmount} currency={round.order.currencyCode} />
                       </p>
+                      {round.order.status === 'READY' && canViewOrders && branchMatchesBoard && readState === 'fresh' ? (
+                        <Link
+                          href={`/staff/restaurants/${encodeURIComponent(restaurantId)}/orders?order=${encodeURIComponent(round.order.id)}`}
+                          className="mt-3 inline-flex min-h-10 items-center text-sm font-semibold text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {t('sessions.detail.viewOrder')}
+                        </Link>
+                      ) : null}
                       <RoundActions
                         round={round}
-                        permissions={permissions}
+                        permissions={canViewOrders ? permissions : []}
                         busy={busyOrderId === round.order.id}
                         disabled={!branchMatchesBoard || busyOrderId !== null || isSubmitting || readState !== 'fresh' || !boardFresh}
                         error={orderError?.orderId === round.order.id ? orderError.message : null}

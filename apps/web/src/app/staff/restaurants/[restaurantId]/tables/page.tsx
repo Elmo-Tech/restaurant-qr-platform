@@ -5,6 +5,7 @@ import { canManageTables, canViewTables } from '../../../../../lib/tables/capabi
 import { usesTableOrdering } from '../../../../../lib/entitlements/access';
 import { getWebOrigin } from '../../../../../lib/env/web-origin';
 import { sessionCapabilities } from '../../../../../lib/table-sessions/capabilities';
+import { canViewOrders } from '../../../../../lib/orders/capabilities';
 import { Alert } from '../../../../../components/ui/Alert';
 import { TablesWorkspace } from './TablesWorkspace';
 
@@ -80,6 +81,7 @@ export default async function TablesPage({ params, searchParams }: TablesPagePro
       webOrigin={getWebOrigin()}
       sessionCaps={sessionCapabilities(membership)}
       permissions={membership.permissions}
+      canViewOrders={canViewOrders(membership)}
       qrStyle={membership.restaurant.qrStyle}
       logoAssetPath={membership.restaurant.logoAssetPath}
       initialSessionId={initialSessionId}
