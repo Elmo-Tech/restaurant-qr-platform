@@ -95,6 +95,12 @@ jobs:
           apps/web/src/lib/staff/staff-form-feedback.contract.test.mjs
           apps/web/src/lib/contact/international-phone.test.mjs
 
+      - name: Tables session recovery and branch safety (T1)
+        run: >-
+          node --experimental-strip-types --test
+          apps/web/src/lib/staff/session-drawer-recovery.test.mjs
+          apps/web/src/lib/staff/staff-error-retry.contract.test.mjs
+
       - name: Kitchen board safeguards and presentation (K1–K4)
         run: >-
           node --experimental-strip-types --test
@@ -297,6 +303,36 @@ jobs:
           'src/app/staff/restaurants/[restaurantId]/settings/delivery/page.tsx'
           'src/app/staff/restaurants/[restaurantId]/settings/delivery/DeliveryWorkspace.tsx'
           'src/app/staff/restaurants/[restaurantId]/settings/languages/LanguagesWorkspace.tsx'
+
+  tables-browser:
+    # The T1 runner uses a local API fixture, not a real Backend or database.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      # Match the existing K2 runner's isolated Playwright version without changing workspace dependencies.
+      - name: Install browser test tools and Chromium dependencies
+        run: |
+          npm install --prefix .tmp/k2-kitchen/tools --no-audit --no-fund --no-save @playwright/test@1.65.1
+          node .tmp/k2-kitchen/tools/node_modules/@playwright/test/cli.js install --with-deps chromium --only-shell
+      - name: Tables T1 browser regressions
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+        run: bash apps/web/e2e/tables-t1/run.sh tables.spec.cjs
+      - name: Keep the browser run logs, traces and RTL / LTR screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tables-t1-browser
+          path: .tmp/k2-kitchen/run.*
+          if-no-files-found: ignore
+          retention-days: 14
 
   onboarding-postgres:
     # Real PostgreSQL 18 for the onboarding HTTP suite: DEMO without customer data, mode switching, list removal,

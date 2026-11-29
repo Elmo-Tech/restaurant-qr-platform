@@ -19,6 +19,10 @@ export const sessionsMessages = defineMessages({
     'sessions.refresh': 'Refresh',
     'sessions.boardError': 'Could not load table sessions.',
     'sessions.boardStale': 'Could not refresh table sessions. Showing the last loaded state, which may be out of date.',
+    'sessions.detail.refreshing': 'Refreshing session… Actions are temporarily unavailable.',
+    'sessions.detail.stale': 'This session may be out of date. Refresh it before taking action.',
+    'sessions.detail.wrongBranch': 'Select this session’s branch to take action.',
+    'sessions.detail.unknownOutcome': 'The result could not be confirmed. Check the latest session before taking another action.',
 
     // ordering availability (table) and session lifecycle: separate concepts
     'sessions.availability.AVAILABLE': 'Open for ordering',
@@ -162,6 +166,10 @@ export const sessionsMessages = defineMessages({
     'sessions.refresh': 'تحديث',
     'sessions.boardError': 'تعذر تحميل جلسات الطاولات.',
     'sessions.boardStale': 'تعذّر تحديث جلسات الطاولات. نعرض آخر حالة تم تحميلها، وقد لا تكون محدّثة.',
+    'sessions.detail.refreshing': 'جارٍ تحديث الجلسة… الإجراءات غير متاحة مؤقتًا.',
+    'sessions.detail.stale': 'قد تكون بيانات الجلسة غير محدّثة. حدّثها قبل اتخاذ أي إجراء.',
+    'sessions.detail.wrongBranch': 'اختر فرع هذه الجلسة لتتمكن من اتخاذ إجراء.',
+    'sessions.detail.unknownOutcome': 'تعذّر التأكد من النتيجة. راجع أحدث حالة للجلسة قبل اتخاذ إجراء آخر.',
 
     'sessions.availability.AVAILABLE': 'الطلب متاح',
     'sessions.availability.CLOSED_BY_STAFF': 'الطلب مغلق',

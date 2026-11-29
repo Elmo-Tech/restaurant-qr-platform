@@ -15,6 +15,7 @@ import { ApiError } from '../../../../../lib/api/errors';
 import * as sessionsApi from '../../../../../lib/table-sessions/api';
 import * as ordersApi from '../../../../../lib/orders/api';
 import type { OrderStatus } from '../../../../../lib/orders/types';
+import { getAvailableTransitions } from '../../../../../lib/orders/transitions';
 import { RoundActions } from './RoundActions';
 import type { SessionCapabilities } from '../../../../../lib/table-sessions/capabilities';
 import type { SessionDetail, SessionRound } from '../../../../../lib/table-sessions/types';
@@ -44,20 +45,29 @@ export function SessionDrawer({
   restaurantId,
   sessionId,
   caps,
+  boardBranchId,
+  boardFresh,
+  isBoardFresh,
+  onMutationStart,
+  onMutationEnd,
   permissions,
   intent,
   onClose,
-  onChanged,
+  onDetailLoaded,
 }: {
   restaurantId: string;
   sessionId: string;
   caps: SessionCapabilities;
+  boardBranchId: string | null;
+  boardFresh: boolean;
+  isBoardFresh: () => boolean;
+  onMutationStart: () => boolean;
+  onMutationEnd: () => void;
   /** The Membership's permission keys: only the order actions they allow are offered (the Backend enforces). */
   permissions: string[];
   intent?: SessionDrawerIntent;
   onClose: () => void;
-  /** Tell the parent a session changed so its board / history refreshes. */
-  onChanged: () => void;
+  onDetailLoaded?: (detail: SessionDetail) => void;
 }) {
   const { t, tp, formatDateTime } = useStaffI18n();
   const durationLabel = useDurationLabel();
@@ -75,36 +85,64 @@ export function SessionDrawer({
   const [orderError, setOrderError] = useState<{ orderId: string; message: string } | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const intentHandledRef = useRef(false);
+  const mountedRef = useRef(false);
+  const requestRef = useRef(0);
+  const freshRef = useRef(false);
+  const detailRef = useRef<SessionDetail | null>(null);
+  const mutationRef = useRef(false);
+  const onDetailLoadedRef = useRef(onDetailLoaded);
+  useEffect(() => {
+    onDetailLoadedRef.current = onDetailLoaded;
+  }, [onDetailLoaded]);
+  const [readState, setReadState] = useState<'loading' | 'refreshing' | 'fresh' | 'stale' | 'failed'>('loading');
 
   const load = useCallback(async () => {
+    const request = ++requestRef.current;
+    freshRef.current = false;
+    setReadState(detailRef.current ? 'refreshing' : 'loading');
     try {
       const fresh = await sessionsApi.getSession(restaurantId, sessionId);
+      if (!mountedRef.current || request !== requestRef.current) return null;
+      detailRef.current = fresh;
+      freshRef.current = true;
       setDetail(fresh);
+      setReadState('fresh');
       setLoadError(null);
+      onDetailLoadedRef.current?.(fresh);
+      return fresh;
     } catch (error) {
+      if (!mountedRef.current || request !== requestRef.current) return null;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
-        return;
+        return null;
       }
       setLoadError(describeError(error));
+      setReadState(detailRef.current ? 'stale' : 'failed');
+      return null;
     }
   }, [restaurantId, sessionId]);
 
   useEffect(() => {
+    mountedRef.current = true;
     queueMicrotask(() => {
-      void load();
+      if (mountedRef.current) void load();
     });
+    return () => {
+      mountedRef.current = false;
+      freshRef.current = false;
+      requestRef.current += 1;
+    };
   }, [load]);
 
   // A "Close session" entered from a board card opens the close dialog once the
   // session has loaded -- and only when it is still OPEN and closable.
   useEffect(() => {
-    if (intent !== 'close' || intentHandledRef.current || !detail) return;
+    if (intent !== 'close' || intentHandledRef.current || !detail || detail.branch.id !== boardBranchId || readState !== 'fresh' || !boardFresh) return;
     intentHandledRef.current = true;
     if (detail.status === 'OPEN' && caps.canClose) {
       queueMicrotask(() => setDialog({ kind: 'close' }));
     }
-  }, [intent, detail, caps.canClose]);
+  }, [intent, detail, caps.canClose, boardBranchId, boardFresh, readState]);
 
   // Escape closes the panel -- but never while a nested dialog (which handles its own
   // Escape) is open. The latest handler is kept in a ref so re-renders never re-bind it.
@@ -144,27 +182,39 @@ export function SessionDrawer({
     successNotice: string,
     refreshOnCodes: string[] = [],
   ) {
+    if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current || !onMutationStart()) return;
+    mutationRef.current = true;
+    freshRef.current = false;
     setIsSubmitting(true);
     setActionError(null);
     try {
       const updated = await action();
+      if (!mountedRef.current) return;
+      detailRef.current = updated;
+      freshRef.current = true;
       setDetail(updated);
+      setReadState('fresh');
       setDialog(null);
       setNotice(successNotice);
-      onChanged();
     } catch (error) {
+      if (!mountedRef.current) return;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
         return;
       }
-      setActionError(describeError(error));
-      if (error instanceof ApiError && refreshOnCodes.includes(error.code)) {
-        // The numbers the staff member saw are stale: show the current ones.
+      const unknown = !(error instanceof ApiError) || error.status === 408 || error.status >= 500;
+      if (unknown || (error instanceof ApiError && (error.status === 409 || refreshOnCodes.includes(error.code)))) {
+        setDialog(null);
+        setNotice(unknown ? t('sessions.detail.unknownOutcome') : describeError(error));
         await load();
-        onChanged();
+      } else {
+        freshRef.current = true;
+        setActionError(describeError(error));
       }
     } finally {
-      setIsSubmitting(false);
+      mutationRef.current = false;
+      onMutationEnd();
+      if (mountedRef.current) setIsSubmitting(false);
     }
   }
 
@@ -175,7 +225,13 @@ export function SessionDrawer({
    * reported the same way the Orders page reports it.
    */
   async function handleOrderTransition(round: SessionRound, to: OrderStatus) {
-    if (busyOrderId) return;
+    if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current) return;
+    const current = detailRef.current?.rounds.find((item) => item.order.id === round.order.id);
+    if (!current || current.order.status !== round.order.status ||
+        !getAvailableTransitions(current.order.status, permissions, current.order.type).some((item) => item.to === to)) return;
+    if (!onMutationStart()) return;
+    mutationRef.current = true;
+    freshRef.current = false;
     const orderId = round.order.id;
     setBusyOrderId(orderId);
     setOrderError(null);
@@ -184,30 +240,36 @@ export function SessionDrawer({
         expectedStatus: round.order.status,
         status: to,
       });
+      if (!mountedRef.current) return;
       await load();
-      onChanged();
     } catch (error) {
+      if (!mountedRef.current) return;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
         return;
       }
-      // Whatever went wrong, the order may have moved on (another device, the kitchen):
-      // show the stable message AND the real current state, never leave stale buttons.
+      // Never retry a write whose outcome is unknown; first reconcile via a read.
       setOrderError({
         orderId,
         message:
-          error instanceof ApiError && error.code === 'ORDER_STATUS_CHANGED'
-            ? t('orders.transitionStale')
-            : describeError(error),
+          !(error instanceof ApiError) || error.status === 408 || error.status >= 500
+            ? t('sessions.detail.unknownOutcome')
+            : error.code === 'ORDER_STATUS_CHANGED'
+              ? t('orders.transitionStale')
+              : describeError(error),
       });
       await load();
-      onChanged();
     } finally {
-      setBusyOrderId(null);
+      mutationRef.current = false;
+      onMutationEnd();
+      if (mountedRef.current) setBusyOrderId(null);
     }
   }
 
   function handleClose(policy: 'KEEP' | 'REJECT' | undefined) {
+    const current = detailRef.current;
+    if (!boardBranchId || current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current || !caps.canClose || current.status !== 'OPEN' ||
+        (current.pendingOrderCount > 0 && !policy) || (policy === 'REJECT' && !caps.canRejectOrders)) return;
     void run(
       () => sessionsApi.closeSession(restaurantId, sessionId, policy ? { pendingOrders: policy } : {}),
       t('sessions.notice.closed'),
@@ -215,6 +277,7 @@ export function SessionDrawer({
     );
   }
 
+  const branchMatchesBoard = !!boardBranchId && detail?.branch.id === boardBranchId;
   const showAwaiting =
     detail !== null &&
     (detail.pendingOrderCount > 0 || detail.totals.pendingTotal !== '0.00');
@@ -267,13 +330,15 @@ export function SessionDrawer({
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             {notice ? (
               <div className="mb-4">
-                <Alert variant="success">{notice}</Alert>
+                <Alert variant={notice === t('sessions.notice.closed') ? 'success' : 'warning'}>{notice}</Alert>
               </div>
             ) : null}
+            {detail && !branchMatchesBoard ? <Alert variant="warning">{t('sessions.detail.wrongBranch')}</Alert> : null}
+            {readState === 'refreshing' ? <Alert variant="info">{t('sessions.detail.refreshing')}</Alert> : null}
             {loadError ? (
               <Alert variant="error">
                 <div className="flex items-center justify-between gap-4">
-                  <span>{loadError}</span>
+                  <span>{readState === 'stale' ? t('sessions.detail.stale') : loadError}</span>
                   <Button variant="secondary" size="sm" onClick={() => void load()}>
                     {t('common.retry')}
                   </Button>
@@ -322,7 +387,9 @@ export function SessionDrawer({
                   {detail.status === 'OPEN' && caps.canClose ? (
                     <Button
                       variant="danger"
+                      disabled={!branchMatchesBoard || readState !== 'fresh' || !boardFresh || isSubmitting || busyOrderId !== null}
                       onClick={() => {
+                        if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !freshRef.current || !boardFresh || !isBoardFresh() || mutationRef.current) return;
                         setActionError(null);
                         setDialog({ kind: 'close' });
                       }}
@@ -411,7 +478,7 @@ export function SessionDrawer({
                         round={round}
                         permissions={permissions}
                         busy={busyOrderId === round.order.id}
-                        disabled={busyOrderId !== null}
+                        disabled={!branchMatchesBoard || busyOrderId !== null || isSubmitting || readState !== 'fresh' || !boardFresh}
                         error={orderError?.orderId === round.order.id ? orderError.message : null}
                         onTransition={(to) => void handleOrderTransition(round, to)}
                       />
@@ -495,6 +562,7 @@ export function SessionDrawer({
           pendingCount={detail.pendingOrderCount}
           canRejectOrders={caps.canRejectOrders}
           isSubmitting={isSubmitting}
+          disabled={!branchMatchesBoard || readState !== 'fresh' || !boardFresh || busyOrderId !== null}
           error={actionError}
           onConfirm={handleClose}
           onClose={closeDialog}

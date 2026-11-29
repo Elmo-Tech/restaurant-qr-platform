@@ -31,7 +31,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 export K2_WEB_ORIGIN="http://127.0.0.1:$web_port" K2_API_PORT="$api_port" K2_ARTIFACTS="$state"
-env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 \
+# WEB_URL is read server-side by the Tables page (Table QR links); the Kitchen pages ignore it.
+env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 WEB_URL="http://127.0.0.1:$web_port" \
   NEXT_PUBLIC_API_URL="http://127.0.0.1:$api_port" NEXT_PUBLIC_API_BASE_PATH=/api/v1 \
   node "$next_bin" dev "$repo/apps/web" --webpack --hostname 127.0.0.1 --port "$web_port" >"$state/web.log" 2>&1 &
 web_pid=$!
