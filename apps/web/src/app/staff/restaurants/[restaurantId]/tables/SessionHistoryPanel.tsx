@@ -110,6 +110,7 @@ export function SessionHistoryPanel({
                 onChange={(event) => {
                   requestRef.current += 1;
                   setRows(null);
+                  if (tableFilter) onClearTableFilter();
                   setBranchChoice(event.target.value);
                 }}
               >

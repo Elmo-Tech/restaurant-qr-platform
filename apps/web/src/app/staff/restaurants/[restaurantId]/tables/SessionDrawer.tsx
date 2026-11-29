@@ -53,6 +53,7 @@ export function SessionDrawer({
   permissions,
   intent,
   onClose,
+  onDetailLoaded,
 }: {
   restaurantId: string;
   sessionId: string;
@@ -66,6 +67,7 @@ export function SessionDrawer({
   permissions: string[];
   intent?: SessionDrawerIntent;
   onClose: () => void;
+  onDetailLoaded?: (detail: SessionDetail) => void;
 }) {
   const { t, tp, formatDateTime } = useStaffI18n();
   const durationLabel = useDurationLabel();
@@ -88,6 +90,10 @@ export function SessionDrawer({
   const freshRef = useRef(false);
   const detailRef = useRef<SessionDetail | null>(null);
   const mutationRef = useRef(false);
+  const onDetailLoadedRef = useRef(onDetailLoaded);
+  useEffect(() => {
+    onDetailLoadedRef.current = onDetailLoaded;
+  }, [onDetailLoaded]);
   const [readState, setReadState] = useState<'loading' | 'refreshing' | 'fresh' | 'stale' | 'failed'>('loading');
 
   const load = useCallback(async () => {
@@ -102,6 +108,7 @@ export function SessionDrawer({
       setDetail(fresh);
       setReadState('fresh');
       setLoadError(null);
+      onDetailLoadedRef.current?.(fresh);
       return fresh;
     } catch (error) {
       if (!mountedRef.current || request !== requestRef.current) return null;

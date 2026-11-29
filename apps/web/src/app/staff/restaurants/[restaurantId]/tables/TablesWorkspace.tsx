@@ -186,6 +186,7 @@ export function TablesWorkspace({
         // one request per table up front, which for 50 tables is 50 requests
         // on every load and trips the rate limit.
         qrGenerationRef.current += 1;
+        qrActiveRef.current = 0;
         qrQueueRef.current = [];
         qrSeenRef.current = new Set();
         setQrByTable({});
@@ -226,6 +227,9 @@ export function TablesWorkspace({
             setQrByTable((prev) => ({ ...prev, [tableId]: 'error' }));
           })
           .finally(() => {
+            // A lookup from a previous list or Branch no longer holds one of the current 4 slots
+            // (the counter was reset with the generation), so it must not free one either.
+            if (qrGenerationRef.current !== generation) return;
             qrActiveRef.current -= 1;
             pump();
           });
@@ -318,6 +322,39 @@ export function TablesWorkspace({
     }, 30_000);
     return () => window.clearInterval(id);
   }, [sessionCaps.canView, selectedBranchId, loadBoard]);
+
+  function switchBranch(branchId: string, preserveDrawer = false) {
+    if (branchId === selectedBranchRef.current || !branches.some((branch) => branch.id === branchId)) return;
+    selectedBranchRef.current = branchId;
+    scopeRef.current += 1;
+    tablesRequestRef.current += 1;
+    boardRequestRef.current += 1;
+    qrGenerationRef.current += 1;
+    qrActiveRef.current = 0;
+    qrQueueRef.current = [];
+    qrSeenRef.current = new Set();
+    setQrByTable({});
+    setQrError(null);
+    setQrTarget(null);
+    setAllStandOpen(false);
+    setPastTable(null);
+    boardFreshRef.current = false;
+    boardRowsRef.current = null;
+    openLockRef.current = false;
+    drawerMutationRef.current = false;
+    submitLockRef.current = false;
+    setBoard(null);
+    setTables(null);
+    setBoardError(null);
+    setOpenError(null);
+    setOpenTarget(null);
+    if (!preserveDrawer) setDrawerTarget(null);
+    setMode('idle');
+    setIsOpening(false);
+    setIsSubmitting(false);
+    setSelectedBranchId(branchId);
+    setStatusFilter('all');
+  }
 
   function handleSessionChanged() {
     if (selectedBranchId) {
@@ -599,29 +636,7 @@ export function TablesWorkspace({
                 className="w-full sm:w-52"
                 value={selectedBranchId ?? ''}
                 disabled={isOpening || isSubmitting || isDrawerMutating}
-                onChange={(event) => {
-                  selectedBranchRef.current = event.target.value;
-                  scopeRef.current += 1;
-                  tablesRequestRef.current += 1;
-                  boardRequestRef.current += 1;
-                  qrGenerationRef.current += 1;
-                  boardFreshRef.current = false;
-                  boardRowsRef.current = null;
-                  openLockRef.current = false;
-                  drawerMutationRef.current = false;
-                  submitLockRef.current = false;
-                  setBoard(null);
-                  setTables(null);
-                  setBoardError(null);
-                  setOpenError(null);
-                  setOpenTarget(null);
-                  setDrawerTarget(null);
-                  setMode('idle');
-                  setIsOpening(false);
-                  setIsSubmitting(false);
-                  setSelectedBranchId(event.target.value);
-                  setStatusFilter('all');
-                }}
+                onChange={(event) => switchBranch(event.target.value)}
               >
                 {branches.map((branch) => (
                   <option key={branch.id} value={branch.id}>
@@ -840,6 +855,10 @@ export function TablesWorkspace({
           }}
           restaurantId={restaurantId}
           sessionId={drawerTarget.id}
+          onDetailLoaded={(detail) => {
+            if (!mountedRef.current || scopeRef.current !== renderScope) return;
+            switchBranch(detail.branch.id, true);
+          }}
           caps={sessionCaps}
           permissions={permissions}
           intent={drawerTarget.intent}
