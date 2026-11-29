@@ -36,7 +36,18 @@ import { useNow } from '../../../../../lib/table-sessions/use-now';
 import { OpenSessionDialog } from './SessionActionDialogs';
 import { SessionDrawer, type SessionDrawerIntent } from './SessionDrawer';
 import { SessionHistoryPanel } from './SessionHistoryPanel';
-import { TableCard, tableViewState, type TableViewState } from './TableCard';
+import { TableCard } from './TableCard';
+import {
+  TABLE_FILTERS,
+  countTableFilters,
+  matchesTableFilter,
+  matchesTableSearch,
+  pendingSummary,
+  reconcileDisplayOrder,
+  sameOrder,
+  sortForAttention,
+  type TableFilter,
+} from '../../../../../lib/table-sessions/attention-grid';
 
 export interface TablesWorkspaceProps {
   restaurantId: string;
@@ -66,29 +77,11 @@ interface TableFormState {
 
 const EMPTY_FORM: TableFormState = { tableNumber: '' };
 
-/** Status filter chips. Counts and matching use only the board data already loaded. */
-type TableFilter = 'all' | 'open' | 'pending' | 'closed' | 'idle';
-const FILTERS: readonly TableFilter[] = ['all', 'open', 'pending', 'closed', 'idle'];
-
-/** Operational filters over the board data already loaded. They describe the session, so they also hold for a table that was deactivated while a session was still open. */
-function matchesFilter(
-  entry: { state: TableViewState | null; board: TableBoardRow | null },
-  filter: TableFilter,
-): boolean {
-  const board = entry.board;
-  switch (filter) {
-    case 'all':
-      return true;
-    case 'open':
-      return board?.openSession != null;
-    case 'pending':
-      return (board?.openSession?.pendingOrderCount ?? 0) > 0;
-    case 'closed':
-      return board?.ordering === 'CLOSED_BY_STAFF';
-    case 'idle':
-      return board !== null && board.openSession === null;
-  }
-}
+/**
+ * Tables T2: while someone is using the grid (focus inside it, or pointer / wheel activity within
+ * this long), cards keep their positions across background refreshes; see `reconcileDisplayOrder`.
+ */
+const ORDER_HOLD_GRACE_MS = 3_000;
 
 /**
  * FT-4: the Staff Tables & QR workspace. Owns Branch selection and Table
@@ -116,7 +109,7 @@ export function TablesWorkspace({
   initialSessionId = null,
   tableOrderingEnabled = true,
 }: TablesWorkspaceProps) {
-  const { t, locale } = useStaffI18n();
+  const { t, tp, locale } = useStaffI18n();
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(
     branches[0]?.id ?? null,
   );
@@ -161,6 +154,12 @@ export function TablesWorkspace({
   const mountedRef = useRef(false);
 
   const tablesRequestRef = useRef(0);
+
+  // Tables T2: the order the grid was showing when someone started using it (null = not held).
+  const [heldOrder, setHeldOrder] = useState<string[] | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const gridActivityAtRef = useRef(0);
+  const holdTimerRef = useRef<number | null>(null);
 
   // Lazy per-card QR status: `undefined` = not asked yet, `'error'` = the lookup failed
   // (shown as "unavailable", never as "no active QR"), `null` = confirmed none.
@@ -293,6 +292,8 @@ export function TablesWorkspace({
       qrGenerationRef.current += 1;
       qrQueueRef.current = [];
       boardFreshRef.current = false;
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
     };
   }, [restaurantId]);
 
@@ -354,6 +355,7 @@ export function TablesWorkspace({
     setIsSubmitting(false);
     setSelectedBranchId(branchId);
     setStatusFilter('all');
+    releaseOrder();
   }
 
   function handleSessionChanged() {
@@ -387,7 +389,7 @@ export function TablesWorkspace({
       }
       // A failed response may have committed. Never present it as a definite failure.
       setOpenTarget(null);
-      setOpenError(locale === 'ar' ? 'تعذر تأكيد نتيجة فتح الجلسة. راجع الحالة المحدثة قبل المحاولة مجددًا.' : 'The session opening result could not be confirmed. Check the refreshed state before trying again.');
+      setOpenError(t('sessions.open.unknownOutcome'));
     } finally {
       if (mountedRef.current && scopeRef.current === scope) {
         openLockRef.current = false;
@@ -509,7 +511,7 @@ export function TablesWorkspace({
       setMode('idle');
       setOpenError(error instanceof ApiError && error.status === 409
         ? describeError(error)
-        : locale === 'ar' ? 'تعذر تأكيد نتيجة حفظ الطاولة. راجع البيانات المحدثة قبل المحاولة مجددًا.' : 'The table save result could not be confirmed. Check the refreshed data before trying again.');
+        : t('tables.save.unknownOutcome'));
       void loadTables(branchId);
       void loadBoard(branchId, { silent: true });
     } finally {
@@ -523,24 +525,75 @@ export function TablesWorkspace({
   const selectedBranch = branches.find((branch) => branch.id === selectedBranchId) ?? null;
   const selectedBranchName = selectedBranch ? localizedName(selectedBranch, locale) : null;
 
-  // ---- search + status filter, over data that is already loaded -------------
+  // ---- search, status filter and attention order, over data that is already loaded ----
   const now = useNow();
-  const entries = (tables ?? []).map((table) => {
-    const board = sessionCaps.canView ? (boardByTable.get(table.id) ?? null) : null;
-    return { table, board, state: tableViewState(table, board) };
-  });
-  const query = search.trim().toLowerCase();
-  const searched = entries.filter(
-    (entry) => query === '' || entry.table.tableNumber.toLowerCase().includes(query),
-  );
-  const visibleEntries = searched.filter((entry) => matchesFilter(entry, statusFilter));
+  const entries = (tables ?? []).map((table) => ({
+    table,
+    board: sessionCaps.canView ? (boardByTable.get(table.id) ?? null) : null,
+  }));
+  const searched = entries.filter((entry) => matchesTableSearch(entry, search));
+  const visibleEntries = searched.filter((entry) => matchesTableFilter(entry, statusFilter));
   const showFilters =
     sessionCaps.canView && board !== null && tables !== null && tables.length > 0;
-  const filterOptions: ChipOption<TableFilter>[] = FILTERS.map((value) => ({
-    value,
-    label: t(`tables.filter.${value}` as const),
-    count: searched.filter((entry) => matchesFilter(entry, value)).length,
-  }));
+  const filterCounts = countTableFilters(searched);
+  const branchCounts = countTableFilters(entries);
+  // `inactive` is rare: its chip appears only when this branch has an inactive table (or it is selected).
+  const filterOptions: ChipOption<TableFilter>[] = TABLE_FILTERS
+    .filter((value) => value !== 'inactive' || branchCounts.inactive > 0 || statusFilter === 'inactive')
+    .map((value) => ({
+      value,
+      label: t(`tables.filter.${value}` as const),
+      count: filterCounts[value],
+    }));
+  const pending = sessionCaps.canView && board !== null ? pendingSummary(entries) : { tables: 0, orders: 0 };
+  // While the first board read is in flight the grid waits, so cards do not jump into attention order.
+  const awaitingBoard = sessionCaps.canView && board === null && !boardError;
+
+  const entryById = new Map(visibleEntries.map((entry) => [entry.table.id, entry]));
+  const desiredIds = sortForAttention(visibleEntries).map((entry) => entry.table.id);
+  const displayedIds = reconcileDisplayOrder(heldOrder, desiredIds);
+  const orderIsHeld = heldOrder !== null && !sameOrder(displayedIds, desiredIds);
+  const displayedEntries = displayedIds.map((id) => entryById.get(id)).filter((entry) => entry !== undefined);
+
+  // ---- interaction safety: hold card positions while the grid is in use --------
+  function clearHoldTimer() {
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+  }
+
+  function releaseOrder() {
+    clearHoldTimer();
+    gridActivityAtRef.current = 0;
+    setHeldOrder(null);
+  }
+
+  function scheduleRelease() {
+    if (holdTimerRef.current !== null) return;
+    const wait = Math.max(0, gridActivityAtRef.current + ORDER_HOLD_GRACE_MS - Date.now());
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      // Focus inside the grid keeps the hold until it leaves (checked on the DOM, so a grid that
+      // unmounted while focused cannot leave a stale "focused" flag behind).
+      if (!mountedRef.current || gridRef.current?.contains(document.activeElement)) return;
+      if (Date.now() - gridActivityAtRef.current < ORDER_HOLD_GRACE_MS) {
+        scheduleRelease();
+        return;
+      }
+      setHeldOrder(null);
+    }, wait);
+  }
+
+  function noteGridActivity() {
+    gridActivityAtRef.current = Date.now();
+    const shown = displayedIds;
+    setHeldOrder((previous) => previous ?? shown);
+    scheduleRelease();
+  }
+
+  function changeFilter(next: TableFilter) {
+    releaseOrder();
+    setStatusFilter(next);
+  }
 
   const dialog = (
     <Dialog
@@ -652,7 +705,10 @@ export function TablesWorkspace({
                 <Input
                   type="search"
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => {
+                    releaseOrder();
+                    setSearch(event.target.value);
+                  }}
                   aria-label={t('tables.search.label')}
                   placeholder={t('tables.search.placeholder')}
                   className="ps-9"
@@ -665,7 +721,12 @@ export function TablesWorkspace({
               <Button
                 variant="ghost"
                 className="ms-auto"
-                onClick={() => selectedBranchId && handleSessionChanged()}
+                onClick={() => {
+                  if (!selectedBranchId) return;
+                  // An explicit refresh asks for the latest state, positions included.
+                  releaseOrder();
+                  handleSessionChanged();
+                }}
               >
                 {t('sessions.refresh')}
               </Button>
@@ -677,8 +738,33 @@ export function TablesWorkspace({
               ariaLabel={t('tables.filter.aria')}
               options={filterOptions}
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={changeFilter}
+              // Phones: one scrollable row instead of three wrapped rows above the grid.
+              className="max-sm:-mx-1 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:px-1 max-sm:pb-1 [&>button]:shrink-0 [&>button]:whitespace-nowrap"
             />
+          ) : null}
+
+          {/* branch context, result count and board freshness */}
+          {showTables && selectedBranchName ? (
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
+              <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-muted-foreground">{t('tables.branch')}:</span>
+                <bdi dir="auto" data-testid="tables-branch-context" className="min-w-0 truncate font-semibold text-foreground">
+                  {selectedBranchName}
+                </bdi>
+                {tables !== null && tables.length > 0 && !awaitingBoard ? (
+                  <span className="text-muted-foreground" data-testid="tables-result-count">
+                    · {t('tables.context.showing', { shown: visibleEntries.length, total: tables.length })}
+                  </span>
+                ) : null}
+              </p>
+              {sessionCaps.canView && isBoardLoading && !boardError && board !== null ? (
+                <p role="status" className="text-muted-foreground">{t('sessions.board.refreshing')}</p>
+              ) : null}
+              {sessionCaps.canView && boardFresh ? (
+                <p role="status" className="text-muted-foreground">{t('sessions.board.fresh')}</p>
+              ) : null}
+            </div>
           ) : null}
 
           {sessionCaps.canView && boardError && showTables && selectedBranchId ? (
@@ -693,20 +779,41 @@ export function TablesWorkspace({
             />
           ) : null}
 
-          {sessionCaps.canView && showTables && isBoardLoading && !boardError ? (
-            <div role="status" className="text-sm text-muted-foreground">
-              {board === null
-                ? (locale === 'ar' ? 'جارٍ تحميل جلسات الطاولات…' : 'Loading table sessions…')
-                : (locale === 'ar' ? 'جارٍ تحديث جلسات الطاولات؛ الحالة المعروضة للرجوع فقط.' : 'Refreshing table sessions; the displayed state is for reference only.')}
-            </div>
+          {showTables && !sessionCaps.canView ? (
+            <p className="text-sm text-muted-foreground">{t('tables.sessionsHidden')}</p>
+          ) : showTables && !canManage && !sessionCaps.canOpen && !sessionCaps.canClose ? (
+            <p className="text-sm text-muted-foreground">{t('tables.readOnly')}</p>
           ) : null}
-          {sessionCaps.canView && showTables && boardFresh ? (
-            <div role="status" className="text-sm text-muted-foreground">
-              {locale === 'ar' ? 'حالة جلسات الطاولات محدّثة.' : 'Table sessions are up to date.'}
-            </div>
-          ) : null}
+
           {showTables && openError ? <Alert variant="info">{openError}</Alert> : null}
           {showTables && qrError ? <Alert variant="error">{qrError}</Alert> : null}
+
+          {/* attention first: tables with orders awaiting acceptance, from the board as loaded */}
+          {showTables && pending.tables > 0 && statusFilter !== 'pending' ? (
+            <div
+              role="status"
+              data-testid="tables-attention"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-soft px-4 py-3"
+            >
+              <p className="flex min-w-0 items-center gap-2 text-sm font-semibold text-warning">
+                <span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full bg-warning" />
+                <span>
+                  {tp('tables.attention.title', pending.tables)}
+                  <span className="font-medium"> · {tp('tables.attention.orders', pending.orders)}</span>
+                </span>
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSearch('');
+                  changeFilter('pending');
+                }}
+              >
+                {t('tables.attention.show')}
+              </Button>
+            </div>
+          ) : null}
 
           {sessionCaps.canView && view === 'past' ? (
             <SessionHistoryPanel
@@ -734,6 +841,10 @@ export function TablesWorkspace({
             <LoadingState label={t('tables.loading')} />
           ) : null}
 
+          {showTables && tables !== null && tables.length > 0 && awaitingBoard ? (
+            <LoadingState label={t('sessions.board.loading')} />
+          ) : null}
+
           {showTables && tables !== null && tables.length === 0 ? (
             <EmptyState
               compact
@@ -750,7 +861,7 @@ export function TablesWorkspace({
             />
           ) : null}
 
-          {showTables && tables !== null && tables.length > 0 && visibleEntries.length === 0 ? (
+          {showTables && tables !== null && tables.length > 0 && !awaitingBoard && visibleEntries.length === 0 ? (
             <EmptyState
               compact
               icon={<IconSearch className="h-6 w-6" />}
@@ -761,7 +872,7 @@ export function TablesWorkspace({
                   variant="secondary"
                   onClick={() => {
                     setSearch('');
-                    setStatusFilter('all');
+                    changeFilter('all');
                   }}
                 >
                   {t('tables.filter.clear')}
@@ -770,10 +881,35 @@ export function TablesWorkspace({
             />
           ) : null}
 
-          {showTables && visibleEntries.length > 0 ? (
-            <div className="@container min-w-0">
-            <div className="grid grid-cols-1 gap-4 @[41rem]:grid-cols-2 @[58rem]:grid-cols-3">
-              {visibleEntries.map(({ table: listed, board }) => {
+          {showTables && orderIsHeld && !awaitingBoard ? (
+            <div
+              role="status"
+              data-testid="tables-order-held"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/50 px-4 py-2.5 text-sm text-muted-foreground"
+            >
+              <p className="min-w-0">{t('tables.order.held')}</p>
+              <Button variant="secondary" size="sm" onClick={releaseOrder}>
+                {t('tables.order.apply')}
+              </Button>
+            </div>
+          ) : null}
+
+          {showTables && !awaitingBoard && displayedEntries.length > 0 ? (
+            <div
+              className="@container min-w-0"
+              data-testid="tables-grid"
+              onPointerMove={noteGridActivity}
+              onPointerDown={noteGridActivity}
+              onWheel={noteGridActivity}
+              ref={gridRef}
+              onFocus={noteGridActivity}
+              onBlur={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                noteGridActivity();
+              }}
+            >
+            <div className="grid grid-cols-1 gap-4 @[41rem]:grid-cols-2 @[58rem]:grid-cols-3 @[84rem]:grid-cols-4">
+              {displayedEntries.map(({ table: listed, board }) => {
                 const qrEntry = qrByTable[listed.id];
                 const table: TableRow = {
                   ...listed,
@@ -791,7 +927,11 @@ export function TablesWorkspace({
                   onEdit={() => startEdit(table)}
                   onViewQr={() => void handleViewQr(table)}
                   board={board}
-                  sessionCaps={boardFresh ? sessionCaps : { ...sessionCaps, canOpen: false, canClose: false }}
+                  // T1: without a loaded, error-free board there are no Open / Close actions at all. T2: while
+                  // a read is merely in flight they stay mounted but inert (`actionsPending`).
+                  sessionCaps={board !== null && !boardError ? sessionCaps : { ...sessionCaps, canOpen: false, canClose: false }}
+                  actionsPending={!boardFresh}
+                  tableOrderingEnabled={tableOrderingEnabled}
                   now={now}
                   onOpenSession={() => {
                     const row = boardRowsRef.current?.find((item) => item.table.id === table.id);

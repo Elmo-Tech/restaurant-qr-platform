@@ -8,6 +8,7 @@
  *
  * Every response can be failed or held so a test controls exactly when (and whether) the UI hears back:
  *   state.fail.board / state.fail.detail      answer reads with 503
+ *   state.fail.tables                         answer the table list with 503 (Tables T2)
  *   state.mutation = { status, commit }      answer writes with 200 / 409 / 503 / 'drop' (cut mid-response);
  *                                            `commit` applies the write even when the answer is an error
  *   hold(kind)                               park responses of `kind` until release(kind)
@@ -43,8 +44,12 @@ function session(id, branch, table, orderId) {
   };
 }
 
-/** @param {{ permissions?: string[], extraMainTables?: number }} options */
-function createStub({ permissions = FULL_PERMISSIONS, extraMainTables = 0 } = {}) {
+/**
+ * @param {{ permissions?: string[], extraMainTables?: number, branches?: object[], restaurant?: object }} options
+ *   `branches`: the member's authorized branches (default both); `restaurant`: fields merged into the
+ *   `/auth/me` restaurant (e.g. `{ tableOrderingEnabled: false }`). Both were added for Tables T2.
+ */
+function createStub({ permissions = FULL_PERMISSIONS, extraMainTables = 0, branches = BRANCHES, restaurant = {} } = {}) {
   const tables = [
     { id: 'table-main-1', tableNumber: '1', status: 'ACTIVE', branchId: BRANCH_MAIN.id, ordering: 'AVAILABLE' },
     { id: 'table-main-3', tableNumber: '3', status: 'ACTIVE', branchId: BRANCH_MAIN.id, ordering: 'AVAILABLE' },
@@ -58,7 +63,7 @@ function createStub({ permissions = FULL_PERMISSIONS, extraMainTables = 0 } = {}
     session('session-garden', BRANCH_OTHER, tables[2], 'order-garden'),
   ];
   const state = {
-    permissions, tables, sessions, calls: [], fail: { board: false, detail: false },
+    permissions, tables, sessions, calls: [], fail: { board: false, detail: false, tables: false },
     mutation: { status: 200, commit: true }, held: new Set(), parked: {},
   };
   const hold = (kind) => state.held.add(kind);
@@ -128,7 +133,11 @@ function createStub({ permissions = FULL_PERMISSIONS, extraMainTables = 0 } = {}
     };
     const base = `/api/v1/restaurants/${RESTAURANT_ID}`;
 
-    if (url.pathname === '/api/v1/auth/me') return data(authContext(state.permissions, BRANCHES));
+    if (url.pathname === '/api/v1/auth/me') {
+      const context = authContext(state.permissions, branches);
+      Object.assign(context.memberships[0].restaurant, restaurant);
+      return data(context);
+    }
 
     if (req.method === 'GET' && url.pathname === `${base}/table-sessions/board`) {
       const branchId = url.searchParams.get('branchId');
@@ -146,7 +155,10 @@ function createStub({ permissions = FULL_PERMISSIONS, extraMainTables = 0 } = {}
     if (req.method === 'GET' && tableRoute) {
       const [, branchId, tableId] = tableRoute;
       const inBranch = tables.filter((t) => t.branchId === branchId);
-      if (!tableId) return data(inBranch.map(({ id, tableNumber, status }) => ({ id, tableNumber, status })));
+      if (!tableId) {
+        if (state.fail.tables) return unavailable();
+        return data(inBranch.map(({ id, tableNumber, status }) => ({ id, tableNumber, status })));
+      }
       const table = inBranch.find((t) => t.id === tableId);
       // Same scope rule as the Backend: a table looked up under another branch does not exist.
       if (!table) return send(404, { error: { code: 'TABLE_NOT_FOUND', message: 'Table not found' } });
@@ -217,4 +229,4 @@ function createStub({ permissions = FULL_PERMISSIONS, extraMainTables = 0 } = {}
   };
 }
 
-module.exports = { createStub, RESTAURANT_ID, BRANCH_MAIN, BRANCH_OTHER, FULL_PERMISSIONS, READ_ONLY_PERMISSIONS };
+module.exports = { createStub, session, RESTAURANT_ID, BRANCH_MAIN, BRANCH_OTHER, FULL_PERMISSIONS, READ_ONLY_PERMISSIONS };
