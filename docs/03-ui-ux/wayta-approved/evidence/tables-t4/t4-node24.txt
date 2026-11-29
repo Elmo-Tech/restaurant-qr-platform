@@ -1,0 +1,13 @@
+Tables route compiled in 113s (HTTP 200).
+
+Running 5 tests using 1 worker
+
+(node:15154) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 apps/web/e2e/tables-t4/tables.spec.cjs:36:3 › en: READY is distinct from SERVED at 1920px (6.4s)
+  ✓  2 apps/web/e2e/tables-t4/tables.spec.cjs:36:3 › ar: READY is distinct from SERVED at 360px (5.6s)
+  ✓  3 apps/web/e2e/tables-t4/tables.spec.cjs:51:1 › without orders.view the READY round has no Orders link (5.4s)
+  ✓  4 apps/web/e2e/tables-t4/tables.spec.cjs:61:1 › without table or dashboard ordering entitlement the workspace is gated (2.5s)
+  ✓  5 apps/web/e2e/tables-t4/tables.spec.cjs:71:1 › pending mutation, session switch and authoritative recovery never resend or leak old state (5.5s)
+
+  5 passed (2.3m)

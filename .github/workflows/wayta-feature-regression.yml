@@ -342,6 +342,11 @@ jobs:
         env:
           K2_SKIP_BROWSER_INSTALL: '1'
         run: bash apps/web/e2e/tables-t3/run.sh tables.spec.cjs
+      - name: Tables T4 ready-order context and recovery
+        if: ${{ !cancelled() }}
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+        run: bash apps/web/e2e/tables-t4/run.sh tables.spec.cjs
       - name: Keep the browser run logs, traces and RTL / LTR screenshots
         if: always()
         uses: actions/upload-artifact@v4

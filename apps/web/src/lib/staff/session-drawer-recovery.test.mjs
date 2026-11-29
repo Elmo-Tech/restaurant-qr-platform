@@ -69,7 +69,7 @@ function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canC
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { exports: module.exports, module, require: fakeRequire, queueMicrotask, document: { activeElement: null, addEventListener() {}, removeEventListener() {}, body: {} }, HTMLElement: class {} });
-  const props = { restaurantId: 'restaurant-a', sessionId: 'session-a', boardBranchId: 'branch-a', boardFresh: true, isBoardFresh: () => props.boardFresh, onMutationStart: () => true, onMutationEnd: () => {}, caps: { canView: true, canClose, canOpen: false, canRejectOrders: false }, permissions, onClose() {} };
+  const props = { restaurantId: 'restaurant-a', sessionId: 'session-a', boardBranchId: 'branch-a', boardFresh: true, isBoardFresh: () => props.boardFresh, onMutationStart: () => true, onMutationEnd: () => {}, caps: { canView: true, canClose, canOpen: false, canRejectOrders: false }, permissions, canViewOrders: true, onClose() {} };
   function render() {
     cursor = 0;
     const tree = module.exports.SessionDrawer(props);
@@ -246,6 +246,70 @@ test('a session from another branch cannot be mutated from the selected board', 
   await tick();
   assert.equal(app.calls.write, 0);
   assert.equal(app.calls.close, 0);
+});
+
+test('READY emphasis and order deep link follow session truth, capability and branch', async () => {
+  const app = mount({ reads: [Promise.resolve(detail('READY'))], write: async () => {} });
+  app.render(); await tick();
+  let tree = app.render();
+  assert.equal(app.find(tree, (node) => node.type === 'article' && node.props['data-ready-order'] === 'true').length, 1);
+  const links = (value) => app.find(value, (node) => node.props?.children === 'sessions.detail.viewOrder');
+  assert.equal(links(tree)[0].props.href, '/staff/restaurants/restaurant-a/orders?order=order-a');
+  app.props.canViewOrders = false;
+  assert.equal(links(app.render()).length, 0);
+  app.props.canViewOrders = true;
+  app.props.boardBranchId = 'branch-b';
+  assert.equal(links(app.render()).length, 0);
+
+  const pending = mount({ reads: [Promise.resolve(detail('PENDING'))], write: async () => {} });
+  pending.render(); await tick();
+  tree = pending.render();
+  assert.equal(pending.find(tree, (node) => node.type === 'article' && node.props['data-ready-order'] === 'true').length, 0);
+  assert.equal(links(tree).length, 0);
+});
+
+test('READY delivery transition cannot skip dispatch and uses expectedStatus', async () => {
+  const delivery = detail('READY');
+  delivery.rounds[0].order.type = 'DELIVERY';
+  let submitted;
+  const app = mount({ reads: [Promise.resolve(delivery), Promise.resolve(delivery)], permissions: ['orders.markServed'], write: async (...args) => { submitted = args; } });
+  app.render(); await tick();
+  const round = app.find(app.render(), (node) => node.type === 'RoundActions')[0];
+  round.props.onTransition('SERVED');
+  assert.equal(app.calls.write, 0);
+  round.props.onTransition('OUT_FOR_DELIVERY');
+  await tick();
+  assert.equal(app.calls.write, 1);
+  assert.equal(submitted[2].expectedStatus, 'READY');
+  assert.equal(submitted[2].status, 'OUT_FOR_DELIVERY');
+});
+
+test('missing Orders access hides actions and rejects direct transition attempts', async () => {
+  for (const reason of ['missing orders.view', 'missing Orders entitlement']) {
+    const app = mount({ reads: [Promise.resolve(detail('READY'))], permissions: ['orders.markServed'], write: async () => {} });
+    app.props.canViewOrders = false;
+    app.render(); await tick();
+    const round = app.find(app.render(), (node) => node.type === 'RoundActions')[0];
+    assert.equal(round.props.permissions.length, 0, reason);
+    round.props.onTransition('SERVED');
+    assert.equal(app.calls.write, 0, reason);
+  }
+});
+
+test('Tables page passes the Orders page capability including its entitlement', () => {
+  const page = readFileSync(new URL('../../app/staff/restaurants/[restaurantId]/tables/page.tsx', import.meta.url), 'utf8');
+  const capability = readFileSync(new URL('../orders/capabilities.ts', import.meta.url), 'utf8');
+  assert.match(page, /canViewOrders=\{canViewOrders\(membership\)\}/);
+  const accessSource = readFileSync(new URL('../entitlements/access.ts', import.meta.url), 'utf8');
+  const compile = (source) => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const access = { exports: {} };
+  vm.runInNewContext(compile(accessSource), { module: access, exports: access.exports });
+  const orders = { exports: {} };
+  vm.runInNewContext(compile(capability), { module: orders, exports: orders.exports, require: () => access.exports });
+  const membership = (permissions, features) => ({ permissions, restaurant: { features } });
+  assert.equal(orders.exports.canViewOrders(membership(['orders.markServed'], { TABLE_ORDERING: true })), false);
+  assert.equal(orders.exports.canViewOrders(membership(['orders.view'], { TABLE_ORDERING: false, DASHBOARD_ORDERING: false })), false);
+  assert.equal(orders.exports.canViewOrders(membership(['orders.view'], { TABLE_ORDERING: true, DASHBOARD_ORDERING: false })), true);
 });
 
 test('read-only capabilities are passed to rounds and do not expose session close', async () => {

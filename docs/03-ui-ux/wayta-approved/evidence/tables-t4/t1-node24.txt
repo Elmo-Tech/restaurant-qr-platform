@@ -1,0 +1,30 @@
+Tables route compiled in 98s (HTTP 200).
+
+Running 22 tests using 1 worker
+
+(node:14572) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 apps/web/e2e/tables-t1/tables.spec.cjs:53:3 › stale data disables mutations, a read restores them › a failed board reread disables an already-open Open session dialog until a later read succeeds (7.6s)
+  ✓   2 apps/web/e2e/tables-t1/tables.spec.cjs:75:3 › stale data disables mutations, a read restores them › a failed board reread disables an already-open Close dialog; the read-only Retry restores the action (8.2s)
+  ✓   3 apps/web/e2e/tables-t1/tables.spec.cjs:107:3 › stale data disables mutations, a read restores them › a failed detail reread after an unknown order outcome disables every session action until Retry (6.4s)
+  ✓   4 apps/web/e2e/tables-t1/tables.spec.cjs:140:5 › conflicts and unknown outcomes are reconciled by reads, never replayed › closing a session: 409 conflict (8.9s)
+  ✓   5 apps/web/e2e/tables-t1/tables.spec.cjs:140:5 › conflicts and unknown outcomes are reconciled by reads, never replayed › closing a session: 503 that did commit (7.5s)
+  ✓   6 apps/web/e2e/tables-t1/tables.spec.cjs:140:5 › conflicts and unknown outcomes are reconciled by reads, never replayed › closing a session: dropped connection (7.5s)
+  ✓   7 apps/web/e2e/tables-t1/tables.spec.cjs:160:3 › conflicts and unknown outcomes are reconciled by reads, never replayed › an order already moved elsewhere: one guarded PATCH, then the current state (6.6s)
+  ✓   8 apps/web/e2e/tables-t1/tables.spec.cjs:172:3 › conflicts and unknown outcomes are reconciled by reads, never replayed › opening a session with an unknown outcome is never presented as failed and never repeated (5.8s)
+  ✓   9 apps/web/e2e/tables-t1/tables.spec.cjs:185:3 › double taps send one mutation › close, order transition and open each send exactly one request (5.6s)
+  ✓  10 apps/web/e2e/tables-t1/tables.spec.cjs:216:3 › late responses stay in their own branch and session › a late board response for the previous branch cannot repaint the new one (5.6s)
+  ✓  11 apps/web/e2e/tables-t1/tables.spec.cjs:230:3 › late responses stay in their own branch and session › a late session detail cannot replace the session now open, nor switch its branch (6.2s)
+  ✓  12 apps/web/e2e/tables-t1/tables.spec.cjs:246:3 › late responses stay in their own branch and session › a late order write keeps the branch locked until it settles, then changes nothing elsewhere (5.3s)
+  ✓  13 apps/web/e2e/tables-t1/tables.spec.cjs:264:3 › cross-branch deep links and history stay usable › a deep link to another branch selects that branch and its session can be closed (4.6s)
+  ✓  14 apps/web/e2e/tables-t1/tables.spec.cjs:275:3 › cross-branch deep links and history stay usable › a session opened from all-branch history moves the board to its branch and stays actionable (5.6s)
+  ✓  15 apps/web/e2e/tables-t1/tables.spec.cjs:292:3 › cross-branch deep links and history stay usable › changing the history branch clears a table-specific filter (4.4s)
+  ✓  16 apps/web/e2e/tables-t1/tables.spec.cjs:304:3 › branch switching clears branch-scoped UI state › queued and in-flight QR lookups of the previous branch never run against, or land in, the new one (6.3s)
+  ✓  17 apps/web/e2e/tables-t1/tables.spec.cjs:318:3 › branch switching clears branch-scoped UI state › an open QR panel and an open session dialog are dismissed by a branch change (5.9s)
+  ✓  18 apps/web/e2e/tables-t1/tables.spec.cjs:338:1 › read-only permissions offer no mutation anywhere and send none (7.6s)
+  ✓  19 apps/web/e2e/tables-t1/tables.spec.cjs:356:5 › ar at 390px: direction, stale-state recovery and the session panel (8.9s)
+  ✓  20 apps/web/e2e/tables-t1/tables.spec.cjs:356:5 › ar at 1365px: direction, stale-state recovery and the session panel (5.9s)
+  ✓  21 apps/web/e2e/tables-t1/tables.spec.cjs:356:5 › en at 390px: direction, stale-state recovery and the session panel (5.6s)
+  ✓  22 apps/web/e2e/tables-t1/tables.spec.cjs:356:5 › en at 1365px: direction, stale-state recovery and the session panel (5.3s)
+
+  22 passed (4.0m)

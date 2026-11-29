@@ -61,6 +61,8 @@ export interface TablesWorkspaceProps {
   sessionCaps: SessionCapabilities;
   /** The Membership's permission keys: the session panel offers only the order actions they allow (UX only). */
   permissions: string[];
+  /** Orders page permission and package entitlement, resolved from the Membership. */
+  canViewOrders: boolean;
   /** The Restaurant's saved QR appearance, applied to the table QR panel. */
   qrStyle: QrStyle;
   /** Restaurant logo path (drawn in the QR center when the style asks for it). */
@@ -104,6 +106,7 @@ export function TablesWorkspace({
   webOrigin,
   sessionCaps,
   permissions,
+  canViewOrders,
   qrStyle,
   logoAssetPath,
   initialSessionId = null,
@@ -1077,6 +1080,7 @@ export function TablesWorkspace({
           }}
           caps={sessionCaps}
           permissions={permissions}
+          canViewOrders={canViewOrders}
           intent={drawerTarget.intent}
           onClose={() => setDrawerTarget(null)}
         />
