@@ -202,6 +202,8 @@ async function report(prisma: PrismaClient, catalog: SeedGroup[]) {
             name: true,
             status: true,
             presentation: true,
+            taxonomyManaged: true,
+            revision: true,
             sectors: true,
             category: { select: { code: true } },
             subcategory: { select: { code: true } },
@@ -211,7 +213,9 @@ async function report(prisma: PrismaClient, catalog: SeedGroup[]) {
         for (const image of images) {
           const tagCodes = image.tags.map(({ tag }) => tag.code).sort();
           const plan = planLegacyFoodImage({
-            presentation: image.presentation,
+            presentation: image.taxonomyManaged
+              ? 'UNSPECIFIED'
+              : image.presentation,
             tagCodes,
             categoryCode: image.category?.code,
             subcategoryCode: image.subcategory?.code,
@@ -220,10 +224,22 @@ async function report(prisma: PrismaClient, catalog: SeedGroup[]) {
             id: image.id,
             name: image.name,
             status: image.status,
+            revision: image.revision,
+            taxonomyManaged: image.taxonomyManaged,
             legacyPresentation: image.presentation,
             legacySectors: image.sectors,
             tagCodes,
             ...plan,
+            // Managed assets have already made the cutover; never re-derive their tags or classification.
+            ...(image.taxonomyManaged
+              ? {
+                  categoryCode: image.category?.code ?? null,
+                  subcategoryCode: image.subcategory?.code ?? null,
+                  reason: 'EXISTING' as const,
+                  addPresentationTag: null,
+                  presentationConflict: false,
+                }
+              : {}),
           });
         }
         if (images.length < 200) break;

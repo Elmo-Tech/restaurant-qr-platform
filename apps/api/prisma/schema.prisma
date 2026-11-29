@@ -3219,6 +3219,14 @@ model FoodImageAsset {
   createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz
 
+  // Optional human-entered translations. Never infer these from the original name.
+  nameAr String? @map("name_ar") @db.VarChar(160)
+  nameEn String? @map("name_en") @db.VarChar(160)
+  nameIt String? @map("name_it") @db.VarChar(160)
+  // Revision covers every metadata/lifecycle write, including legacy importers.
+  revision Int @default(0)
+  taxonomyManaged Boolean @default(false) @map("taxonomy_managed")
+
   // Nullable while legacy images are being classified. The composite FK
   // guarantees that a selected subcategory belongs to the selected category.
   categoryId    String? @map("category_id") @db.Uuid

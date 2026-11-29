@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { PrismaService } from '../../database/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
+import { foodImageTransaction } from './food-library-transaction';
 import { readImageDimensions } from '../../storage/image-dimensions';
 import { assertValidImageUpload } from '../../storage/image-file-validator';
 import { ImageStorageService } from '../../storage/image-storage.service';
@@ -20,8 +21,14 @@ import type {
 } from './food-library.dto';
 import { normalizeFoodText, suggestFoodTagCodes } from './food-tag-matcher';
 
-const INCLUDE = { tags: { include: { tag: true } } } as const;
-type Asset = Prisma.FoodImageAssetGetPayload<{ include: typeof INCLUDE }>;
+export const FOOD_IMAGE_INCLUDE = {
+  tags: { include: { tag: true } },
+  category: { include: { group: true } },
+  subcategory: true,
+} as const;
+type Asset = Prisma.FoodImageAssetGetPayload<{
+  include: typeof FOOD_IMAGE_INCLUDE;
+}>;
 type Tag = {
   id: string;
   code: string;
@@ -39,10 +46,30 @@ const notFound = () =>
 const blocked = (code: string, message: string) =>
   new ConflictException({ error: { code, message } });
 
-function view(asset: Asset) {
+export function foodImageView(asset: Asset) {
   return {
     id: asset.id,
     name: asset.name,
+    nameAr: asset.nameAr,
+    nameEn: asset.nameEn,
+    nameIt: asset.nameIt,
+    revision: asset.revision,
+    taxonomyManaged: asset.taxonomyManaged,
+    categoryId: asset.categoryId,
+    subcategoryId: asset.subcategoryId,
+    group: asset.category?.group ?? null,
+    category: asset.category
+      ? {
+          id: asset.category.id,
+          code: asset.category.code,
+          nameAr: asset.category.nameAr,
+          nameEn: asset.category.nameEn,
+          nameIt: asset.category.nameIt,
+          groupId: asset.category.groupId,
+          sortOrder: asset.category.sortOrder,
+        }
+      : null,
+    subcategory: asset.subcategory,
     originalFilename: asset.originalFilename,
     assetPath: asset.assetPath,
     status: asset.status,
@@ -125,10 +152,25 @@ export class FoodLibraryService {
       ...(query.status ? { status: query.status } : {}),
       ...(query.presentation ? { presentation: query.presentation } : {}),
       ...(query.sector ? { sectors: { has: query.sector } } : {}),
+      ...(query.groupId ? { category: { groupId: query.groupId } } : {}),
+      ...(query.categoryId ? { categoryId: query.categoryId } : {}),
+      ...(query.subcategoryId ? { subcategoryId: query.subcategoryId } : {}),
+      AND: [
+        ...(query.classification === 'UNCLASSIFIED'
+          ? [{ categoryId: null }]
+          : []),
+        ...(query.classification === 'CLASSIFIED'
+          ? [{ categoryId: { not: null } }]
+          : []),
+        ...(query.tagIds ?? []).map((tagId) => ({ tags: { some: { tagId } } })),
+      ],
       ...(search
         ? {
             OR: [
               { name: { contains: search, mode: 'insensitive' } },
+              { nameAr: { contains: search, mode: 'insensitive' } },
+              { nameEn: { contains: search, mode: 'insensitive' } },
+              { nameIt: { contains: search, mode: 'insensitive' } },
               { tags: { some: { tagId: { in: matchedTagIds } } } },
             ],
           }
@@ -139,23 +181,23 @@ export class FoodLibraryService {
     const [items, total] = await Promise.all([
       this.prisma.foodImageAsset.findMany({
         where,
-        include: INCLUDE,
+        include: FOOD_IMAGE_INCLUDE,
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
       this.prisma.foodImageAsset.count({ where }),
     ]);
-    return { items: items.map(view), page, pageSize, total };
+    return { items: items.map(foodImageView), page, pageSize, total };
   }
 
   async get(id: string) {
     const asset = await this.prisma.foodImageAsset.findUnique({
       where: { id },
-      include: INCLUDE,
+      include: FOOD_IMAGE_INCLUDE,
     });
     if (!asset) throw notFound();
-    return view(asset);
+    return foodImageView(asset);
   }
 
   async fileForPreview(id: string) {
@@ -222,9 +264,9 @@ export class FoodLibraryService {
           mimeType: file.mimetype,
           sizeBytes: file.size,
         },
-        include: INCLUDE,
+        include: FOOD_IMAGE_INCLUDE,
       });
-      return { image: view(image), suggestions };
+      return { image: foodImageView(image), suggestions };
     } catch (error: unknown) {
       await this.storage.deleteImageBestEffort(saved.assetPath);
       if (
@@ -242,35 +284,40 @@ export class FoodLibraryService {
     }
   }
 
+  // Legacy writers are kept for the existing console/importers during the
+  // staged cutover. They cannot overwrite taxonomy-managed metadata.
   async review(id: string, dto: ReviewFoodImageDto, adminId: string) {
-    const current = await this.prisma.foodImageAsset.findUnique({
-      where: { id },
-    });
-    if (!current) throw notFound();
-    if (current.status === 'ARCHIVED')
-      throw blocked(
-        'FOOD_IMAGE_ARCHIVED',
-        'Restore the image before editing it.',
-      );
     const tagIds = [...new Set(dto.tagIds)];
     const sectors = [...new Set(dto.sectors)];
-    const validTags = await this.prisma.foodTag.count({
-      where: { id: { in: tagIds } },
-    });
-    if (validTags !== tagIds.length)
+    if (dto.name.trim().length < 2 || !tagIds.length || !sectors.length)
       throw bad(
-        'FOOD_TAG_UNKNOWN',
-        'Select tags from the approved dictionary.',
+        'FOOD_LEGACY_METADATA_REQUIRED',
+        'Choose a name, tags and a suitable sector.',
       );
-    if (sectors.length === 0)
-      throw bad('FOOD_SECTOR_REQUIRED', 'Choose at least one suitable sector.');
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.foodImageTag.deleteMany({ where: { imageId: id } });
-      await tx.foodImageTag.createMany({
-        data: tagIds.map((tagId) => ({ imageId: id, tagId })),
+    const updated = await foodImageTransaction(this.prisma, async (tx) => {
+      const current = await tx.foodImageAsset.findUnique({ where: { id } });
+      if (!current) throw notFound();
+      if (current.status === 'ARCHIVED')
+        throw blocked(
+          'FOOD_IMAGE_ARCHIVED',
+          'Restore the image before editing it.',
+        );
+      if (current.taxonomyManaged)
+        throw blocked(
+          'FOOD_IMAGE_TAXONOMY_REQUIRED',
+          'Use the taxonomy editor for this image.',
+        );
+      const validTags = await tx.foodTag.count({
+        where: { id: { in: tagIds } },
       });
-      return tx.foodImageAsset.update({
+      if (validTags !== tagIds.length)
+        throw bad(
+          'FOOD_TAG_UNKNOWN',
+          'Select tags from the approved dictionary.',
+        );
+      // Update the image revision before replacing its tags.
+      await tx.foodImageAsset.update({
         where: { id },
         data: {
           name: dto.name.trim(),
@@ -280,48 +327,52 @@ export class FoodLibraryService {
           reviewedByAdminId: adminId,
           status: 'DRAFT',
           publishedAt: null,
+          revision: { increment: 1 },
         },
-        include: INCLUDE,
+      });
+      await tx.foodImageTag.deleteMany({ where: { imageId: id } });
+      await tx.foodImageTag.createMany({
+        data: tagIds.map((tagId) => ({ imageId: id, tagId })),
+      });
+      return tx.foodImageAsset.findUniqueOrThrow({
+        where: { id },
+        include: FOOD_IMAGE_INCLUDE,
       });
     });
-    return view(updated);
+    return foodImageView(updated);
   }
 
-  /**
-   * Shared changes deliberately invalidate review, even if a photo was already
-   * published. Admin must verify the visual contents again before republishing.
-   */
+  /** Legacy importer compatibility. Shared changes invalidate review. */
   async bulkApply(dto: BulkFoodImageDto) {
-    if (
-      !dto.presentation &&
-      !dto.sectors &&
-      (!dto.addTagIds || dto.addTagIds.length === 0)
-    ) {
+    if (!dto.presentation && !dto.sectors && !dto.addTagIds?.length)
       throw bad(
         'FOOD_BULK_EMPTY',
         'Choose a state, sector or tag before applying.',
       );
-    }
-    const ids = [...new Set(dto.ids)];
-    const rows = await this.prisma.foodImageAsset.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, status: true },
-    });
-    if (rows.length !== ids.length) throw notFound();
-    if (rows.some((row) => row.status === 'ARCHIVED'))
-      throw blocked(
-        'FOOD_IMAGE_ARCHIVED',
-        'Restore archived images before editing.',
-      );
+    const ids = [...new Set(dto.ids)].sort();
     const tagIds = [...new Set(dto.addTagIds ?? [])];
-    if (tagIds.length > 0) {
-      const count = await this.prisma.foodTag.count({
-        where: { id: { in: tagIds } },
+    await foodImageTransaction(this.prisma, async (tx) => {
+      const rows = await tx.foodImageAsset.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, status: true, taxonomyManaged: true },
       });
-      if (count !== tagIds.length)
+      if (rows.length !== ids.length) throw notFound();
+      if (rows.some((row) => row.status === 'ARCHIVED'))
+        throw blocked(
+          'FOOD_IMAGE_ARCHIVED',
+          'Restore archived images before editing.',
+        );
+      if (rows.some((row) => row.taxonomyManaged))
+        throw blocked(
+          'FOOD_IMAGE_TAXONOMY_REQUIRED',
+          'Use the taxonomy editor for these images.',
+        );
+      if (
+        tagIds.length &&
+        (await tx.foodTag.count({ where: { id: { in: tagIds } } })) !==
+          tagIds.length
+      )
         throw bad('FOOD_TAG_UNKNOWN', 'Select known tags from the dictionary.');
-    }
-    await this.prisma.$transaction(async (tx) => {
       await tx.foodImageAsset.updateMany({
         where: { id: { in: ids } },
         data: {
@@ -331,16 +382,16 @@ export class FoodLibraryService {
           reviewedAt: null,
           reviewedByAdminId: null,
           publishedAt: null,
+          revision: { increment: 1 },
         },
       });
-      if (tagIds.length) {
+      if (tagIds.length)
         await tx.foodImageTag.createMany({
           data: ids.flatMap((imageId) =>
             tagIds.map((tagId) => ({ imageId, tagId })),
           ),
           skipDuplicates: true,
         });
-      }
     });
     return { updated: ids.length };
   }
@@ -348,12 +399,17 @@ export class FoodLibraryService {
   /** Atomic, all-or-nothing publish. No filename-based suggestion can bypass explicit review. */
   async publish(rawIds: string[]) {
     const ids = [...new Set(rawIds)];
-    await this.prisma.$transaction(async (tx) => {
+    await foodImageTransaction(this.prisma, async (tx) => {
       const images = await tx.foodImageAsset.findMany({
         where: { id: { in: ids } },
         include: { tags: { select: { tagId: true } } },
       });
       if (images.length !== ids.length) throw notFound();
+      if (images.some((image) => image.taxonomyManaged))
+        throw blocked(
+          'FOOD_IMAGE_TAXONOMY_REQUIRED',
+          'Use approve and publish for taxonomy-managed images.',
+        );
       if (images.some((image) => image.status === 'ARCHIVED')) {
         throw blocked(
           'FOOD_IMAGE_ARCHIVED',
@@ -376,40 +432,64 @@ export class FoodLibraryService {
         );
       await tx.foodImageAsset.updateMany({
         where: { id: { in: ids } },
-        data: { status: 'PUBLISHED', publishedAt: new Date() },
+        data: {
+          status: 'PUBLISHED',
+          publishedAt: new Date(),
+          revision: { increment: 1 },
+        },
       });
     });
     return { published: ids.length };
   }
 
   async archive(id: string) {
-    const exists = await this.prisma.foodImageAsset.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!exists) throw notFound();
-    await this.prisma.foodImageAsset.update({
-      where: { id },
-      data: { status: 'ARCHIVED' },
+    await foodImageTransaction(this.prisma, async (tx) => {
+      const exists = await tx.foodImageAsset.findUnique({
+        where: { id },
+        select: { id: true, taxonomyManaged: true },
+      });
+      if (!exists) throw notFound();
+      if (exists.taxonomyManaged)
+        throw blocked(
+          'FOOD_IMAGE_TAXONOMY_REQUIRED',
+          'Use the taxonomy lifecycle for this image.',
+        );
+      await tx.foodImageAsset.update({
+        where: { id },
+        data: { status: 'ARCHIVED', revision: { increment: 1 } },
+      });
     });
     // Files are deliberately retained. Archiving must never unlink shared storage.
     return { id, status: 'ARCHIVED' as const };
   }
 
   async restore(id: string) {
-    const exists = await this.prisma.foodImageAsset.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    if (!exists) throw notFound();
-    await this.prisma.foodImageAsset.update({
-      where: { id },
-      data: {
-        status: 'DRAFT',
-        reviewedAt: null,
-        reviewedByAdminId: null,
-        publishedAt: null,
-      },
+    await foodImageTransaction(this.prisma, async (tx) => {
+      const exists = await tx.foodImageAsset.findUnique({
+        where: { id },
+        select: { id: true, status: true, taxonomyManaged: true },
+      });
+      if (!exists) throw notFound();
+      if (exists.taxonomyManaged)
+        throw blocked(
+          'FOOD_IMAGE_TAXONOMY_REQUIRED',
+          'Use the taxonomy lifecycle for this image.',
+        );
+      if (exists.status !== 'ARCHIVED')
+        throw blocked(
+          'FOOD_IMAGE_NOT_ARCHIVED',
+          'Only archived images can be restored.',
+        );
+      await tx.foodImageAsset.update({
+        where: { id },
+        data: {
+          status: 'DRAFT',
+          reviewedAt: null,
+          reviewedByAdminId: null,
+          publishedAt: null,
+          revision: { increment: 1 },
+        },
+      });
     });
     return { id, status: 'DRAFT' as const };
   }

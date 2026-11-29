@@ -9,6 +9,7 @@ import { AuthModule } from '../auth/auth.module';
 import { DatabaseModule } from '../database/database.module';
 import { StorageModule } from '../storage/storage.module';
 import { FoodLibraryService } from './food-library/food-library.service';
+import { FoodImageTaxonomyService } from './food-library/food-image-taxonomy.service';
 import { FoodTagDictionaryService } from './food-library/food-tag-dictionary.service';
 import {
   PlatformFoodImagesController,
@@ -72,6 +73,7 @@ import { PlatformController } from './platform.controller';
     PlatformCsrfGuard,
     PlatformAuditService,
     FoodLibraryService,
+    FoodImageTaxonomyService,
     FoodTagDictionaryService,
     PlatformAdminsService,
     PlatformRestaurantsService,

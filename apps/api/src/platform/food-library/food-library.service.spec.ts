@@ -9,19 +9,23 @@ function setup() {
     if (input === undefined) throw new Error('Missing Prisma mutation input.');
     return Promise.resolve({ count: 1 });
   });
+  const asset = {
+    findUnique: jest.fn(),
+    findMany,
+    updateMany,
+    create: jest.fn(),
+    count: jest.fn(),
+    update: jest.fn(),
+    findUniqueOrThrow: jest.fn(),
+  };
+  const tag = { findMany: jest.fn(), count: jest.fn() };
   const prisma = {
-    foodImageAsset: {
-      findUnique: jest.fn(),
-      findMany,
-      updateMany,
-      create: jest.fn(),
-      count: jest.fn(),
-      update: jest.fn(),
-    },
-    foodTag: { findMany: jest.fn(), count: jest.fn() },
+    foodImageAsset: asset,
+    foodTag: tag,
     $transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
       callback({
-        foodImageAsset: { findMany, updateMany },
+        foodImageAsset: asset,
+        foodTag: tag,
         foodImageTag: { deleteMany: jest.fn(), createMany: jest.fn() },
       }),
     ),

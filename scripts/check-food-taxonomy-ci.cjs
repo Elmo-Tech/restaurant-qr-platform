@@ -5,8 +5,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { Client } = require("pg");
 
-const expectedDb = "wayta_library_scratch_test";
-const expectedUser = "wayta_library_ci";
+const expectedDb = "restaurant_qr_food_library_test";
+const expectedUser = "restaurant_qr_it";
 const temp = process.env.RUNNER_TEMP;
 const url = new URL(process.env.DATABASE_URL || "postgresql://invalid");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
@@ -33,7 +33,7 @@ const load = (name) => JSON.parse(fs.readFileSync(file(name), "utf8"));
 
 async function snapshot(db) {
   const assets = await db.query(
-    "SELECT to_jsonb(a)-'category_id'-'subcategory_id' AS asset FROM food_image_assets a WHERE id=ANY($1::uuid[]) ORDER BY id",
+    "SELECT to_jsonb(a)-'category_id'-'subcategory_id'-'name_ar'-'name_en'-'name_it'-'revision'-'taxonomy_managed' AS asset FROM food_image_assets a WHERE id=ANY($1::uuid[]) ORDER BY id",
     [ids],
   );
   const tags = await db.query(

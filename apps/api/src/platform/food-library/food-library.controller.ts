@@ -32,12 +32,16 @@ import {
 import {
   BulkFoodImageDto,
   FoodImageIdsDto,
+  FoodImageBatchDto,
+  FoodImageMetadataDto,
+  FoodImageTaxonomyBulkDto,
   FoodImageListQueryDto,
   FoodTagListQueryDto,
   FoodTagSuggestQueryDto,
   ReviewFoodImageDto,
 } from './food-library.dto';
 import { FoodLibraryService } from './food-library.service';
+import { FoodImageTaxonomyService } from './food-image-taxonomy.service';
 import { FoodTagDictionaryService } from './food-tag-dictionary.service';
 import {
   FoodTagCatalogQueryDto,
@@ -50,6 +54,7 @@ import {
 export class PlatformFoodImagesController {
   constructor(
     private readonly library: FoodLibraryService,
+    private readonly taxonomy: FoodImageTaxonomyService,
     private readonly storage: ImageStorageService,
     private readonly audit: PlatformAuditService,
   ) {}
@@ -57,6 +62,60 @@ export class PlatformFoodImagesController {
   @Get()
   async list(@Query() query: FoodImageListQueryDto) {
     return { data: await this.library.list(query) };
+  }
+
+  @Get('taxonomy')
+  async taxonomyCatalog() {
+    return { data: await this.taxonomy.taxonomy() };
+  }
+
+  @Patch(':id/metadata')
+  async saveMetadata(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: FoodImageMetadataDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return {
+      data: await this.taxonomy.saveMetadata(id, dto, request.platformAdmin),
+    };
+  }
+
+  @Post('taxonomy-bulk-apply')
+  @HttpCode(HttpStatus.OK)
+  async taxonomyBulkApply(
+    @Body() dto: FoodImageTaxonomyBulkDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.taxonomy.bulkApply(dto, request.platformAdmin) };
+  }
+
+  @Post('approve-and-publish')
+  @HttpCode(HttpStatus.OK)
+  async approveAndPublish(
+    @Body() dto: FoodImageBatchDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return {
+      data: await this.taxonomy.approveAndPublish(dto, request.platformAdmin),
+    };
+  }
+
+  @Post('bulk-archive')
+  @HttpCode(HttpStatus.OK)
+  async bulkArchive(
+    @Body() dto: FoodImageBatchDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.taxonomy.archive(dto, request.platformAdmin) };
+  }
+
+  @Post('bulk-restore')
+  @HttpCode(HttpStatus.OK)
+  async bulkRestore(
+    @Body() dto: FoodImageBatchDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.taxonomy.restore(dto, request.platformAdmin) };
   }
 
   @Get(':id/preview')
