@@ -19,6 +19,9 @@ export const sessionsMessages = defineMessages({
     'sessions.refresh': 'Refresh',
     'sessions.boardError': 'Could not load table sessions.',
     'sessions.boardStale': 'Could not refresh table sessions. Showing the last loaded state, which may be out of date.',
+    'sessions.board.loading': 'Loading table sessions…',
+    'sessions.board.refreshing': 'Refreshing table sessions; the displayed state is for reference only.',
+    'sessions.board.fresh': 'Table sessions are up to date.',
     'sessions.detail.refreshing': 'Refreshing session… Actions are temporarily unavailable.',
     'sessions.detail.stale': 'This session may be out of date. Refresh it before taking action.',
     'sessions.detail.wrongBranch': 'Select this session’s branch to take action.',
@@ -118,6 +121,8 @@ export const sessionsMessages = defineMessages({
       'Guests will be able to order from the table QR code again. Earlier sessions stay separate.',
     'sessions.open.confirm': 'Open session',
     'sessions.open.opening': 'Opening…',
+    'sessions.open.unknownOutcome':
+      'The session opening result could not be confirmed. Check the refreshed state before trying again.',
 
     // close dialog
     'sessions.close.title': 'Close this session?',
@@ -166,6 +171,9 @@ export const sessionsMessages = defineMessages({
     'sessions.refresh': 'تحديث',
     'sessions.boardError': 'تعذر تحميل جلسات الطاولات.',
     'sessions.boardStale': 'تعذّر تحديث جلسات الطاولات. نعرض آخر حالة تم تحميلها، وقد لا تكون محدّثة.',
+    'sessions.board.loading': 'جارٍ تحميل جلسات الطاولات…',
+    'sessions.board.refreshing': 'جارٍ تحديث جلسات الطاولات؛ الحالة المعروضة للرجوع فقط.',
+    'sessions.board.fresh': 'حالة جلسات الطاولات محدّثة.',
     'sessions.detail.refreshing': 'جارٍ تحديث الجلسة… الإجراءات غير متاحة مؤقتًا.',
     'sessions.detail.stale': 'قد تكون بيانات الجلسة غير محدّثة. حدّثها قبل اتخاذ أي إجراء.',
     'sessions.detail.wrongBranch': 'اختر فرع هذه الجلسة لتتمكن من اتخاذ إجراء.',
@@ -274,6 +282,7 @@ export const sessionsMessages = defineMessages({
       'سيتمكن الضيوف من الطلب عبر رمز QR الخاص بالطاولة مرة أخرى. تبقى الجلسات السابقة منفصلة.',
     'sessions.open.confirm': 'فتح جلسة',
     'sessions.open.opening': 'جارٍ الفتح…',
+    'sessions.open.unknownOutcome': 'تعذر تأكيد نتيجة فتح الجلسة. راجع الحالة المحدثة قبل المحاولة مجددًا.',
 
     'sessions.close.title': 'إغلاق هذه الجلسة؟',
     'sessions.close.description':

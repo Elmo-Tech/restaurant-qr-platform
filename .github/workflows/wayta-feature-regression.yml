@@ -101,6 +101,13 @@ jobs:
           apps/web/src/lib/staff/session-drawer-recovery.test.mjs
           apps/web/src/lib/staff/staff-error-retry.contract.test.mjs
 
+      - name: Tables attention-first grid (T2)
+        run: >-
+          node --experimental-strip-types --test
+          apps/web/src/lib/table-sessions/attention-grid.test.mjs
+          apps/web/src/lib/staff/tables-attention-grid.contract.test.mjs
+          apps/web/src/lib/staff/guest-menu-fab-dashboard-tables.contract.test.mjs
+
       - name: Kitchen board safeguards and presentation (K1–K4)
         run: >-
           node --experimental-strip-types --test
@@ -305,9 +312,9 @@ jobs:
           'src/app/staff/restaurants/[restaurantId]/settings/languages/LanguagesWorkspace.tsx'
 
   tables-browser:
-    # The T1 runner uses a local API fixture, not a real Backend or database.
+    # The T1 and T2 runners use a local API fixture, not a real Backend or database.
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -325,11 +332,16 @@ jobs:
         env:
           K2_SKIP_BROWSER_INSTALL: '1'
         run: bash apps/web/e2e/tables-t1/run.sh tables.spec.cjs
+      - name: Tables T2 browser regressions (attention-first grid)
+        if: ${{ !cancelled() }}
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+        run: bash apps/web/e2e/tables-t2/run.sh tables.spec.cjs
       - name: Keep the browser run logs, traces and RTL / LTR screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tables-t1-browser
+          name: tables-browser
           path: .tmp/k2-kitchen/run.*
           if-no-files-found: ignore
           retention-days: 14
