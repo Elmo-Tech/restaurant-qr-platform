@@ -17,6 +17,7 @@ export interface DialogProps {
   title: string;
   subtitle?: string;
   isSubmitting: boolean;
+  submitDisabled?: boolean;
   submitLabel: string;
   /** `danger` for a destructive confirmation (e.g. deactivate / revoke). */
   submitVariant?: 'primary' | 'danger';
@@ -65,6 +66,7 @@ export function Dialog({
   title,
   subtitle,
   isSubmitting,
+  submitDisabled = false,
   submitLabel,
   submitVariant = 'primary',
   hideCancel = false,
@@ -186,7 +188,7 @@ export function Dialog({
                   {t('common.cancel')}
                 </Button>
               )}
-              <Button type="submit" variant={submitVariant} disabled={isSubmitting}>
+              <Button type="submit" variant={submitVariant} disabled={isSubmitting || submitDisabled}>
                 {submitLabel}
               </Button>
             </div>

@@ -81,9 +81,14 @@ export function SessionHistoryPanel({
   }, [restaurantId, branchChoice, statusChoice, tableFilterId]);
 
   useEffect(() => {
+    let active = true;
     queueMicrotask(() => {
-      void load();
+      if (active) void load();
     });
+    return () => {
+      active = false;
+      requestRef.current += 1;
+    };
   }, [load, refreshKey]);
 
   return (
@@ -103,6 +108,7 @@ export function SessionHistoryPanel({
                 id="past-branch"
                 value={branchChoice}
                 onChange={(event) => {
+                  requestRef.current += 1;
                   setRows(null);
                   setBranchChoice(event.target.value);
                 }}
@@ -123,6 +129,7 @@ export function SessionHistoryPanel({
               id="past-status"
               value={statusChoice}
               onChange={(event) => {
+                requestRef.current += 1;
                 setRows(null);
                 setStatusChoice(event.target.value as StatusChoice);
               }}

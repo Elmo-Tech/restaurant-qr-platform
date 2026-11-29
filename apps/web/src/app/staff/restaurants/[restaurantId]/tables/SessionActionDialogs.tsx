@@ -2,7 +2,6 @@
 
 import { useState, type FormEvent } from 'react';
 import { Alert } from '../../../../../components/ui/Alert';
-import { ConfirmDialog } from '../../../../../components/ui/ConfirmDialog';
 import { Dialog } from '../../../../../components/ui/Dialog';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 
@@ -10,29 +9,35 @@ import { useStaffI18n } from '../../../../../lib/i18n/client';
 export function OpenSessionDialog({
   tableNumber,
   isSubmitting,
+  disabled,
   error,
   onConfirm,
   onClose,
 }: {
   tableNumber: string;
   isSubmitting: boolean;
+  disabled: boolean;
   error: string | null;
   onConfirm: () => void;
   onClose: () => void;
 }) {
-  const { t } = useStaffI18n();
+  const { t, locale } = useStaffI18n();
   return (
-    <ConfirmDialog
+    <Dialog
       open
-      tone="primary"
       title={t('sessions.open.title', { number: tableNumber })}
-      description={t('sessions.open.description')}
-      confirmLabel={isSubmitting ? t('sessions.open.opening') : t('sessions.open.confirm')}
+      submitLabel={isSubmitting ? t('sessions.open.opening') : t('sessions.open.confirm')}
       isSubmitting={isSubmitting}
-      error={error}
-      onConfirm={onConfirm}
+      submitDisabled={disabled}
+      onSubmit={(event) => { event.preventDefault(); if (!disabled && !isSubmitting) onConfirm(); }}
       onClose={onClose}
-    />
+    >
+      <div className="flex flex-col gap-4">
+        {error ? <Alert variant="error">{error}</Alert> : null}
+        {disabled ? <Alert variant="info">{locale === 'ar' ? 'تحتاج حالة الطاولات إلى تحديث قبل فتح جلسة.' : 'Refresh the table sessions before opening a session.'}</Alert> : null}
+        <p className="text-sm leading-relaxed text-secondary-foreground">{t('sessions.open.description')}</p>
+      </div>
+    </Dialog>
   );
 }
 
@@ -46,6 +51,7 @@ export function CloseSessionDialog({
   pendingCount,
   canRejectOrders,
   isSubmitting,
+  disabled,
   error,
   onConfirm,
   onClose,
@@ -53,6 +59,7 @@ export function CloseSessionDialog({
   pendingCount: number;
   canRejectOrders: boolean;
   isSubmitting: boolean;
+  disabled: boolean;
   error: string | null;
   onConfirm: (policy: 'KEEP' | 'REJECT' | undefined) => void;
   onClose: () => void;
@@ -63,7 +70,7 @@ export function CloseSessionDialog({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || disabled) return;
     if (pendingCount > 0 && policy === null) {
       setChoiceError(t('sessions.close.choiceRequired'));
       return;
@@ -91,6 +98,7 @@ export function CloseSessionDialog({
       open
       title={t('sessions.close.title')}
       isSubmitting={isSubmitting}
+      submitDisabled={disabled}
       submitLabel={isSubmitting ? t('sessions.close.closing') : t('sessions.close.confirm')}
       submitVariant="danger"
       onSubmit={handleSubmit}
@@ -98,6 +106,7 @@ export function CloseSessionDialog({
     >
       <div className="flex flex-col gap-4">
         {error ? <Alert variant="error">{error}</Alert> : null}
+        {disabled && !isSubmitting ? <Alert variant="warning">{t('sessions.detail.stale')}</Alert> : null}
         <p className="text-sm text-muted-foreground">{t('sessions.close.description')}</p>
 
         {pendingCount > 0 ? (

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import { localizedName } from '../../../../../lib/i18n/localized-name';
+import { ApiError } from '../../../../../lib/api/errors';
 import * as tablesApi from '../../../../../lib/tables/api';
 import type { TableQr, TableRow } from '../../../../../lib/tables/types';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
@@ -146,10 +147,18 @@ export function TablesWorkspace({
   } | null>(initialSessionId ? { id: initialSessionId } : null);
   const [openTarget, setOpenTarget] = useState<TableRow | null>(null);
   const [isOpening, setIsOpening] = useState(false);
+  const [isDrawerMutating, setIsDrawerMutating] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
   const [pastTable, setPastTable] = useState<{ id: string; tableNumber: string } | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const boardRequestRef = useRef(0);
+  const boardFreshRef = useRef(false);
+  const boardRowsRef = useRef<TableBoardRow[] | null>(null);
+  const openLockRef = useRef(false);
+  const drawerMutationRef = useRef(false);
+  const submitLockRef = useRef(false);
+  const scopeRef = useRef(0);
+  const mountedRef = useRef(false);
 
   const tablesRequestRef = useRef(0);
 
@@ -161,7 +170,7 @@ export function TablesWorkspace({
   const qrSeenRef = useRef<Set<string>>(new Set());
   const qrActiveRef = useRef(0);
   const qrGenerationRef = useRef(0);
-  const selectedBranchRef = useRef<string | null>(null);
+  const selectedBranchRef = useRef<string | null>(selectedBranchId);
   const tableNumberRef = useRef<HTMLInputElement>(null);
 
   const loadTables = useCallback(
@@ -237,11 +246,13 @@ export function TablesWorkspace({
 
   const loadBoard = useCallback(
     async (branchId: string, options: { silent?: boolean } = {}) => {
-      if (!sessionCaps.canView) return;
+      if (!sessionCaps.canView || !mountedRef.current || selectedBranchRef.current !== branchId || openLockRef.current || drawerMutationRef.current) return;
       const requestId = ++boardRequestRef.current;
+      boardFreshRef.current = false;
       setIsBoardLoading(true);
       if (!options.silent) {
         // A new Branch scope: drop the previous board and its error.
+        boardRowsRef.current = null;
         setBoard(null);
         setBoardError(null);
       }
@@ -250,6 +261,8 @@ export function TablesWorkspace({
       try {
         const rows = await sessionsApi.getBoard(restaurantId, branchId);
         if (boardRequestRef.current !== requestId) return;
+        boardRowsRef.current = rows;
+        boardFreshRef.current = true;
         setBoard(rows);
         setBoardError(null);
       } catch (error) {
@@ -267,20 +280,32 @@ export function TablesWorkspace({
   );
 
   useEffect(() => {
-    selectedBranchRef.current = selectedBranchId;
-  }, [selectedBranchId]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeRef.current += 1;
+      boardRequestRef.current += 1;
+      tablesRequestRef.current += 1;
+      qrGenerationRef.current += 1;
+      qrQueueRef.current = [];
+      boardFreshRef.current = false;
+    };
+  }, [restaurantId]);
 
   useEffect(() => {
     // `queueMicrotask` here is purely to satisfy eslint-plugin-react-hooks'
     // `set-state-in-effect` rule (same established pattern as
     // `MenuWorkspace`'s own mount/selection effects) -- it has nothing to
     // do with the fetch itself, which still starts essentially immediately.
+    let cancelled = false;
     if (selectedBranchId) {
       queueMicrotask(() => {
+        if (cancelled || !mountedRef.current || selectedBranchRef.current !== selectedBranchId) return;
         void loadTables(selectedBranchId);
         void loadBoard(selectedBranchId);
       });
     }
+    return () => { cancelled = true; };
   }, [selectedBranchId, loadTables, loadBoard]);
 
   // A live floor: refresh the board quietly every 30 s while the page is visible.
@@ -302,36 +327,51 @@ export function TablesWorkspace({
   }
 
   async function handleOpenSession() {
-    if (!openTarget || isOpening) return;
+    const branchId = selectedBranchRef.current;
+    const row = boardRowsRef.current?.find((item) => item.table.id === openTarget?.id);
+    if (!openTarget || !branchId || !sessionCaps.canOpen || !boardFreshRef.current || openLockRef.current || drawerMutationRef.current || submitLockRef.current ||
+        !row || row.openSession || row.ordering === 'UNAVAILABLE') return;
+    const scope = scopeRef.current;
+    openLockRef.current = true;
+    boardFreshRef.current = false;
+    boardRequestRef.current += 1;
     setIsOpening(true);
     setOpenError(null);
     try {
       const opened = await sessionsApi.openSession(restaurantId, openTarget.id);
+      if (!mountedRef.current || scopeRef.current !== scope) return;
       setOpenTarget(null);
-      handleSessionChanged();
       setDrawerTarget({ id: opened.id });
     } catch (error) {
+      if (!mountedRef.current || scopeRef.current !== scope) return;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
         return;
       }
-      setOpenError(describeError(error));
-      // e.g. someone else just opened it: show the real state.
-      handleSessionChanged();
+      // A failed response may have committed. Never present it as a definite failure.
+      setOpenTarget(null);
+      setOpenError(locale === 'ar' ? 'تعذر تأكيد نتيجة فتح الجلسة. راجع الحالة المحدثة قبل المحاولة مجددًا.' : 'The session opening result could not be confirmed. Check the refreshed state before trying again.');
     } finally {
-      setIsOpening(false);
+      if (mountedRef.current && scopeRef.current === scope) {
+        openLockRef.current = false;
+        setIsOpening(false);
+        handleSessionChanged();
+      }
     }
   }
 
   async function handleViewQr(table: TableRow) {
+    const scope = scopeRef.current;
     let qr = qrByTable[table.id];
     if ((qr === undefined || qr === 'error') && selectedBranchId) {
       setQrError(null);
       try {
         const detail = await tablesApi.getTableDetail(restaurantId, selectedBranchId, table.id);
+        if (!mountedRef.current || scopeRef.current !== scope) return;
         qr = detail.qr;
         setQrByTable((prev) => ({ ...prev, [table.id]: detail.qr }));
       } catch (error) {
+        if (!mountedRef.current || scopeRef.current !== scope) return;
         if (isUnauthenticatedError(error)) {
           redirectToLogin();
           return;
@@ -348,8 +388,11 @@ export function TablesWorkspace({
 
   const boardByTable = new Map((board ?? []).map((row) => [row.table.id, row]));
   const showTables = view === 'tables';
+  const renderScope = scopeRef.current;
+  const boardFresh = board !== null && !boardError && !isBoardLoading && !isOpening;
 
   function startCreate() {
+    if (!canManage || !selectedBranchRef.current || tables === null || tablesError || submitLockRef.current) return;
     setMode('create');
     setEditingId(null);
     setForm(EMPTY_FORM);
@@ -357,6 +400,7 @@ export function TablesWorkspace({
   }
 
   function startEdit(table: TableRow) {
+    if (!canManage || !selectedBranchRef.current || tables === null || tablesError || submitLockRef.current) return;
     setMode('edit');
     setEditingId(table.id);
     setForm({ tableNumber: table.tableNumber });
@@ -371,7 +415,9 @@ export function TablesWorkspace({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitting || !selectedBranchId) return;
+    if (submitLockRef.current || openLockRef.current || drawerMutationRef.current || !selectedBranchId || !canManage || mode === 'idle') return;
+    const branchId = selectedBranchId;
+    const scope = scopeRef.current;
 
     const tableNumber = form.tableNumber.trim();
     if (tableNumber === '') {
@@ -379,6 +425,7 @@ export function TablesWorkspace({
       return;
     }
 
+    submitLockRef.current = true;
     setIsSubmitting(true);
     setFormError(null);
     try {
@@ -386,6 +433,8 @@ export function TablesWorkspace({
         const created = await tablesApi.createTable(restaurantId, selectedBranchId, {
           tableNumber,
         });
+        if (!mountedRef.current || scopeRef.current !== scope) return;
+        if (sessionCaps.canView) void loadBoard(branchId, { silent: true });
         // Section 8: the new Table's QR is already known from the Create
         // response itself -- inserted immediately, never a full refetch
         // the User has to wait on to see confirmation.
@@ -403,6 +452,7 @@ export function TablesWorkspace({
         const updated = await tablesApi.updateTable(restaurantId, selectedBranchId, editingId, {
           tableNumber,
         });
+        if (!mountedRef.current || scopeRef.current !== scope) return;
         setTables((prev) =>
           (prev ?? []).map((row) => (row.id === updated.id ? { ...row, ...updated } : row)),
         );
@@ -410,13 +460,26 @@ export function TablesWorkspace({
       setMode('idle');
       setEditingId(null);
     } catch (error) {
+      if (!mountedRef.current || scopeRef.current !== scope) return;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
         return;
       }
-      setFormError(describeError(error));
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 409) {
+        setFormError(describeError(error));
+        return;
+      }
+      setMode('idle');
+      setOpenError(error instanceof ApiError && error.status === 409
+        ? describeError(error)
+        : locale === 'ar' ? 'تعذر تأكيد نتيجة حفظ الطاولة. راجع البيانات المحدثة قبل المحاولة مجددًا.' : 'The table save result could not be confirmed. Check the refreshed data before trying again.');
+      void loadTables(branchId);
+      void loadBoard(branchId, { silent: true });
     } finally {
-      setIsSubmitting(false);
+      if (mountedRef.current && scopeRef.current === scope) {
+        submitLockRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   }
 
@@ -490,7 +553,7 @@ export function TablesWorkspace({
               </Button>
             ) : null}
             {canManage && selectedBranchId ? (
-              <Button onClick={startCreate}>
+              <Button onClick={startCreate} disabled={tables === null || !!tablesError}>
                 <IconPlus className="me-1.5 h-4 w-4" /> {t('tables.new')}
               </Button>
             ) : null}
@@ -535,7 +598,27 @@ export function TablesWorkspace({
                 aria-label={t('tables.branch')}
                 className="w-full sm:w-52"
                 value={selectedBranchId ?? ''}
+                disabled={isOpening || isSubmitting || isDrawerMutating}
                 onChange={(event) => {
+                  selectedBranchRef.current = event.target.value;
+                  scopeRef.current += 1;
+                  tablesRequestRef.current += 1;
+                  boardRequestRef.current += 1;
+                  qrGenerationRef.current += 1;
+                  boardFreshRef.current = false;
+                  boardRowsRef.current = null;
+                  openLockRef.current = false;
+                  drawerMutationRef.current = false;
+                  submitLockRef.current = false;
+                  setBoard(null);
+                  setTables(null);
+                  setBoardError(null);
+                  setOpenError(null);
+                  setOpenTarget(null);
+                  setDrawerTarget(null);
+                  setMode('idle');
+                  setIsOpening(false);
+                  setIsSubmitting(false);
                   setSelectedBranchId(event.target.value);
                   setStatusFilter('all');
                 }}
@@ -595,6 +678,19 @@ export function TablesWorkspace({
             />
           ) : null}
 
+          {sessionCaps.canView && showTables && isBoardLoading && !boardError ? (
+            <div role="status" className="text-sm text-muted-foreground">
+              {board === null
+                ? (locale === 'ar' ? 'جارٍ تحميل جلسات الطاولات…' : 'Loading table sessions…')
+                : (locale === 'ar' ? 'جارٍ تحديث جلسات الطاولات؛ الحالة المعروضة للرجوع فقط.' : 'Refreshing table sessions; the displayed state is for reference only.')}
+            </div>
+          ) : null}
+          {sessionCaps.canView && showTables && boardFresh ? (
+            <div role="status" className="text-sm text-muted-foreground">
+              {locale === 'ar' ? 'حالة جلسات الطاولات محدّثة.' : 'Table sessions are up to date.'}
+            </div>
+          ) : null}
+          {showTables && openError ? <Alert variant="info">{openError}</Alert> : null}
           {showTables && qrError ? <Alert variant="error">{qrError}</Alert> : null}
 
           {sessionCaps.canView && view === 'past' ? (
@@ -631,7 +727,7 @@ export function TablesWorkspace({
               description={t('tables.empty.hint')}
               action={
                 canManage ? (
-                  <Button onClick={startCreate}>
+                  <Button onClick={startCreate} disabled={tables === null || !!tablesError}>
                     <IconPlus className="me-1.5 h-4 w-4" /> {t('tables.new')}
                   </Button>
                 ) : undefined
@@ -680,13 +776,18 @@ export function TablesWorkspace({
                   onEdit={() => startEdit(table)}
                   onViewQr={() => void handleViewQr(table)}
                   board={board}
-                  sessionCaps={sessionCaps}
+                  sessionCaps={boardFresh ? sessionCaps : { ...sessionCaps, canOpen: false, canClose: false }}
                   now={now}
                   onOpenSession={() => {
+                    const row = boardRowsRef.current?.find((item) => item.table.id === table.id);
+                    if (!boardFreshRef.current || !sessionCaps.canOpen || !row || row.openSession || row.ordering === 'UNAVAILABLE') return;
                     setOpenError(null);
                     setOpenTarget(table);
                   }}
-                  onViewSession={(id, intent) => setDrawerTarget({ id, intent })}
+                  onViewSession={(id, intent) => {
+                    if (intent === 'close' && !boardFreshRef.current) return;
+                    setDrawerTarget({ id, intent });
+                  }}
                   onViewHistory={() => {
                     setPastTable({ id: table.id, tableNumber: table.tableNumber });
                     setView('past');
@@ -706,6 +807,7 @@ export function TablesWorkspace({
         <OpenSessionDialog
           tableNumber={openTarget.tableNumber}
           isSubmitting={isOpening}
+          disabled={!boardFresh || !boardByTable.get(openTarget.id) || !!boardByTable.get(openTarget.id)?.openSession || boardByTable.get(openTarget.id)?.ordering === 'UNAVAILABLE'}
           error={openError}
           onConfirm={() => void handleOpenSession()}
           onClose={() => {
@@ -716,14 +818,32 @@ export function TablesWorkspace({
 
       {drawerTarget ? (
         <SessionDrawer
-          key={`${drawerTarget.id}:${drawerTarget.intent ?? ''}`}
+          key={`${selectedBranchId}:${drawerTarget.id}:${drawerTarget.intent ?? ''}`}
+          boardFresh={boardFresh}
+          boardBranchId={selectedBranchId}
+          isBoardFresh={() => boardFreshRef.current}
+          onMutationStart={() => {
+            if (!mountedRef.current || scopeRef.current !== renderScope || !boardFreshRef.current || openLockRef.current || submitLockRef.current || drawerMutationRef.current) return false;
+            drawerMutationRef.current = true;
+            boardFreshRef.current = false;
+            boardRequestRef.current += 1;
+            setIsDrawerMutating(true);
+            setIsBoardLoading(true);
+            return true;
+          }}
+          onMutationEnd={() => {
+            if (!mountedRef.current || scopeRef.current !== renderScope) return;
+            drawerMutationRef.current = false;
+            setIsDrawerMutating(false);
+            if (selectedBranchRef.current) void loadBoard(selectedBranchRef.current, { silent: true });
+            setHistoryRefreshKey((key) => key + 1);
+          }}
           restaurantId={restaurantId}
           sessionId={drawerTarget.id}
           caps={sessionCaps}
           permissions={permissions}
           intent={drawerTarget.intent}
           onClose={() => setDrawerTarget(null)}
-          onChanged={handleSessionChanged}
         />
       ) : null}
 
