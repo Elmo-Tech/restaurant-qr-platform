@@ -41,6 +41,8 @@ export interface TableCardProps {
   canManage: boolean;
   /** Sessions board row for this table (null when sessions are not viewable or still loading). */
   board: TableBoardRow | null;
+  /** The open session currently shown in the detail workspace. */
+  selected?: boolean;
   sessionCaps: SessionCapabilities;
   /**
    * The board is being re-read: Open / Close stay in place (focus and touch targets do not jump on
@@ -76,6 +78,7 @@ export function TableCard({
   onNeedQr,
   canManage,
   board,
+  selected = false,
   sessionCaps,
   actionsPending,
   tableOrderingEnabled,
@@ -183,11 +186,13 @@ export function TableCard({
       ref={articleRef}
       aria-label={title}
       data-attention={group}
+      aria-current={selected ? 'true' : undefined}
       className={cn(
         'flex min-w-0 flex-col rounded-xl border border-s-4 border-border bg-card shadow-sm transition-shadow hover:shadow-md',
         tone.accent,
         group === 'pending' && 'ring-1 ring-warning/40',
         group === 'inactive' && 'bg-muted/30',
+        selected && 'ring-2 ring-primary',
       )}
     >
       {/* identity: number, lifecycle, QR code */}

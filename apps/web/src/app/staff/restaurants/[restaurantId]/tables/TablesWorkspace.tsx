@@ -158,6 +158,12 @@ export function TablesWorkspace({
   // Tables T2: the order the grid was showing when someone started using it (null = not held).
   const [heldOrder, setHeldOrder] = useState<string[] | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  const detailPaneRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [splitAvailable, setSplitAvailable] = useState(false);
+  const boardRevisionRef = useRef(0);
+  const gestureRef = useRef<{ revision: number; scope: number; kind: 'pointer' | 'keyboard' } | null>(null);
+  const [gestureChanged, setGestureChanged] = useState(false);
   const gridActivityAtRef = useRef(0);
   const holdTimerRef = useRef<number | null>(null);
 
@@ -251,6 +257,7 @@ export function TablesWorkspace({
     async (branchId: string, options: { silent?: boolean } = {}) => {
       if (!sessionCaps.canView || !mountedRef.current || selectedBranchRef.current !== branchId || openLockRef.current || drawerMutationRef.current) return;
       const requestId = ++boardRequestRef.current;
+      boardRevisionRef.current += 1;
       boardFreshRef.current = false;
       setIsBoardLoading(true);
       if (!options.silent) {
@@ -264,6 +271,7 @@ export function TablesWorkspace({
       try {
         const rows = await sessionsApi.getBoard(restaurantId, branchId);
         if (boardRequestRef.current !== requestId) return;
+        boardRevisionRef.current += 1;
         boardRowsRef.current = rows;
         boardFreshRef.current = true;
         setBoard(rows);
@@ -296,6 +304,83 @@ export function TablesWorkspace({
       holdTimerRef.current = null;
     };
   }, [restaurantId]);
+
+  // Measure the whole available workspace, not the viewport or the shrinking grid column.
+  useEffect(() => {
+    const element = workspaceRef.current;
+    if (!element) return;
+    const update = () => setSplitAvailable(element.clientWidth >= 1000);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // A board read can change card height or insert a notice even when T2 holds the order.
+  // Refuse a gesture spanning that read, including if its click lands on a different control.
+  useEffect(() => {
+    function withinOperationalArea(target: EventTarget | null) {
+      return target instanceof Node && !!(gridRef.current?.contains(target) || detailPaneRef.current?.contains(target));
+    }
+    function pointerDown(event: PointerEvent) {
+      gestureRef.current = withinOperationalArea(event.target)
+        ? { revision: boardRevisionRef.current, scope: scopeRef.current, kind: 'pointer' }
+        : null;
+    }
+    function keyDown(event: KeyboardEvent) {
+      if ((event.key === ' ' || event.key === 'Enter') && !event.repeat && withinOperationalArea(event.target)) {
+        gestureRef.current = { revision: boardRevisionRef.current, scope: scopeRef.current, kind: 'keyboard' };
+      }
+    }
+    function click(event: MouseEvent) {
+      const gesture = gestureRef.current;
+      gestureRef.current = null;
+      if (gesture && (gesture.revision !== boardRevisionRef.current || gesture.scope !== scopeRef.current)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setGestureChanged(true);
+      }
+    }
+    function changed() {
+      const gesture = gestureRef.current;
+      return !!gesture && (gesture.revision !== boardRevisionRef.current || gesture.scope !== scopeRef.current);
+    }
+    function pointerUp() {
+      const gesture = gestureRef.current;
+      if (gesture?.kind !== 'pointer') return;
+      if (changed()) setGestureChanged(true);
+      // A pointer released outside its original control may produce no click.
+      window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        if (gestureRef.current === gesture) gestureRef.current = null;
+        if (!gestureRef.current && !gridRef.current?.contains(document.activeElement) &&
+            Date.now() - gridActivityAtRef.current >= ORDER_HOLD_GRACE_MS) setHeldOrder(null);
+      }, ORDER_HOLD_GRACE_MS);
+    }
+    function keyUp(event: KeyboardEvent) {
+      if (gestureRef.current?.kind === 'keyboard' && (event.key === ' ' || event.key === 'Enter') && changed()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        gestureRef.current = null;
+        setGestureChanged(true);
+      }
+    }
+    function pointerCancel() { gestureRef.current = null; }
+    document.addEventListener('pointerdown', pointerDown, true);
+    document.addEventListener('pointerup', pointerUp, true);
+    document.addEventListener('keydown', keyDown, true);
+    document.addEventListener('keyup', keyUp, true);
+    document.addEventListener('click', click, true);
+    document.addEventListener('pointercancel', pointerCancel, true);
+    return () => {
+      document.removeEventListener('pointerdown', pointerDown, true);
+      document.removeEventListener('pointerup', pointerUp, true);
+      document.removeEventListener('keydown', keyDown, true);
+      document.removeEventListener('keyup', keyUp, true);
+      document.removeEventListener('click', click, true);
+      document.removeEventListener('pointercancel', pointerCancel, true);
+    };
+  }, []);
 
   useEffect(() => {
     // `queueMicrotask` here is purely to satisfy eslint-plugin-react-hooks'
@@ -354,6 +439,7 @@ export function TablesWorkspace({
     setIsOpening(false);
     setIsSubmitting(false);
     setSelectedBranchId(branchId);
+    setGestureChanged(false);
     setStatusFilter('all');
     releaseOrder();
   }
@@ -574,7 +660,7 @@ export function TablesWorkspace({
       holdTimerRef.current = null;
       // Focus inside the grid keeps the hold until it leaves (checked on the DOM, so a grid that
       // unmounted while focused cannot leave a stale "focused" flag behind).
-      if (!mountedRef.current || gridRef.current?.contains(document.activeElement)) return;
+      if (!mountedRef.current || gestureRef.current || gridRef.current?.contains(document.activeElement)) return;
       if (Date.now() - gridActivityAtRef.current < ORDER_HOLD_GRACE_MS) {
         scheduleRelease();
         return;
@@ -631,7 +717,7 @@ export function TablesWorkspace({
   );
 
   return (
-    <div className="flex min-w-0 max-w-full flex-col gap-5">
+    <div ref={workspaceRef} className="flex min-w-0 max-w-full flex-col gap-5">
       <PageHeader
         title={t('tables.title')}
         description={t('tables.subtitle')}
@@ -815,6 +901,10 @@ export function TablesWorkspace({
             </div>
           ) : null}
 
+          {gestureChanged ? <Alert variant="info">{t('tables.order.gestureChanged')}</Alert> : null}
+
+          <div className={splitAvailable && drawerTarget ? 'flex min-w-0 items-start gap-4' : 'min-w-0'}>
+          <div className={splitAvailable && drawerTarget ? 'min-w-0 flex-1 max-h-[calc(100vh-5rem)] overflow-y-auto pe-1' : 'min-w-0'}>
           {sessionCaps.canView && view === 'past' ? (
             <SessionHistoryPanel
               restaurantId={restaurantId}
@@ -927,6 +1017,7 @@ export function TablesWorkspace({
                   onEdit={() => startEdit(table)}
                   onViewQr={() => void handleViewQr(table)}
                   board={board}
+                  selected={!!drawerTarget && board?.openSession?.id === drawerTarget.id}
                   // T1: without a loaded, error-free board there are no Open / Close actions at all. T2: while
                   // a read is merely in flight they stay mounted but inert (`actionsPending`).
                   sessionCaps={board !== null && !boardError ? sessionCaps : { ...sessionCaps, canOpen: false, canClose: false }}
@@ -953,27 +1044,12 @@ export function TablesWorkspace({
             </div>
             </div>
           ) : null}
-        </>
-      )}
-
-      {dialog}
-
-      {openTarget ? (
-        <OpenSessionDialog
-          tableNumber={openTarget.tableNumber}
-          isSubmitting={isOpening}
-          disabled={!boardFresh || !boardByTable.get(openTarget.id) || !!boardByTable.get(openTarget.id)?.openSession || boardByTable.get(openTarget.id)?.ordering === 'UNAVAILABLE'}
-          error={openError}
-          onConfirm={() => void handleOpenSession()}
-          onClose={() => {
-            if (!isOpening) setOpenTarget(null);
-          }}
-        />
-      ) : null}
-
+          </div>
       {drawerTarget ? (
+        <div ref={detailPaneRef} data-testid="tables-detail-pane" className={splitAvailable ? "sticky top-4 h-[calc(100vh-5rem)] min-h-[24rem] w-[min(48%,32rem)] shrink-0" : ""}>
         <SessionDrawer
           key={`${selectedBranchId}:${drawerTarget.id}:${drawerTarget.intent ?? ''}`}
+          presentation={splitAvailable ? "split" : "modal"}
           boardFresh={boardFresh}
           boardBranchId={selectedBranchId}
           isBoardFresh={() => boardFreshRef.current}
@@ -1004,7 +1080,28 @@ export function TablesWorkspace({
           intent={drawerTarget.intent}
           onClose={() => setDrawerTarget(null)}
         />
+        </div>
       ) : null}
+
+          </div>
+        </>
+      )}
+
+      {dialog}
+
+      {openTarget ? (
+        <OpenSessionDialog
+          tableNumber={openTarget.tableNumber}
+          isSubmitting={isOpening}
+          disabled={!boardFresh || !boardByTable.get(openTarget.id) || !!boardByTable.get(openTarget.id)?.openSession || boardByTable.get(openTarget.id)?.ordering === 'UNAVAILABLE'}
+          error={openError}
+          onConfirm={() => void handleOpenSession()}
+          onClose={() => {
+            if (!isOpening) setOpenTarget(null);
+          }}
+        />
+      ) : null}
+
 
       {allStandOpen && selectedBranchId && tables ? (
         <AllTablesStandDialog

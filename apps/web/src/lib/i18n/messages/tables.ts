@@ -58,6 +58,7 @@ export const tablesMessages = defineMessages({
     'tables.order.held':
       'New activity: table positions are paused while you use the grid. Each card already shows its latest state.',
     'tables.order.apply': 'Update positions',
+    'tables.order.gestureChanged': 'The table board refreshed during your action. Please check the latest state and try again.',
     'tables.context.showing': 'Showing {shown} of {total} tables',
     'tables.readOnly': 'View only: your account can see tables and sessions but cannot change them.',
     'tables.sessionsHidden':
@@ -153,6 +154,7 @@ export const tablesMessages = defineMessages({
     'tables.order.held':
       'نشاط جديد: ترتيب الطاولات متوقف مؤقتًا أثناء استخدامك للشبكة، وكل بطاقة تعرض حالتها الأحدث.',
     'tables.order.apply': 'تحديث الترتيب',
+    'tables.order.gestureChanged': 'تم تحديث حالة الطاولات أثناء الإجراء. راجع الحالة الأحدث وحاول مجددًا.',
     'tables.context.showing': 'عرض {shown} من أصل {total} طاولة',
     'tables.readOnly': 'عرض فقط: يمكن لحسابك رؤية الطاولات والجلسات دون تعديلها.',
     'tables.sessionsHidden': 'حالة الجلسات غير متاحة لحسابك. نعرض الطاولات ورموز QR فقط.',

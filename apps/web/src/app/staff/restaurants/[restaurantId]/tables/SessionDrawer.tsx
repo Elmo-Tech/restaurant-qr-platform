@@ -24,6 +24,7 @@ import { StatusBadge } from '../orders/StatusBadge';
 import { BillPrintDialog } from './BillPrintDialog';
 import { LifecycleBadge, Money, useDurationLabel } from './SessionBadges';
 import { CloseSessionDialog } from './SessionActionDialogs';
+import { trapDialogTab } from './trapDialogTab';
 
 export type SessionDrawerIntent = 'close' | 'summary';
 
@@ -52,6 +53,7 @@ export function SessionDrawer({
   onMutationEnd,
   permissions,
   intent,
+  presentation = 'modal',
   onClose,
   onDetailLoaded,
 }: {
@@ -66,6 +68,8 @@ export function SessionDrawer({
   /** The Membership's permission keys: only the order actions they allow are offered (the Backend enforces). */
   permissions: string[];
   intent?: SessionDrawerIntent;
+  /** Split fills a bounded workspace container; modal overlays the viewport. */
+  presentation?: 'modal' | 'split';
   onClose: () => void;
   onDetailLoaded?: (detail: SessionDetail) => void;
 }) {
@@ -84,6 +88,14 @@ export function SessionDrawer({
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<{ orderId: string; message: string } | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const setPanelRef = useCallback((panel: HTMLDivElement | null) => {
+    panelRef.current = panel;
+    if (panel && !openerRef.current && document.activeElement instanceof HTMLElement) {
+      openerRef.current = document.activeElement;
+    }
+  }, []);
   const intentHandledRef = useRef(false);
   const mountedRef = useRef(false);
   const requestRef = useRef(0);
@@ -147,20 +159,24 @@ export function SessionDrawer({
   // Escape closes the panel -- but never while a nested dialog (which handles its own
   // Escape) is open. The latest handler is kept in a ref so re-renders never re-bind it.
   const onCloseRef = useRef(onClose);
-  const nestedOpenRef = useRef(false);
+  const nestedOpenRef = useRef(dialog !== null);
+  const presentationRef = useRef(presentation);
   useEffect(() => {
     onCloseRef.current = onClose;
     nestedOpenRef.current = dialog !== null;
+    presentationRef.current = presentation;
   });
   useEffect(() => {
-    // Remember what opened the panel (a card's action or menu) and hand focus back
-    // to it when the panel goes away, so keyboard users keep their place.
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
+    // Remember the opener until the detail itself unmounts, not on breakpoint changes.
+    const opener = openerRef.current;
+    if (!nestedOpenRef.current) closeRef.current?.focus();
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !nestedOpenRef.current) {
+      if (nestedOpenRef.current || !panelRef.current) return;
+      if (event.key === 'Escape' && (presentationRef.current === 'modal' || panelRef.current.contains(document.activeElement))) {
         event.preventDefault();
         onCloseRef.current();
+      } else if (presentationRef.current === 'modal') {
+        trapDialogTab(event, panelRef.current);
       }
     }
     document.addEventListener('keydown', handleKeyDown);
@@ -169,6 +185,15 @@ export function SessionDrawer({
       if (opener && opener.isConnected && opener !== document.body) opener.focus();
     };
   }, []);
+
+  const hadDialogRef = useRef(dialog !== null);
+  useEffect(() => {
+    const dialogJustClosed = hadDialogRef.current && dialog === null;
+    hadDialogRef.current = dialog !== null;
+    if ((presentation === 'modal' || dialogJustClosed) && dialog === null && !panelRef.current?.contains(document.activeElement)) {
+      closeRef.current?.focus();
+    }
+  }, [presentation, dialog]);
 
   function closeDialog() {
     if (isSubmitting) return;
@@ -286,13 +311,17 @@ export function SessionDrawer({
 
   return (
     <>
-      <div className="fixed inset-0 z-40 print:hidden">
-        <div className="absolute inset-0 bg-foreground/40" onClick={onClose} aria-hidden="true" />
+      <div className={presentation === 'modal' ? 'fixed inset-0 z-[45] print:hidden' : 'h-full min-h-0 w-full print:hidden'}>
+        {presentation === 'modal' ? <div className="absolute inset-0 bg-foreground/40" onClick={onClose} aria-hidden="true" /> : null}
         <div
-          role="dialog"
-          aria-modal="true"
+          ref={setPanelRef}
+          role={presentation === 'modal' ? 'dialog' : 'region'}
+          aria-modal={presentation === 'modal' ? true : undefined}
           aria-labelledby="session-drawer-title"
-          className="absolute inset-y-0 end-0 flex w-full flex-col bg-card shadow-xl sm:max-w-[600px] sm:border-s sm:border-border"
+          tabIndex={-1}
+          className={presentation === 'modal'
+            ? 'absolute inset-y-0 end-0 flex w-full flex-col bg-card shadow-xl sm:max-w-[600px] sm:border-s sm:border-border'
+            : 'flex h-full min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm'}
         >
           <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border px-5 py-4">
             <div className="min-w-0">
