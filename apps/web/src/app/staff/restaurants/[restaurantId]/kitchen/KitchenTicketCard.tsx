@@ -127,8 +127,8 @@ export function KitchenTicketCard({
     <article
       className={`flex flex-col gap-4 rounded-xl border border-s-8 border-border bg-card p-4 shadow-sm ${ACCENT[ticket.status]} ${delayStyle.card}`}
     >
-      <header className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-32 flex-1">
           <h3 className="break-words text-3xl font-extrabold leading-tight text-foreground">
             <bdi>{identity}</bdi>
           </h3>
@@ -253,6 +253,9 @@ export function KitchenTicketCard({
         <Button
           type="button"
           size="lg"
+          data-kitchen-ticket={ticket.id}
+          data-kitchen-status={ticket.status}
+          data-kitchen-status-since={ticket.statusSince}
           disabled={busy || pending !== null || !canUpdate || held}
           aria-busy={busy || undefined}
           onClick={() => onAdvance(ticket)}
