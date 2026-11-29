@@ -21,7 +21,9 @@ function dictionary(locale) {
 }
 
 test('an action is delivered only to the ticket in focus at tap time; K1 locks and the status guard sit behind it', () => {
-  assert.match(board, /if \(isPhone && kitchenActionHold\(focusRef\.current, target\.id, Date\.now\(\)\) !== null\) return;\n\s+void advance\(target, kitchenTicketLabel\(target, t\)\);/);
+  const guarded = board.slice(board.indexOf('function guardedAdvance('), board.indexOf('function desktopGesture('));
+  assert.ok(guarded.indexOf('if (isPhone && kitchenActionHold(focusRef.current, target.id, Date.now()) !== null) return;') >= 0);
+  assert.ok(guarded.indexOf('if (isPhone && kitchenActionHold') < guarded.indexOf('void advance(target, kitchenTicketLabel(target, t));'));
   assert.match(board, /onAdvance=\{guardedAdvance\}/);
   // The only mutation is still the guarded status route, sent from `advance` with the ticket's own expectedStatus.
   assert.equal(board.match(/updateOrderStatus\(/g).length, 1);

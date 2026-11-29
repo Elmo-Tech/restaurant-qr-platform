@@ -95,12 +95,13 @@ jobs:
           apps/web/src/lib/staff/staff-form-feedback.contract.test.mjs
           apps/web/src/lib/contact/international-phone.test.mjs
 
-      - name: Kitchen board states and recovery (K1), ticket view (K2), mobile tabs and One Ticket Focus (K3)
+      - name: Kitchen board safeguards and presentation (K1–K4)
         run: >-
           node --experimental-strip-types --test
           apps/web/src/lib/kitchen/board-state.test.mjs
           apps/web/src/lib/kitchen/ticket-view.test.mjs
           apps/web/src/lib/kitchen/focus.test.mjs
+          apps/web/src/lib/kitchen/desktop-interaction.test.mjs
           apps/web/src/lib/staff/kitchen-board-states.contract.test.mjs
           apps/web/src/lib/staff/kitchen-mobile-focus.contract.test.mjs
 

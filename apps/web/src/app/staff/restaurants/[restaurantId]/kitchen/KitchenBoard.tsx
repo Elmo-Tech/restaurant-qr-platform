@@ -19,6 +19,7 @@ import {
   type PendingCheck,
 } from '../../../../../lib/kitchen/board-state';
 import { canUpdateKitchen } from '../../../../../lib/kitchen/capabilities';
+import { canActivateDesktopTicket, type KitchenDesktopGesture } from '../../../../../lib/kitchen/desktop-interaction';
 import {
   acknowledgeKitchenFocus,
   initialKitchenFocus,
@@ -162,6 +163,7 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
   const [cardNotices, setCardNotices] = useState<Record<string, CardNotice>>({});
   const [boardNotices, setBoardNotices] = useState<BoardNotice[]>([]);
   const [announcement, setAnnouncement] = useState<Announcement | null>(null);
+  const [interactionChanged, setInteractionChanged] = useState(false);
   const [now, setNow] = useState<number>(0);
   const [focus, setFocus] = useState<KitchenFocus>(() => initialKitchenFocus());
   const [focusNotice, setFocusNotice] = useState<FocusNoticeView | null>(null);
@@ -172,6 +174,10 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
   const branchRef = useRef<string | null>(initialBranchId);
   /** Every read gets a number; a pending check needs a read numbered after it. */
   const readSeqRef = useRef(0);
+  /** Synchronously invalidates desktop gestures before a new read is painted. */
+  const boardRevisionRef = useRef(0);
+  const pointerGestureRef = useRef<KitchenDesktopGesture | null>(null);
+  const keyboardGestureRef = useRef<KitchenDesktopGesture | null>(null);
   const inFlightRef = useRef<{ seq: number; promise: Promise<ReadResult> } | null>(null);
   const queuedRef = useRef<Promise<ReadResult> | null>(null);
   /** Synchronous per-ticket action locks: a second tap in the same frame never sends twice. */
@@ -254,6 +260,7 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
           }
           // One Ticket Focus: keep the same ticket (by id) in focus; if it left its stage, say why.
           const stages = groupByStage(list);
+          boardRevisionRef.current += 1;
           stagesRef.current = stages;
           const reconciled = reconcileKitchenFocus(focusRef.current, stages, {
             ownMoves,
@@ -370,6 +377,9 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
     setCardNotices({});
     setBoardNotices([]);
     setAnnouncement(null);
+    setInteractionChanged(false);
+    pointerGestureRef.current = null;
+    keyboardGestureRef.current = null;
     // The new branch starts with no focus: the first read of that branch pins its own ticket.
     stagesRef.current = { ACCEPTED: [], PREPARING: [], READY: [] };
     commitFocus(initialKitchenFocus(focusRef.current.stage, focusRef.current.generation + 1));
@@ -535,7 +545,24 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
    */
   function guardedAdvance(target: KitchenTicket) {
     if (isPhone && kitchenActionHold(focusRef.current, target.id, Date.now()) !== null) return;
+    if (!isPhone && !stagesRef.current[target.status].some((ticket) =>
+      ticket.id === target.id && ticket.statusSince === target.statusSince,
+    )) return;
     void advance(target, kitchenTicketLabel(target, t));
+  }
+
+  function desktopGesture(target: EventTarget | null): KitchenDesktopGesture | null {
+    const button = target instanceof Element ? target.closest<HTMLButtonElement>('button[data-kitchen-ticket]') : null;
+    if (!button) return null;
+    const { kitchenTicket, kitchenStatus, kitchenStatusSince } = button.dataset;
+    if (!kitchenTicket || !kitchenStatus || !kitchenStatusSince) return null;
+    return {
+      ticketId: kitchenTicket,
+      status: kitchenStatus,
+      statusSince: kitchenStatusSince,
+      branchGeneration: generationRef.current,
+      readRevision: boardRevisionRef.current,
+    };
   }
 
   function renderCard(ticket: KitchenTicket, extra: { held: boolean; stickyAction: boolean } = { held: false, stickyAction: false }) {
@@ -647,6 +674,14 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
       ) : null}
 
       {!canUpdate ? <Alert variant="info">{t('kitchen.readOnly')}</Alert> : null}
+      {interactionChanged ? (
+        <Alert variant="info">
+          <span>{t('kitchen.interaction.changed')}</span>{' '}
+          <Button type="button" variant="secondary" className="min-h-11" onClick={() => setInteractionChanged(false)}>
+            {t('kitchen.dismiss')}
+          </Button>
+        </Alert>
+      ) : null}
 
       {readError ? (
         <ReadErrorAlert
@@ -721,25 +756,71 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
             }}
           />
         ) : (
-          <div className="grid grid-cols-3 items-start gap-5">
+          <div
+            className="grid grid-cols-3 items-start gap-3 xl:gap-5"
+            onPointerDownCapture={(event) => {
+              pointerGestureRef.current = event.isPrimary ? desktopGesture(event.target) : null;
+            }}
+            onPointerUpCapture={() => {
+              const gesture = pointerGestureRef.current;
+              if (gesture && !canActivateDesktopTicket(gesture, {
+                branchGeneration: generationRef.current,
+                readRevision: boardRevisionRef.current,
+                tickets: stagesRef.current,
+              })) setInteractionChanged(true);
+            }}
+            onPointerCancelCapture={() => { pointerGestureRef.current = null; }}
+            onKeyDownCapture={(event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return;
+              if (event.repeat) {
+                event.preventDefault();
+                return;
+              }
+              keyboardGestureRef.current = desktopGesture(event.target);
+            }}
+            onBlurCapture={() => { keyboardGestureRef.current = null; }}
+            onClickCapture={(event) => {
+              const target = desktopGesture(event.target);
+              if (!target) return;
+              const gesture = event.detail === 0 ? (keyboardGestureRef.current ?? target) : pointerGestureRef.current;
+              pointerGestureRef.current = null;
+              keyboardGestureRef.current = null;
+              if (!gesture || gesture.ticketId !== target.ticketId || gesture.status !== target.status ||
+                  gesture.statusSince !== target.statusSince || !canActivateDesktopTicket(gesture, {
+                    branchGeneration: generationRef.current,
+                    readRevision: boardRevisionRef.current,
+                    tickets: stagesRef.current,
+                  })) {
+                event.preventDefault();
+                event.stopPropagation();
+                setInteractionChanged(true);
+              }
+            }}
+          >
             {COLUMNS.map((status) => (
               <section key={status} aria-label={columnLabel[status]} className="flex min-w-0 flex-col gap-3">
-                <h2 className="flex items-center justify-between gap-2 rounded-lg bg-muted px-3 py-2.5">
-                  <span className="flex items-center gap-2 text-base font-bold text-foreground">
-                    <span aria-hidden="true" className={`size-3 rounded-full ${columnAccent[status]}`} />
+                <h2 className="flex min-h-12 items-center justify-between gap-2 rounded-lg bg-muted px-3 py-2.5">
+                  <span className="flex min-w-0 items-center gap-2 text-lg font-bold text-foreground">
+                    <span aria-hidden="true" className={`size-3 shrink-0 rounded-full ${columnAccent[status]}`} />
                     {columnLabel[status]}
                   </span>
-                  <span className="rounded-full bg-card px-2.5 py-0.5 text-sm font-bold tabular-nums text-foreground">
+                  <span className="rounded-full bg-card px-2.5 py-0.5 text-base font-bold tabular-nums text-foreground">
                     {byColumn[status].length}
                   </span>
                 </h2>
-                {byColumn[status].length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-border px-4 py-10 text-center text-sm font-medium text-muted-foreground">
-                    {emptyLabel[status]}
-                  </p>
-                ) : (
-                  byColumn[status].map((ticket) => renderCard(ticket))
-                )}
+                <div
+                  tabIndex={0}
+                  aria-label={columnLabel[status]}
+                  className="flex max-h-[max(18rem,calc(100dvh-17rem))] min-w-0 flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl p-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {byColumn[status].length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-border px-4 py-10 text-center text-sm font-medium text-muted-foreground">
+                      {emptyLabel[status]}
+                    </p>
+                  ) : (
+                    byColumn[status].map((ticket) => renderCard(ticket))
+                  )}
+                </div>
               </section>
             ))}
           </div>
