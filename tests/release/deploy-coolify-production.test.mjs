@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PROD, checkContext, checkBuild, checkApp, checkEnvs, release } from '../../scripts/release/deploy-coolify-production.mjs';
+import { PROD, checkContext, checkBuild, checkApp, checkEnvs, release, smoke } from '../../scripts/release/deploy-coolify-production.mjs';
 const sha = 'a'.repeat(40);
 const prev = 'b'.repeat(40);
 const validApp = () => ({
@@ -23,7 +23,7 @@ const releaseEnv = () => ({
 });
 const build = () => ({head_sha: sha, head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success'});
 const json = (body, status=200) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}});
-function mockApi({app=validApp(), oldSha=prev, latestSha=sha, builds=[build()]}={}) {
+function mockApi({app=validApp(), oldSha=prev, latestSha=sha, builds=[build()], publicResponse=()=>new Response('ok',{status:200})}={}) {
   const calls=[];
   let pinned=oldSha;
   const original=globalThis.fetch;
@@ -41,7 +41,7 @@ function mockApi({app=validApp(), oldSha=prev, latestSha=sha, builds=[build()]}=
     }
     if (p==='/api/v1/deploy' && method==='POST') return json({deployments:[{resource_uuid:PROD.uuid,deployment_uuid:'mock-deploy'}]});
     if (p.endsWith('/deployments/mock-deploy')) return json({status:'finished'});
-    if (p==='/' || p==='/login') return new Response('ok',{status:200});
+    if (p==='/' || p==='/login') return publicResponse(url, opts);
     throw new Error('Unexpected: '+method+' '+p);
   };
   return {calls, restore:()=>{ globalThis.fetch=original; }};
@@ -132,4 +132,117 @@ test('refuses source-building Compose without writes',async()=>{
     await assert.rejects(release(releaseEnv()),/prebuilt/);
     assert.equal(m.calls.filter(c=>c.method!=='GET').length,0);
   } finally {m.restore();}
+});
+
+function fakeSmokeClock() {
+  let elapsed = 0;
+  const waits = [];
+  return {
+    waits,
+    get elapsed() { return elapsed; },
+    advance(ms) { elapsed += ms; },
+    options: {
+      now: () => elapsed,
+      wait: async ms => { waits.push(ms); elapsed += ms; },
+    },
+  };
+}
+
+test('transient HTTPS failure recovers without a second deploy or SHA update', async () => {
+  const clock = fakeSmokeClock();
+  let web = 0;
+  const m = mockApi({publicResponse: url => new Response('fixture', {
+    status: new URL(url).hostname === PROD.web && ++web <= 2 ? 503 : 200,
+  })});
+  try {
+    const result = await release(releaseEnv(), {smokeOptions: clock.options});
+    assert.equal(result.deploymentUuid, 'mock-deploy');
+    assert.deepEqual(clock.waits, [10_000, 10_000]);
+    assert.deepEqual(m.calls.filter(c => c.method !== 'GET').map(c => c.method), ['PATCH', 'POST']);
+    assert.equal(m.calls.filter(c => c.p === '/').length, 3);
+    assert.equal(m.calls.filter(c => c.p === '/login').length, 3);
+  } finally { m.restore(); }
+});
+
+test('network timeout and gateway errors are retried without logging response bodies', async () => {
+  const clock = fakeSmokeClock();
+  let web = 0;
+  let platform = 0;
+  const m = mockApi({publicResponse: url => {
+    if (new URL(url).hostname === PROD.web) {
+      web++;
+      if (web === 1) throw new TypeError('synthetic network failure');
+      return new Response('fixture', {status: web === 2 ? 502 : 200});
+    }
+    return new Response('fixture', {status: ++platform === 1 ? 504 : 200});
+  }});
+  try {
+    await smoke(clock.options);
+    assert.deepEqual(clock.waits, [10_000, 10_000]);
+    assert.equal(web, 3);
+    assert.equal(platform, 3);
+  } finally { m.restore(); }
+});
+
+test('both hosts must succeed in the same round', async () => {
+  const clock = fakeSmokeClock();
+  let web = 0;
+  let platform = 0;
+  const m = mockApi({publicResponse: url => new Response('fixture', {
+    status: new URL(url).hostname === PROD.web
+      ? (++web === 2 ? 503 : 200)
+      : (++platform === 1 ? 503 : 200),
+  })});
+  try {
+    await smoke(clock.options);
+    assert.equal(web, 3);
+    assert.equal(platform, 3);
+    assert.deepEqual(clock.waits, [10_000, 10_000]);
+  } finally { m.restore(); }
+});
+
+test('permanent 404 fails immediately and does not retry deployment', async () => {
+  const clock = fakeSmokeClock();
+  const m = mockApi({publicResponse: url => new Response('fixture', {
+    status: new URL(url).hostname === PROD.web ? 404 : 200,
+  })});
+  try {
+    await assert.rejects(release(releaseEnv(), {smokeOptions: clock.options}), /non-retryable.*waytaapp\.com: HTTP 404/);
+    assert.deepEqual(clock.waits, []);
+    assert.deepEqual(m.calls.filter(c => c.method !== 'GET').map(c => c.method), ['PATCH', 'POST']);
+  } finally { m.restore(); }
+});
+
+test('persistent 503 fails after one shared 180-second budget and never redeploys', async () => {
+  const clock = fakeSmokeClock();
+  const m = mockApi({publicResponse: url => new Response('fixture', {
+    status: new URL(url).hostname === PROD.web ? 503 : 200,
+  })});
+  try {
+    await assert.rejects(release(releaseEnv(), {smokeOptions: clock.options}), /after 180s.*waytaapp\.com: HTTP 503/);
+    assert.equal(clock.elapsed, 180_000);
+    assert.equal(clock.waits.length, 18);
+    assert.equal(m.calls.filter(c => c.p === '/').length, 18);
+    assert.equal(m.calls.filter(c => c.p === '/login').length, 18);
+    assert.deepEqual(m.calls.filter(c => c.method !== 'GET').map(c => c.method), ['PATCH', 'POST']);
+  } finally { m.restore(); }
+});
+
+test('slow probes consume the same budget as retry delays; no new round after deadline', async () => {
+  const clock = fakeSmokeClock();
+  let web = 0;
+  const m = mockApi({publicResponse: (url, opts) => {
+    assert.ok(opts.signal instanceof AbortSignal);
+    if (new URL(url).hostname === PROD.web) {
+      web++;
+      clock.advance(Math.min(20_000, 180_000 - clock.elapsed));
+      return new Response('fixture', {status:503});
+    }
+    return new Response('fixture', {status:200});
+  }});
+  try {
+    await assert.rejects(smoke(clock.options), /after 180s/);
+    assert.equal(clock.elapsed, 180_000);
+    assert.equal(web, 6);
+  } finally { m.restore(); }
 });
