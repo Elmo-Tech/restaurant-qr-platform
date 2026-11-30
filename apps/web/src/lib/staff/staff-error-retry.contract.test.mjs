@@ -69,7 +69,7 @@ test('Orders branch change clears the previous scope error so loading is visible
 
 test('Order detail read failure offers Retry (a read) inside an accessible dialog', () => {
   assert.match(orders, /detailError,\s*onRetryRead: \(\) => \{\s*if \(selectedOrderId\) void openOrder\(selectedOrderId\);\s*\},/);
-  assert.match(orders, /onClose: closeDetail,/);
+  assert.match(orders, /onClose: closeSelected,/); // closeDetail + the Handoff URL update (Phase 4.2)
   assert.match(errorDialog, /role="dialog"\s+aria-modal="true"/);
   assert.match(errorDialog, /phase === 'error' \? DIALOG_ERROR_TITLE_ID/);
   assert.match(errorDialog, /<OrderDetailReadError\s+titleId=\{DIALOG_ERROR_TITLE_ID\}\s+error=\{detailError\}\s+onRetry=\{onRetryRead\}\s+onClose=\{onClose\}/);

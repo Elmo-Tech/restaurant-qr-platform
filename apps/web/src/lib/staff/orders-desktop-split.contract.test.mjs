@@ -96,7 +96,9 @@ test('pane focus moves only on a new selection; Escape and Close clear it', () =
   assert.match(pane, /useEffect\(\(\) => \{\s*if \(selectedOrderId !== null\) paneRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}, \[selectedOrderId\]\);/);
   assert.match(pane, /event\.key === 'Escape' && selectedOrderId !== null[\s\S]*?onClose\(\);/);
   assert.match(pane, /tabIndex=\{-1\}/);
-  assert.match(workspace, /onClose: closeDetail,/);
+  // Phase 4.2: Close goes through `closeSelected`, which is `closeDetail` plus the Handoff URL update.
+  assert.match(workspace, /onClose: closeSelected,/);
+  assert.match(workspace, /function closeSelected\(\) \{\s*closeDetail\(\);/);
 });
 
 test('no automatic selection: only a click, a deep link or Retry selects an Order', () => {

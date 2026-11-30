@@ -1,5 +1,6 @@
 'use client';
 
+import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import { localizedName } from '../../../../../lib/i18n/localized-name';
@@ -22,6 +23,8 @@ import {
   type ReadObservation,
 } from '../../../../../lib/orders/handoff-recovery';
 import { canShowSplit } from '../../../../../lib/orders/split-layout';
+import { buildHandoffQueue } from '../../../../../lib/orders/handoff-queue';
+import { handoffSearch, parseHandoffSearchParams } from '../../../../../lib/orders/handoff-url';
 import {
   countByStatus,
   countByType,
@@ -48,6 +51,7 @@ import { LoadingState } from '../../../../../components/ui/LoadingState';
 import { PageHeader } from '../../../../../components/ui/PageHeader';
 import type { OrderDetailSync } from './OrderDetailContent';
 import { OrderDetailDialog, type OrderDetailDialogProps } from './OrderDetailDialog';
+import { HandoffQueue } from './HandoffQueue';
 import { OrderDetailPane } from './OrderDetailPane';
 import { ALL_BRANCHES, OrdersFilterBar } from './OrdersFilterBar';
 import { orderTypeLabel } from './OrderTypeBadge';
@@ -55,6 +59,8 @@ import { OrdersQueue } from './OrdersQueue';
 
 const POLL_INTERVAL_MS = 10_000;
 const VIEWS: readonly OrdersView[] = ['active', 'completed', 'all'];
+/** The tabs: the three Orders views plus the Phase 4.2 Handoff mode (`?view=handoff`). */
+type OrdersTab = OrdersView | 'handoff';
 
 /** Why a list read was requested: only a `reconcile` read is never dropped in favour of one already in flight. */
 type ListReadReason = 'initial' | 'poll' | 'visible' | 'manual' | 'reconcile';
@@ -145,6 +151,15 @@ export function OrdersWorkspace({
   // link wins wherever the view offers it -- see `effectiveSort`.
   const [sort, setSort] = useState<OrdersSort | null>(initialFilters.sort ?? null);
   const appliedSort = effectiveSort(view, sort);
+
+  // Phase 4.2: Handoff mode and (only there) the open order live in the URL
+  // (`?view=handoff&order=<id>`), so a deep link and the browser's Back / Forward
+  // behave as expected. Every value is validated (`parseHandoffSearchParams`).
+  // The Active / Completed / All views keep their local state exactly as before.
+  const searchParams = useSearchParams();
+  const urlState = parseHandoffSearchParams(searchParams);
+  const handoff = urlState.handoff;
+  const urlOrderId = urlState.orderId;
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [orderDetail, setOrderDetail] = useState<OrderDetail | null>(null);
@@ -351,6 +366,52 @@ export function OrdersWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOrderId, restaurantId]);
 
+  // Phase 4.2: the URL decides which order Handoff mode shows. A user action
+  // opens / closes the order itself and then pushes the URL, so by the time this
+  // runs the selection already matches; it only does work for history
+  // navigation (Back / Forward) and for a deep link on load. It reads the real
+  // `window.location`, not the router hook: two quick history steps can leave
+  // the hook's value unchanged between two renders, but the location is always
+  // what the browser is showing. `popstate` covers exactly those steps.
+  const wasHandoffRef = useRef(handoff);
+  const syncSelectionRef = useRef<() => void>(() => {});
+  syncSelectionRef.current = () => {
+    const state = parseHandoffSearchParams(new URLSearchParams(window.location.search));
+    const wasHandoff = wasHandoffRef.current;
+    wasHandoffRef.current = state.handoff;
+    if (!state.handoff) {
+      // Left Handoff mode (tab or Back): its selection goes with it.
+      if (wasHandoff && selectedIdRef.current !== null) closeDetail();
+      return;
+    }
+    if (state.orderId === null) {
+      if (selectedIdRef.current !== null) closeDetail();
+    } else if (selectedIdRef.current !== state.orderId) {
+      detailTriggerRef.current = null;
+      void openOrder(state.orderId);
+    }
+  };
+  useEffect(() => {
+    queueMicrotask(() => syncSelectionRef.current());
+  }, [handoff, urlOrderId]);
+  useEffect(() => {
+    const onPopState = () => syncSelectionRef.current();
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  function pushHandoffUrl(target: { handoff: boolean; orderId: string | null }) {
+    const next = handoffSearch(window.location.search, target);
+    if (next === window.location.search) return;
+    window.history.pushState(null, '', next === '' ? window.location.pathname : next);
+  }
+
+  /** The user closed the open order (or it had to close): in Handoff mode the URL follows. */
+  function closeSelected() {
+    closeDetail();
+    if (handoff && urlOrderId !== null) pushHandoffUrl({ handoff: true, orderId: null });
+  }
+
   /**
    * A new Branch scope starts clean and synchronously: a response for the
    * previous scope can never land in this one. A pending check for an order of
@@ -367,7 +428,7 @@ export function OrdersWorkspace({
     if (selected !== null && next !== ALL_BRANCHES) {
       const branchOfSelected =
         detailRef.current?.branch.id ?? ordersRef.current?.find((order) => order.id === selected)?.branch.id;
-      if (branchOfSelected && branchOfSelected !== next) closeDetail();
+      if (branchOfSelected && branchOfSelected !== next) closeSelected();
     }
     ordersRef.current = null;
     setOrders(null);
@@ -624,6 +685,15 @@ export function OrdersWorkspace({
     }
   }
 
+  function changeTab(next: OrdersTab) {
+    if (next === 'handoff') {
+      pushHandoffUrl({ handoff: true, orderId: null });
+      return;
+    }
+    if (handoff) pushHandoffUrl({ handoff: false, orderId: null });
+    changeView(next);
+  }
+
   function clearFilters() {
     setTypeFilter(null);
     setStatusFilter(null);
@@ -658,6 +728,9 @@ export function OrdersWorkspace({
       }),
     [orders, view, typeFilter, statusFilter, search, appliedSort],
   );
+  const handoffQueue = useMemo(() => (orders === null ? null : buildHandoffQueue(orders)), [orders]);
+  const canChangeHandoff = permissions.includes('orders.markServed');
+  const uncertainIds = useMemo(() => new Set(Object.keys(pendingChecks)), [pendingChecks]);
   const span = useMemo(() => {
     if (visibleOrders.length === 0) return null;
     let first = visibleOrders[0].createdAt;
@@ -669,14 +742,51 @@ export function OrdersWorkspace({
     return { first, last };
   }, [visibleOrders]);
 
-  const viewChipOptions: ChipOption<OrdersView>[] = VIEWS.map((option) => ({
-    value: option,
-    label: t(`orders.view.${option}` as const),
-    count: orders !== null ? counts[option] : undefined,
-  }));
+  const viewChipOptions: ChipOption<OrdersTab>[] = [
+    ...VIEWS.map((option) => ({
+      value: option,
+      label: t(`orders.view.${option}` as const),
+      count: orders !== null ? counts[option] : undefined,
+    })),
+    {
+      value: 'handoff' as const,
+      label: t('orders.view.handoff'),
+      count: handoffQueue !== null ? handoffQueue.total : undefined,
+    },
+  ];
 
   // The list side: identical in both layouts, only the card arrangement differs.
-  const queueContent = (
+  const queueContent = handoff ? (
+    <HandoffQueue
+      queue={
+        handoffQueue === null
+          ? null
+          : {
+              ...handoffQueue,
+              groups: [
+                { ...handoffQueue.groups[0], orders: handoffQueue.groups[0].orders.map(withBranchLabel) },
+                { ...handoffQueue.groups[1], orders: handoffQueue.groups[1].orders.map(withBranchLabel) },
+              ],
+            }
+      }
+      stale={ordersError !== null}
+      loadedAt={loadedAt}
+      permissions={permissions}
+      readOnly={!canChangeHandoff}
+      invalidOrderLink={urlState.invalidOrder}
+      uncertainIds={uncertainIds}
+      layout={isSplit ? 'column' : 'grid'}
+      selectedOrderId={selectedOrderId}
+      branches={branches}
+      branchId={branchFilter}
+      onBranchChange={selectBranch}
+      onOpen={(order, trigger) => {
+        detailTriggerRef.current = trigger;
+        void openOrder(order.id);
+        pushHandoffUrl({ handoff: true, orderId: order.id });
+      }}
+    />
+  ) : (
     <>
       {orders === null && !ordersError ? <LoadingState label={t('orders.loading')} /> : null}
 
@@ -792,7 +902,7 @@ export function OrdersWorkspace({
       if (orderDetail) void reconcileSelectedOrder(orderDetail.id);
     },
     onTransition: (to) => void handleTransition(to),
-    onClose: closeDetail,
+    onClose: closeSelected,
   };
 
   const viewTabs = (
@@ -801,8 +911,8 @@ export function OrdersWorkspace({
       size={isSplit ? 'md' : 'lg'}
       ariaLabel={t('orders.viewsLabel')}
       options={viewChipOptions}
-      value={view}
-      onChange={changeView}
+      value={handoff ? 'handoff' : view}
+      onChange={changeTab}
     />
   );
 
@@ -874,28 +984,30 @@ export function OrdersWorkspace({
 
       {isSplit ? null : viewTabs}
 
-      <OrdersFilterBar
-        compact={isSplit}
-        type={typeFilter}
-        status={statusFilter}
-        statusOptions={statusesForView(view)}
-        typeCounts={typeCounts}
-        statusCounts={statusCounts}
-        search={search}
-        sort={appliedSort}
-        defaultSort={effectiveSort(view, null)}
-        sortOptions={sortsForView(view)}
-        branchId={branchFilter}
-        branches={branches}
-        hasActiveFilters={hasActiveFilters}
-        onTypeChange={setTypeFilter}
-        onStatusChange={setStatusFilter}
-        onSearchChange={setSearch}
-        onSortChange={setSort}
-        onBranchChange={selectBranch}
-        onClear={clearFilters}
-        onSortReset={() => setSort(null)}
-      />
+      {handoff ? null : (
+        <OrdersFilterBar
+          compact={isSplit}
+          type={typeFilter}
+          status={statusFilter}
+          statusOptions={statusesForView(view)}
+          typeCounts={typeCounts}
+          statusCounts={statusCounts}
+          search={search}
+          sort={appliedSort}
+          defaultSort={effectiveSort(view, null)}
+          sortOptions={sortsForView(view)}
+          branchId={branchFilter}
+          branches={branches}
+          hasActiveFilters={hasActiveFilters}
+          onTypeChange={setTypeFilter}
+          onStatusChange={setStatusFilter}
+          onSearchChange={setSearch}
+          onSortChange={setSort}
+          onBranchChange={selectBranch}
+          onClear={clearFilters}
+          onSortReset={() => setSort(null)}
+        />
+      )}
 
       {ordersError ? (
         // Initial failure (nothing loaded) vs. a failed refresh: the
