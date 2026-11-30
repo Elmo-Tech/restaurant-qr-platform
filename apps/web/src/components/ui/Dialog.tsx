@@ -119,10 +119,14 @@ export function Dialog({
         }
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        const active = document.activeElement;
+        const outside = !panelRef.current.contains(active);
+        // The initial focus target can be the panel itself. Reverse Tab
+        // from that position (or from focus lost outside) must stay inside.
+        if (event.shiftKey && (active === first || active === panelRef.current || outside)) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && (active === last || active === panelRef.current || outside)) {
           event.preventDefault();
           first.focus();
         }
