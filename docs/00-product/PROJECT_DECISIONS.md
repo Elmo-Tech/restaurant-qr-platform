@@ -1780,6 +1780,8 @@ Implementation contract: `docs/01-domain/PLATFORM_FOOD_IMAGE_LIBRARY_SPEC.md`. F
 
 **Deletion amendment (2026-11-30, owner approved).** Single-image permanent deletion requires ARCHIVED, explicit confirmation, current revision, verified storage identity and no known persisted media references. Keep audit and a durable path reservation/cleanup receipt, not a recoverable asset. Commit database deletion and tag-link cascade before file cleanup; retry pending cleanup without restoring the record. Sharing library files with other modules is still out of scope and new direct path sharing is refused until reference-aware assignment/ownership is approved. No production execution or merge without separate approval.
 
+**Release preparation amendment (2026-11-30).** The operator supplied read-only evidence confirming 71 intact files including 69 original local photos. Owner declines optional local real-inventory rehearsal, asks to prepare a separate production migration mechanism and runbook. Keep the sandbox-only guard. Require current-head CI, independent verified DB/media backups, explicit target identity/release/manifest and per-image reviewer decisions, read-only verify, separate apply authorization. No automatic publication, tenant assignment, merge or deployment. Unresolved images stay deferred; no fabrication of historical approvals.
+
 ---
 
 ### DEC-074 — Product Add-ons and Size Add-ons, with separate Product / Size presets (2026-11-21)

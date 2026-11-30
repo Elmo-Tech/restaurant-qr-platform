@@ -10,6 +10,8 @@ on:
       - 'apps/api/scripts/seed-food-tags.ts'
       - 'apps/api/scripts/seed-food-taxonomy.ts'
       - 'apps/api/scripts/migrate-food-taxonomy.ts'
+      - 'apps/api/scripts/release-food-taxonomy.ts'
+      - 'scripts/check-food-taxonomy-release-ci.cjs'
       - 'scripts/check-food-taxonomy-backfill-ci.cjs'
       - 'apps/api/test/food-image-taxonomy-http.e2e-spec.ts'
       - 'scripts/check-food-taxonomy-ci.cjs'
@@ -212,6 +214,11 @@ jobs:
           WAYTA_FOOD_TAXONOMY_MIGRATION_DATABASE_URL: postgresql://restaurant_qr_it:library_ci_only@127.0.0.1:5432/restaurant_qr_food_library_test?schema=public
           WAYTA_FOOD_TAXONOMY_BACKFILL_APPLY: '1'
         run: node scripts/check-food-taxonomy-backfill-ci.cjs
+      - name: Exercise production release gates on a disposable synthetic database
+        run: |
+          echo '127.0.0.1 postgres' | sudo tee -a /etc/hosts >/dev/null
+          sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /var/lib/restaurant-qr/uploads
+          node scripts/check-food-taxonomy-release-ci.cjs
       - name: Unit tests for taxonomy, matching, multi-sector safety, review and publication
         run: npm exec --workspace=apps/api -- jest --runInBand food-taxonomy-catalog.spec.ts food-tag-matcher.spec.ts food-library.service.spec.ts food-tag-dictionary.service.spec.ts
       - name: Validate Food Image Importer offline DRY RUN
@@ -275,4 +282,4 @@ jobs:
       - name: Lint new Backend module
         run: npm exec --workspace=apps/api -- eslint 'src/platform/food-library/**/*.ts'
       - name: Lint reviewed photo preparation scripts
-        run: npm exec --workspace=apps/api -- eslint scripts/prepare-owner-approved-food-images.ts scripts/import-reviewed-local-food-images.ts scripts/migrate-food-taxonomy.ts
+        run: npm exec --workspace=apps/api -- eslint scripts/prepare-owner-approved-food-images.ts scripts/import-reviewed-local-food-images.ts scripts/migrate-food-taxonomy.ts scripts/release-food-taxonomy.ts

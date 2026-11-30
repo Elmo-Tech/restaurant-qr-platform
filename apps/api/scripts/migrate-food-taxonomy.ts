@@ -18,7 +18,7 @@ import {
   type FoodImageClassificationPlan,
 } from '../src/platform/food-library/food-taxonomy-catalog';
 
-class BackfillRefusal extends Error {}
+export class BackfillRefusal extends Error {}
 
 const DB_ENV = 'WAYTA_FOOD_TAXONOMY_MIGRATION_DATABASE_URL';
 const APPLY_ENV = 'WAYTA_FOOD_TAXONOMY_BACKFILL_APPLY';
@@ -73,7 +73,7 @@ const entrySchema = z.strictObject({
   decision: z.enum(['DEFER', 'APPLY']),
   target: targetSchema,
 });
-const manifestSchema = z.strictObject({
+export const manifestSchema = z.strictObject({
   version: z.literal(1),
   database: z.string(),
   generatedAt: z.string().datetime(),
@@ -83,8 +83,8 @@ const manifestSchema = z.strictObject({
 });
 
 type Entry = z.infer<typeof entrySchema>;
-type Manifest = z.infer<typeof manifestSchema>;
-type Tx = Prisma.TransactionClient;
+export type Manifest = z.infer<typeof manifestSchema>;
+export type Tx = Prisma.TransactionClient;
 const include = {
   category: { select: { code: true } },
   subcategory: { select: { code: true } },
@@ -311,7 +311,7 @@ async function taxonomy(tx: Tx) {
   };
 }
 
-async function createPlan(tx: Tx, database: string): Promise<Manifest> {
+export async function createPlan(tx: Tx, database: string): Promise<Manifest> {
   await taxonomy(tx);
   const entries: Entry[] = [];
   let cursor: string | undefined;
@@ -373,11 +373,19 @@ function rowError(entry: Entry, message: string): never {
   throw new BackfillRefusal(entry.id + ': ' + message);
 }
 
-async function reconcile(
+type ProductionEvidence = {
+  releaseSha: string;
+  databaseBackupRef: string;
+  uploadsBackupRef: string;
+  verifyMedia: (image: Image) => Promise<boolean>;
+};
+
+export async function reconcile(
   tx: Tx,
   manifest: Manifest,
   manifestSha256: string,
   write: boolean,
+  production?: ProductionEvidence,
 ) {
   if (
     new Set(manifest.entries.map((row) => row.id)).size !==
@@ -499,6 +507,8 @@ async function reconcile(
         entry,
         'Stale or altered source snapshot; regenerate and re-review.',
       );
+    if (production && !(await production.verifyMedia(image)))
+      rowError(entry, 'Stored file is missing or changed; batch refused.');
     resolved.push({
       entry,
       categoryId: category.id,
@@ -511,6 +521,33 @@ async function reconcile(
   }
 
   const pending = resolved.filter((row) => !row.alreadyApplied);
+  if (production && resolved.some((row) => row.alreadyApplied)) {
+    // A production replay must prove the exact approved manifest was committed
+    // by this operation, not just that another writer produced similar values.
+    const evidence = await tx.platformAuditLog.findMany({
+      where: {
+        action: 'platform.food_images_taxonomy_migrated',
+        adminId: reviewer.id,
+        details: { path: ['manifestSha256'], equals: manifestSha256 },
+      },
+      select: { details: true },
+    });
+    const complete = evidence.some(({ details }) =>
+      isDeepStrictEqual(details, {
+        manifestSha256,
+        count: resolved.length,
+        imageIds: resolved.map((row) => row.entry.id),
+        rehearsal: false,
+        releaseSha: production.releaseSha,
+        databaseBackupRef: production.databaseBackupRef,
+        uploadsBackupRef: production.uploadsBackupRef,
+      }),
+    );
+    if (pending.length || !complete)
+      throw new BackfillRefusal(
+        'Production replay has no matching complete audit; stop and reconcile.',
+      );
+  }
   if (write) {
     for (const row of pending) {
       const result = await tx.foodImageAsset.updateMany({
@@ -557,13 +594,24 @@ async function reconcile(
             manifestSha256,
             count: pending.length,
             imageIds: pending.map((row) => row.entry.id),
-            rehearsal: true,
+            rehearsal: !production,
+            ...(production
+              ? {
+                  releaseSha: production.releaseSha,
+                  databaseBackupRef: production.databaseBackupRef,
+                  uploadsBackupRef: production.uploadsBackupRef,
+                }
+              : {}),
           },
         },
       });
   }
   return {
-    mode: write ? 'SANDBOX_APPLIED' : 'READ_ONLY_VERIFY',
+    mode: write
+      ? production
+        ? 'PRODUCTION_APPLIED'
+        : 'SANDBOX_APPLIED'
+      : 'READ_ONLY_VERIFY',
     database: manifest.database,
     manifestSha256,
     approved: resolved.length,
@@ -653,14 +701,15 @@ async function main() {
   }
 }
 
-void main().catch((error: unknown) => {
-  // Prisma error messages may include raw data. Do not echo a connection URL.
-  console.error(
-    error instanceof z.ZodError
-      ? 'Invalid reviewed manifest schema.'
-      : error instanceof BackfillRefusal
-        ? error.message
-        : 'Backfill refused or rolled back. Inspect the isolated sandbox and regenerate the review.',
-  );
-  process.exitCode = 1;
-});
+if (require.main === module)
+  void main().catch((error: unknown) => {
+    // Prisma error messages may include raw data. Do not echo a connection URL.
+    console.error(
+      error instanceof z.ZodError
+        ? 'Invalid reviewed manifest schema.'
+        : error instanceof BackfillRefusal
+          ? error.message
+          : 'Backfill refused or rolled back. Inspect the isolated sandbox and regenerate the review.',
+    );
+    process.exitCode = 1;
+  });
