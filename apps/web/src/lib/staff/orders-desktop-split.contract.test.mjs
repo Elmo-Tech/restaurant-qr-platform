@@ -68,7 +68,7 @@ test('split mode is measured on the workspace element, not a viewport breakpoint
 test('wide: non-modal pane; narrow: the focused dialog only', () => {
   assert.match(workspace, /\{isSplit \? \([\s\S]*?<OrderDetailPane[\s\S]*?\) : \(\s*queueContent\s*\)\}/);
   assert.match(workspace, /layout=\{isSplit \? 'column' : 'grid'\}/);
-  assert.match(workspace, /\{!isSplit && selectedOrderId \? <OrderDetailDialog \{\.\.\.detailProps\} \/> : null\}/);
+  assert.match(workspace, /\{!isSplit && selectedOrderId \? <OrderDetailDialog \{\.\.\.\(focusProps \?\? detailProps\)\} \/> : null\}/);
   // The pane is not a dialog: no modal role, no backdrop, no fixed overlay, no trap.
   assert.doesNotMatch(pane, /role="dialog"|aria-modal|fixed inset-0|bg-foreground\/40/);
   assert.match(pane, /<OrderDetailContent/);

@@ -19,7 +19,7 @@ The status snapshot above and the approved decision records below are kept as wr
 
 Evidence for the Kitchen and Tables milestones, including their documented limitations, is under `evidence/` (`kitchen-k2`–`kitchen-k4`, `tables-t1`–`tables-t4`).
 
-Phase 4 (Service / Waiter handoff) is in progress as a sequence of small PRs inside the existing Orders route; nothing in it changes the approved decisions above. Phase 4.1 (handoff recovery hardening, merged in #107) is the first, and Phase 4.2 (Ready-first Handoff Queue & Split Workspace, a Handoff mode of the Orders route at `?view=handoff`) is the second; neither changes a backend, API, schema or dependency. 4.3 (mobile one-task focus) and 4.4 (Tables / Dashboard integration) are not started. A dedicated READY-since timestamp, API entitlement enforcement on the Orders and Table Sessions routes, and Orders list pagination are recorded as separate follow-ups, not part of Phase 4.
+Phase 4 (Service / Waiter handoff) is in progress as a sequence of small PRs inside the existing Orders route; nothing in it changes the approved decisions above. Phase 4.1 (handoff recovery hardening, merged in #107) is the first, and Phase 4.2 (Ready-first Handoff Queue & Split Workspace, a Handoff mode of the Orders route at `?view=handoff`) is the second; neither changes a backend, API, schema or dependency. Phase 4.3 (Mobile One-task Focus for the Handoff queue, no backend, API, schema or dependency change) is the third; 4.4 (Tables / Dashboard integration) is not started. A dedicated READY-since timestamp, API entitlement enforcement on the Orders and Table Sessions routes, and Orders list pagination are recorded as separate follow-ups, not part of Phase 4.
 
 ## Read in this order
 

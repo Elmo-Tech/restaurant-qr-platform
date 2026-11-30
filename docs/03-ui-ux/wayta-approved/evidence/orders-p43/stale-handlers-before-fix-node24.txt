@@ -1,0 +1,78 @@
+Orders route compiled in 2s (HTTP 200).
+
+Running 3 tests using 1 worker
+
+(node:58511) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  1 apps/web/e2e/orders-p43/stale-handlers.spec.cjs:29:1 › 1 en: a stale Continue cannot acknowledge a newer notice, and does not clear it (31.8s)
+(node:58538) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  2 apps/web/e2e/orders-p43/stale-handlers.spec.cjs:63:1 › 2 en: a stale Next / Previous cannot move a newer focused selection (11.9s)
+(node:58557) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  3 apps/web/e2e/orders-p43/stale-handlers.spec.cjs:105:1 › 3 en: a retained primary-action handler for another order or status sends nothing (12.3s)
+
+
+  1) apps/web/e2e/orders-p43/stale-handlers.spec.cjs:29:1 › 1 en: a stale Continue cannot acknowledge a newer notice, and does not clear it
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByTestId('handoff-focus-notice')
+    Expected substring: "This order is now Ready. It changed while you were looking at it. Check it before you act."
+    Timeout: 10000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toContainText" getByTestId('handoff-focus-notice') with timeout 10000ms
+      - waiting for getByTestId('handoff-focus-notice')
+
+
+      50 |   await invoke(page, 'continue1');
+      51 |   await page.waitForTimeout(300);
+    > 52 |   await expect(notice(page)).toContainText(msg('en', 'orders.focus.changedAction', { status: msg('en', 'orders.status.READY') }));
+         |                              ^
+      53 |   await expect(primary(page)).toBeDisabled();
+      54 |   expect(stub.mutations()).toEqual([]);
+      55 |
+        at /Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/.agents/worktrees/feat-orders-p4-3-mobile-focus/apps/web/e2e/orders-p43/stale-handlers.spec.cjs:52:30
+
+    Error Context: .tmp/k2-kitchen/run.YcNnkZ/test-results/stale-handlers-1-en-a-stal-11a9e-otice-and-does-not-clear-it/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    .tmp/k2-kitchen/run.YcNnkZ/test-results/stale-handlers-1-en-a-stal-11a9e-otice-and-does-not-clear-it/trace.zip
+    Usage:
+
+        npx playwright show-trace .tmp/k2-kitchen/run.YcNnkZ/test-results/stale-handlers-1-en-a-stal-11a9e-otice-and-does-not-clear-it/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2) apps/web/e2e/orders-p43/stale-handlers.spec.cjs:63:1 › 2 en: a stale Next / Previous cannot move a newer focused selection
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: "order-ready-delivery-1"
+    Received: "order-ready-pickup-1"
+
+      81 |   await invoke(page, 'nextFromReady2'); // would have opened pickup-1
+      82 |   await page.waitForTimeout(500);
+    > 83 |   expect(focusedId(page)).toBe('order-ready-delivery-1');
+         |                           ^
+      84 |   await expect(positionText(page)).toContainText(position(2, 8));
+      85 |   await invoke(page, 'previousFromReady2'); // would have re-opened delivery-1 / re-aimed the settle pause
+      86 |   await page.waitForTimeout(500);
+        at /Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/.agents/worktrees/feat-orders-p4-3-mobile-focus/apps/web/e2e/orders-p43/stale-handlers.spec.cjs:83:27
+
+    Error Context: .tmp/k2-kitchen/run.YcNnkZ/test-results/stale-handlers-2-en-a-stal-7169f-e-a-newer-focused-selection/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    .tmp/k2-kitchen/run.YcNnkZ/test-results/stale-handlers-2-en-a-stal-7169f-e-a-newer-focused-selection/trace.zip
+    Usage:
+
+        npx playwright show-trace .tmp/k2-kitchen/run.YcNnkZ/test-results/stale-handlers-2-en-a-stal-7169f-e-a-newer-focused-selection/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2 failed
+    apps/web/e2e/orders-p43/stale-handlers.spec.cjs:29:1 › 1 en: a stale Continue cannot acknowledge a newer notice, and does not clear it
+    apps/web/e2e/orders-p43/stale-handlers.spec.cjs:63:1 › 2 en: a stale Next / Previous cannot move a newer focused selection
+  1 passed (59.3s)

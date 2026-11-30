@@ -357,6 +357,11 @@ jobs:
         env:
           K2_SKIP_BROWSER_INSTALL: '1'
         run: bash apps/web/e2e/orders-p42/run.sh
+      - name: Orders P4.3 mobile one-task focus
+        if: ${{ !cancelled() }}
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+        run: bash apps/web/e2e/orders-p43/run.sh
       - name: Keep the browser run logs, traces and RTL / LTR screenshots
         if: always()
         uses: actions/upload-artifact@v4
