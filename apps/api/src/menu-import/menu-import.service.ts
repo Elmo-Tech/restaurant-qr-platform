@@ -548,17 +548,33 @@ export class MenuImportService {
 
   async suggestImages(restaurantId: string, publicId: string) {
     const view = await this.getDraft(restaurantId, publicId);
-    return this.imageMatching.suggestRows(this.imageMatchRows(view));
+    return this.imageMatching.suggestRows(await this.imageMatchRows(this.prisma, restaurantId, view));
   }
 
-  private imageMatchRows(view: DraftView): ImageMatchRow[] {
+  private async imageMatchRows(
+    client: Prisma.TransactionClient | PrismaService,
+    restaurantId: string,
+    view: DraftView,
+  ): Promise<ImageMatchRow[]> {
     const active = new Set(view.activeLocales);
     const texts = (map: Record<string, string>) => Object.entries(map)
       .filter(([locale]) => active.has(locale)).map(([, text]) => text);
+    const existingIds = view.categories.flatMap((category) =>
+      category.useExisting && category.matchedCategoryId ? [category.matchedCategoryId] : []);
+    const existing = existingIds.length ? await client.category.findMany({
+      where: { restaurantId, menuId: view.job.targetMenuId, id: { in: existingIds } },
+      select: { id: true, translations: { select: { locale: true, name: true } } },
+    }) : [];
+    const existingNames = new Map(existing.map((category) => [
+      category.id,
+      category.translations.filter((translation) => active.has(translation.locale)).map((translation) => translation.name),
+    ]));
     const rows: ImageMatchRow[] = [];
     for (const category of view.categories) {
       if (!category.included || !category.products.some((product) => product.included)) continue;
-      const categoryNames = texts(category.names);
+      const categoryNames = category.useExisting && category.matchedCategoryId
+        ? existingNames.get(category.matchedCategoryId) ?? texts(category.names)
+        : texts(category.names);
       if (!category.useExisting) rows.push({
         rowId: category.id,
         context: { kind: 'CATEGORY', names: categoryNames },
@@ -946,9 +962,11 @@ export class MenuImportService {
         });
       }
 
-      const selectedImages = await this.imageMatching.resolveSelections(
-        tx, this.imageMatchRows(view), input.imageSelections ?? [],
-      );
+      const selectedImages = input.imageSelections?.length
+        ? await this.imageMatching.resolveSelections(
+            tx, await this.imageMatchRows(tx, input.restaurantId, view), input.imageSelections,
+          )
+        : new Map<string, never>();
 
       const rows = await tx.menuImportCategory.findMany({
         where: { jobId: found.id, restaurantId: input.restaurantId },

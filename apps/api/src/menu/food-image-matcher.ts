@@ -57,6 +57,8 @@ function equalSets(a: Set<string>, b: Set<string>): boolean {
 export class FoodImageMatcher {
   private readonly terms = new Map<string, Set<string>>();
   private readonly groups = new Map<string, string>();
+  private readonly evidenceCache = new Map<string, NameEvidence>();
+  private readonly aliasesByCode = new Map<string, string[]>();
   private readonly maxWords: number;
 
   constructor(tags: readonly ImageMatchTag[]) {
@@ -72,9 +74,18 @@ export class FoodImageMatcher {
       }
     }
     this.maxWords = maxWords;
+    for (const [term, codes] of this.terms) {
+      if (codes.size !== 1) continue;
+      const [code] = codes;
+      const aliases = this.aliasesByCode.get(code) ?? [];
+      aliases.push(term);
+      this.aliasesByCode.set(code, aliases);
+    }
   }
 
   private evidence(text: string): NameEvidence {
+    const cached = this.evidenceCache.get(text);
+    if (cached) return cached;
     const words = text.split(' ');
     const codes = new Set<string>();
     let complete = true;
@@ -99,7 +110,9 @@ export class FoodImageMatcher {
         index++;
       }
     }
-    return { text, codes, complete, ambiguous };
+    const evidence = { text, codes, complete, ambiguous };
+    this.evidenceCache.set(text, evidence);
+    return evidence;
   }
 
   private sameName(a: NameEvidence, b: NameEvidence): boolean {
@@ -108,6 +121,54 @@ export class FoodImageMatcher {
       a.text === b.text ||
       (a.complete && b.complete && a.codes.size > 0 && equalSets(a.codes, b.codes))
     );
+  }
+
+  private sameTaxonomyName(a: NameEvidence, b: NameEvidence): boolean {
+    if (a.ambiguous || b.ambiguous) return false;
+    if (this.sameName(a, b)) return true;
+    // Only whole reviewed taxonomy labels, never stripping unknown
+    // qualifiers from a product name.
+    const article = (text: string) => text.replace(/^ال(?=\p{Script=Arabic}{2,})/u, '');
+    if (article(a.text) === article(b.text)) return true;
+    const plural = (text: string) => /^[a-z]{5,}s$/.test(text) ? text.slice(0, -1) : text;
+    return plural(a.text) === plural(b.text);
+  }
+
+  private mentions(name: NameEvidence, code: string): boolean {
+    const text = ' ' + name.text + ' ';
+    return (this.aliasesByCode.get(code) ?? []).some((alias) => text.includes(' ' + alias + ' '));
+  }
+
+  private contextualIngredientScore(
+    names: NameEvidence[],
+    category: NameEvidence[],
+    categoryLabels: NameEvidence[],
+    subcategories: NameEvidence[],
+    labels: NameEvidence[],
+    tags: Set<string>,
+    required: Set<string>,
+  ): number {
+    // E.g. Strawberry + Juices. Require the ingredient explicitly tagged,
+    // an exact category and a specific reviewed subtype (not any juice).
+    if (required.size !== 1 || !category.length || tags.has('RAW')) return 0;
+    const [ingredient] = required;
+    if (this.groups.get(ingredient) !== 'INGREDIENT' || !tags.has(ingredient) ||
+        !names.every((name) => name.complete && name.codes.size === 1 && name.codes.has(ingredient)) ||
+        !category.every((name) => categoryLabels.some((label) => this.sameTaxonomyName(name, label)))) return 0;
+    const matchingSubtypes = subcategories.filter((subtype) =>
+      !subtype.ambiguous && subtype.complete &&
+      [...subtype.codes].some((code) => TYPE_GROUPS.has(this.groups.get(code) ?? '') && tags.has(code)) &&
+      this.mentions(subtype, ingredient) &&
+      labels.some((label) => this.sameName(subtype, label)));
+    for (const subtype of matchingSubtypes) {
+      const allowed = new Set([ingredient, ...subtype.codes, ...STATE_CODES]);
+      for (const label of categoryLabels)
+        for (const code of label.codes)
+          if (TYPE_GROUPS.has(this.groups.get(code) ?? '')) allowed.add(code);
+      if ([...tags].every((code) => allowed.has(code) ||
+        (!DISTINCT_GROUPS.has(this.groups.get(code) ?? '') && this.groups.get(code) !== 'INGREDIENT'))) return 1;
+    }
+    return 0;
   }
 
   private hasType(codes: Set<string>): boolean {
@@ -126,11 +187,13 @@ export class FoodImageMatcher {
     const required = new Set(names.flatMap((name) => [...name.codes]));
     const details = normalized(context.descriptions ?? []).map((name) => this.evidence(name));
     if (details.some((name) => name.ambiguous)) return 0;
+    const ingredientSensitive = !this.hasType(required) || [...required].some((code) =>
+      ['DRINK', 'DESSERT'].includes(this.groups.get(code) ?? ''));
     for (const detail of details) {
       for (const code of detail.codes) {
-        if (DISTINCT_GROUPS.has(this.groups.get(code) ?? '') && !STATE_CODES.has(code)) {
-          required.add(code);
-        }
+        const group = this.groups.get(code) ?? '';
+        if ((DISTINCT_GROUPS.has(group) && !STATE_CODES.has(code)) ||
+            (ingredientSensitive && group === 'INGREDIENT')) required.add(code);
       }
     }
     if (![...required].every((code) => tags.has(code))) return 0;
@@ -140,47 +203,50 @@ export class FoodImageMatcher {
     // Known category labels are corroboration, never a replacement for
     // the product identity. Unknown restaurant-specific category names are ignored.
     const category = normalized(context.categoryNames ?? []).map((name) => this.evidence(name));
-    const taxonomy = normalized([...image.categoryNames, ...image.subcategoryNames])
-      .map((name) => this.evidence(name));
+    const categoryLabels = normalized(image.categoryNames).map((name) => this.evidence(name));
+    const subcategories = normalized(image.subcategoryNames).map((name) => this.evidence(name));
+    const taxonomy = [...categoryLabels, ...subcategories];
     const knownCategory = category.filter((name) => name.complete && this.hasType(name.codes));
     if (knownCategory.length && !knownCategory.every((name) =>
-      taxonomy.some((label) => this.sameName(name, label)) ||
+      taxonomy.some((label) => this.sameTaxonomyName(name, label)) ||
       [...name.codes].every((code) => tags.has(code)),
     )) return 0;
 
+    if (!this.hasType(required) && !required.has('RAW'))
+      return this.contextualIngredientScore(names, category, categoryLabels, subcategories, labels, tags, required);
+
     // Every supplied translation must agree with a reviewed name. Exact
-    // labels can include a meaningful qualifier not in the dictionary.
-    // Canonical-equivalent matches must account for every token.
+    // labels may include unknown qualifiers; contradictory known tags
+    // are still refused. Full canonical equivalents account for every token.
     if (!names.every((name) => labels.some((label) => this.sameName(name, label)))) return 0;
     const exact = names.every((name) => labels.some((label) => name.text === label.text));
-    if (!this.hasType(required) && !required.has('RAW')) {
-      // Permit a verified named ingredient only with an explicit raw state.
-      // Unknown marketing titles and ingredient-only names have no fallback.
-      return 0;
+    const allowed = new Set([...required, ...STATE_CODES]);
+    // A classified subtype can legitimately carry its broad parent tag,
+    // e.g. MARGHERITA_PIZZA and PIZZA. Never permit a different subtype.
+    if (subcategories.some((label) => [...label.codes].some((code) =>
+      required.has(code) && TYPE_GROUPS.has(this.groups.get(code) ?? '')))) {
+      for (const label of categoryLabels)
+        for (const code of label.codes)
+          if (TYPE_GROUPS.has(this.groups.get(code) ?? '')) allowed.add(code);
     }
-    // A generic complete name must not introduce an unrequested protein,
-    // preparation, subtype or portion. More detailed exact reviewed names
-    // may contain unknown qualifiers, but never contradictory known tags.
-    if (names.every((name) => name.complete)) {
-      for (const code of tags) {
-        if (
-          DISTINCT_GROUPS.has(this.groups.get(code) ?? '') &&
-          !STATE_CODES.has(code) &&
-          !required.has(code)
-        ) return 0;
-      }
+    for (const code of tags) {
+      const group = this.groups.get(code) ?? '';
+      if (ingredientSensitive && group === 'INGREDIENT' &&
+          names.some((name) => this.mentions(name, code))) allowed.add(code);
+      if ((DISTINCT_GROUPS.has(group) || (ingredientSensitive && group === 'INGREDIENT')) &&
+          !allowed.has(code)) return 0;
     }
-    return exact ? 2 : 1;
+    return exact ? 3 : 2;
   }
 
   private categoryScore(names: NameEvidence[], image: MatchableFoodImage): number {
     const subcategories = normalized(image.subcategoryNames).map((name) => this.evidence(name));
     const categories = normalized(image.categoryNames).map((name) => this.evidence(name));
     if (!names.every((name) =>
-      [...subcategories, ...categories].some((label) => this.sameName(name, label)),
+      [...subcategories, ...categories].some((label) => this.sameTaxonomyName(name, label)),
     )) return 0;
     return names.every((name) =>
-      subcategories.some((label) => this.sameName(name, label)),
+      subcategories.some((label) => this.sameTaxonomyName(name, label)),
     ) ? 2 : 1;
   }
 

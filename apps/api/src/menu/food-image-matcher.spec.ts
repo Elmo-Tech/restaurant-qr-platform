@@ -8,6 +8,10 @@ const matcher = new FoodImageMatcher([
   { code: 'MARGHERITA', group: 'DISH', aliases: ['margherita pizza', 'بيتزا مارجريتا'] },
   { code: 'RAW', group: 'PREPARATION', aliases: ['raw', 'نيء'] },
   { code: 'READY_TO_SERVE', group: 'PREPARATION', aliases: ['ready to serve'] },
+  { code: 'STRAWBERRY', group: 'INGREDIENT', aliases: ['strawberry', 'فراولة', 'fragola'] },
+  { code: 'BANANA', group: 'INGREDIENT', aliases: ['banana', 'موز'] },
+  { code: 'STRAWBERRY_JUICE', group: 'DRINK', aliases: ['strawberry juice', 'عصير فراولة', 'succo di fragola'] },
+  { code: 'STRAWBERRY_MILKSHAKE', group: 'DRINK', aliases: ['strawberry milkshake', 'ميلك شيك فراولة'] },
   { code: 'MILK', group: 'INGREDIENT', aliases: ['milk', 'latte'] },
   { code: 'LATTE', group: 'DRINK', aliases: ['latte', 'لاتيه'] },
 ]);
@@ -38,6 +42,23 @@ describe('FoodImageMatcher', () => {
   it('does not confuse raw presentation or ambiguous aliases', () => {
     expect(matcher.match({ kind: 'PRODUCT', names: ['Chicken burger'] }, [{ ...chicken, tagCodes: ['CHICKEN', 'BURGER', 'RAW'] }])).toEqual([]);
     expect(matcher.match({ kind: 'PRODUCT', names: ['latte'] }, [image('latte', ['Latte'], ['LATTE'])])).toEqual([]);
+  });
+
+  it('uses a verified specific ingredient subtype only with matching category context', () => {
+    const juice = { ...image('juice', ['Strawberry juice', 'عصير فراولة'], ['STRAWBERRY', 'STRAWBERRY_JUICE', 'READY_TO_SERVE'], ['Juices', 'عصائر']), subcategoryNames: ['Strawberry juice', 'عصير فراولة'] };
+    const shake = { ...image('shake', ['Strawberry milkshake'], ['STRAWBERRY', 'STRAWBERRY_MILKSHAKE', 'READY_TO_SERVE'], ['Milkshakes']), subcategoryNames: ['Strawberry milkshake'] };
+    expect(matcher.match({ kind: 'PRODUCT', names: ['فراولة'], categoryNames: ['العصائر'] }, [shake, juice])).toEqual([juice]);
+    expect(matcher.match({ kind: 'PRODUCT', names: ['Strawberry'] }, [juice, shake])).toEqual([]);
+    expect(matcher.match({ kind: 'PRODUCT', names: ['Strawberry'], categoryNames: ['Juices'] }, [{ ...juice, tagCodes: [...juice.tagCodes, 'BANANA'] }])).toEqual([]);
+    expect(matcher.match({ kind: 'PRODUCT', names: ['Strawberry'], categoryNames: ['Juices'], descriptions: ['banana'] }, [juice])).toEqual([]);
+    expect(matcher.match({ kind: 'CATEGORY', names: ['العصائر'] }, [juice, shake])).toEqual([juice]);
+  });
+
+  it('allows a verified subtype parent tag but rejects contradictory tags even in an exact title', () => {
+    const specific = { ...pizza, tagCodes: [...pizza.tagCodes, 'PIZZA'], subcategoryNames: ['Margherita Pizza'] };
+    expect(matcher.match({ kind: 'PRODUCT', names: ['Margherita pizza'] }, [specific])).toEqual([specific]);
+    const conflicting = { ...chicken, names: ['Special chicken burger'], tagCodes: [...chicken.tagCodes, 'BEEF'] };
+    expect(matcher.match({ kind: 'PRODUCT', names: ['Special chicken burger'] }, [conflicting])).toEqual([]);
   });
 
   it('selects representative category images by reviewed taxonomy and caps results', () => {

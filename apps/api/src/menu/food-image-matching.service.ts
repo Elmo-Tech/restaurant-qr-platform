@@ -63,9 +63,13 @@ export function imageContextKey(context: ImageMatchContext): string {
   ])).digest('hex');
 }
 
-function unavailable(): ConflictException {
+function unavailable(rowIds?: string[]): ConflictException {
   return new ConflictException({
-    error: { code: 'FOOD_IMAGE_SELECTION_CHANGED', message: 'A selected image or its matching context changed. Review the images again or continue without them.' },
+    error: {
+      code: 'FOOD_IMAGE_SELECTION_CHANGED',
+      message: 'A selected image or its matching context changed. Review the images again or continue without them.',
+      ...(rowIds?.length ? { details: { rowIds } } : {}),
+    },
   });
 }
 
@@ -189,10 +193,11 @@ export class FoodImageMatchingService {
     for (const selection of selections) {
       const context = contexts.get(selection.rowId);
       const image = byId.get(selection.imageId);
-      if (!context || imageContextKey(context) !== selection.contextKey ||
+      if (!context) throw unavailable();
+      if (imageContextKey(context) !== selection.contextKey ||
           !image || image.revision !== selection.expectedRevision ||
           !matcher.match(context, images).some((candidate) => candidate.id === image.id))
-        throw unavailable();
+        throw unavailable([selection.rowId]);
       result.set(selection.rowId, image);
     }
     const unique = [...new Map([...result.values()].map((image) => [image.id, image])).values()];
@@ -202,9 +207,11 @@ export class FoodImageMatchingService {
       WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE
     `;
     const revisions = new Map(locked.filter((row) => row.status === 'PUBLISHED').map((row) => [row.id, row.revision]));
-    if (unique.some((image) => revisions.get(image.id) !== image.revision)) throw unavailable();
+    const changed = [...result].filter(([, image]) => revisions.get(image.id) !== image.revision).map(([rowId]) => rowId);
+    if (changed.length) throw unavailable(changed);
     const good = await this.verified(unique);
-    if (unique.some((image) => !good.has(image.id))) throw unavailable();
+    const invalid = [...result].filter(([, image]) => !good.has(image.id)).map(([rowId]) => rowId);
+    if (invalid.length) throw unavailable(invalid);
     return result;
   }
 

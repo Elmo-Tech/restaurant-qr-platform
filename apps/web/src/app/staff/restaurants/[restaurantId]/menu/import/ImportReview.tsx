@@ -5,6 +5,7 @@ import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as importApi from '../../../../../../lib/menu-import/api';
 import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
+import { ApiError } from '../../../../../../lib/api/errors';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
 import { Dialog } from '../../../../../../components/ui/Dialog';
 import type {
@@ -183,6 +184,16 @@ export function ImportReview({
       clearReviewStorage();
       onApproved(result);
     } catch (caught) {
+      if (caught instanceof ApiError && caught.code === 'FOOD_IMAGE_SELECTION_CHANGED') {
+        const ids = (caught.details as { rowIds?: unknown } | undefined)?.rowIds;
+        if (Array.isArray(ids)) setImageReview((previous) => {
+          const next = { ...previous };
+          for (const id of ids) {
+            if (typeof id === 'string' && next[id]) next[id] = { ...next[id], candidates: [], needsReview: true };
+          }
+          return next;
+        });
+      }
       fail(caught);
       await reload();
     } finally {
