@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import {
   ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString,
-  IsUUID, MaxLength, Min,
+  IsUUID, Matches, MaxLength, Min,
 } from 'class-validator';
 import { AuthGuard } from '../auth/guard/auth.guard';
 import { CsrfGuard } from '../auth/csrf/csrf.guard';
@@ -47,6 +47,10 @@ class AssignImageDto {
   @Min(0)
   expectedRevision!: number;
 
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  contextKey!: string;
+
   // Compare only, never persisted or used as assignment authority.
   @IsOptional()
   @IsString()
@@ -87,6 +91,7 @@ export class FoodImageMatchingController {
       kind,
       imageId: dto.imageId,
       expectedRevision: dto.expectedRevision,
+      contextKey: dto.contextKey,
       expectedCurrentImageAssetPath: dto.expectedCurrentImageAssetPath,
     }) };
   }

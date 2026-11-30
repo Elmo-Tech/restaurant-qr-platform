@@ -160,12 +160,18 @@ export class FoodImageMatchingService {
   async suggestOne(restaurantId: string, context: ImageMatchContext, categoryId?: string) {
     let categoryNames: string[] = [];
     if (context.kind === 'PRODUCT' && categoryId) {
-      const category = await this.prisma.category.findFirst({
-        where: { id: categoryId, restaurantId },
-        select: { translations: { select: { name: true } } },
-      });
+      const [category, locales] = await Promise.all([
+        this.prisma.category.findFirst({
+          where: { id: categoryId, restaurantId },
+          select: { translations: { select: { locale: true, name: true } } },
+        }),
+        this.prisma.restaurantLocale.findMany({
+          where: { restaurantId, isActive: true }, select: { locale: true },
+        }),
+      ]);
       if (!category) throw missing();
-      categoryNames = category.translations.map((translation) => translation.name);
+      const active = new Set(locales.map((row) => row.locale));
+      categoryNames = category.translations.filter((row) => active.has(row.locale)).map((row) => row.name);
     }
     const [result] = await this.suggestRows([{ rowId: 'editor', context: { ...context, categoryNames } }]);
     return result;
@@ -215,6 +221,7 @@ export class FoodImageMatchingService {
     imageId: string;
     expectedRevision: number;
     expectedCurrentImageAssetPath?: string | null;
+    contextKey: string;
   }) {
     const result = await foodImageTransaction(this.prisma, async (tx) => {
       const active = new Set((await tx.restaurantLocale.findMany({
@@ -252,7 +259,7 @@ export class FoodImageMatchingService {
       if (previous !== (input.expectedCurrentImageAssetPath ?? null)) throw unavailable();
       const selected = await this.resolveSelections(tx, [{ rowId: input.entityId, context }], [{
         rowId: input.entityId, imageId: input.imageId, expectedRevision: input.expectedRevision,
-        contextKey: imageContextKey(context),
+        contextKey: input.contextKey,
       }]);
       const path = await this.authorizePath(tx, selected.get(input.entityId));
       if (!path) throw unavailable();
