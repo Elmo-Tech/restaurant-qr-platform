@@ -250,6 +250,12 @@ export function OrdersWorkspace({
   const focusGuardRef = useRef<HandoffActionGuard>(NO_GUARD);
   const focusGenerationRef = useRef(0);
   const focusTimerRef = useRef<number | null>(null);
+  // The neighbours of the order in focus as of the latest render: what Previous / Next resolve to at tap time.
+  const focusNeighboursRef = useRef<{ orderId: string | null; previousId: string | null; nextId: string | null }>({
+    orderId: null,
+    previousId: null,
+    nextId: null,
+  });
   // Orders whose status THIS person's own successful write just changed: tells "I did it" from "someone else did".
   const ownMovesRef = useRef<Map<string, OrderStatus>>(new Map());
   useEffect(() => {
@@ -1054,27 +1060,49 @@ export function OrdersWorkspace({
     }
   });
 
+  useEffect(() => {
+    focusNeighboursRef.current =
+      neighbours !== null
+        ? { orderId: selectedOrderId, previousId: neighbours.previousId, nextId: neighbours.nextId }
+        : { orderId: null, previousId: null, nextId: null };
+  });
+
   function replaceHandoffUrlOrder(orderId: string) {
     const scope = branchRef.current === ALL_BRANCHES ? null : branchRef.current;
     const next = handoffSearch(window.location.search, { handoff: true, orderId, branchId: scope });
     if (next !== window.location.search) window.history.replaceState(null, '', next);
   }
   /**
-   * Previous / Next. The URL entry is REPLACED, not pushed: Back from a focused order goes to the queue, not
-   * through every order that was stepped past. A step during the pause after another step is dropped, so a
-   * double tap is one step and never skips an order.
+   * Previous / Next, bound to the order that was in focus when the screen was drawn (`fromOrderId`). A handler
+   * kept from an older render -- a delayed or replayed tap -- is refused once another order is in focus, so it
+   * can never move a newer selection. The target is resolved at tap time from the CURRENT neighbours.
+   * The URL entry is REPLACED, not pushed: Back from a focused order goes to the queue, not through every order
+   * that was stepped past. A step during the pause after another step is dropped, so a double tap is one step
+   * and never skips an order.
    */
-  function stepFocus(orderId: string | null) {
-    if (orderId === null || !focusModeRef.current) return;
-    if (actionHold(focusGuardRef.current, orderId, Date.now()) === 'settling') return;
-    void openOrder(orderId);
-    replaceHandoffUrlOrder(orderId);
+  function stepFocus(fromOrderId: string, direction: 'previous' | 'next') {
+    if (!focusModeRef.current || selectedIdRef.current !== fromOrderId) return;
+    const current = focusNeighboursRef.current;
+    if (current.orderId !== fromOrderId) return;
+    const targetId = direction === 'next' ? current.nextId : current.previousId;
+    if (targetId === null) return;
+    if (actionHold(focusGuardRef.current, targetId, Date.now()) === 'settling') return;
+    void openOrder(targetId);
+    replaceHandoffUrlOrder(targetId);
   }
-  function continueFocus() {
+  /**
+   * "Continue", bound to the exact notice that was displayed (its order and generation). A Continue kept from an
+   * older notice finds a different guard and does nothing: it neither releases the newer hold nor clears the
+   * newer notice.
+   */
+  function continueFocus(expected: { orderId: string; generation: number }) {
     const guard = focusGuardRef.current;
-    if (guard.kind !== 'confirm') return;
-    commitFocusGuard(acknowledgeGuard(guard, { orderId: guard.orderId, generation: guard.generation }));
-    setFocusNotice(null);
+    const released = acknowledgeGuard(guard, expected);
+    if (released === guard) return;
+    commitFocusGuard(released);
+    setFocusNotice((current) =>
+      current !== null && current.orderId === expected.orderId && current.generation === expected.generation ? null : current,
+    );
   }
 
   const guardHeld =
@@ -1102,7 +1130,7 @@ export function OrdersWorkspace({
       : null;
   const focusedStatus = selectedOrderId !== null ? orders?.find((order) => order.id === selectedOrderId)?.status : undefined;
   const focusProps: OrderDetailDialogProps | null =
-    focusMode && neighbours !== null
+    focusMode && neighbours !== null && selectedOrderId !== null
       ? {
           ...detailProps,
           isTransitioning: detailProps.isTransitioning || guardHeld,
@@ -1126,9 +1154,11 @@ export function OrdersWorkspace({
                 navPaused={focusGuard.kind === 'settling'}
                 notice={focusNoticeView}
                 onBack={closeSelected}
-                onPrevious={() => stepFocus(neighbours.previousId)}
-                onNext={() => stepFocus(neighbours.nextId)}
-                onContinue={continueFocus}
+                onPrevious={() => stepFocus(selectedOrderId, 'previous')}
+                onNext={() => stepFocus(selectedOrderId, 'next')}
+                onContinue={() => {
+                  if (focusNotice !== null) continueFocus({ orderId: focusNotice.orderId, generation: focusNotice.generation });
+                }}
               />
             ),
           },
