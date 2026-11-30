@@ -139,7 +139,7 @@ test('a failed conflict re-read keeps stale mutating actions disabled', () => {
 test('a late transition response cannot overwrite or re-open a different Order detail', () => {
   const transition = block(orders, /async function handleTransition/);
   // The answer is applied to the detail only if THAT order is the one selected right now.
-  assert.match(transition, /if \(selectedIdRef\.current === orderId\) \{\s*invalidateDetailReads\(\);\s*commitDetail\(updated\);/);
+  assert.match(transition, /if \(selectedIdRef\.current === orderId\) \{\s*invalidateDetailReads\(\);\s*ownMovesRef\.current\.set\(orderId, updated\.status\);\s*commitDetail\(updated\);/);
   // The list row is still updated (it is keyed by id, never "the open Order").
   assert.match(transition, /order\.id === updated\.id \? \{ \.\.\.order, status: updated\.status \} : order/);
   // A definite refusal is attached to the order it concerns, not to whatever is open.
