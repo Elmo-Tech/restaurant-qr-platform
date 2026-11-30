@@ -1,6 +1,6 @@
 # Food image taxonomy — Phase 2 API and lifecycle
 
-Status: implementation checkpoint on the existing draft PR #106, awaiting CI and owner QA. Not a deployment candidate. Phase 1 passed all 14 checks at 0999b9d4a6840fb04a1301ae6045f6a5bc5b501e. This checkpoint does not migrate or publish real images.
+Status: implemented on draft PR #106. GitHub Actions passed all 7 workflows / 14 checks at 7c4320e4ae013ba6d9068c3b5be1ac47c2ba766a, including real PostgreSQL HTTP lifecycle and concurrency. Owner UI QA and inventory migration remain pending. Not a deployment candidate. Phase 1 passed all 14 checks at 0999b9d4a6840fb04a1301ae6045f6a5bc5b501e. This checkpoint does not migrate or publish real images.
 
 ## Platform-only contract
 

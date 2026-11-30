@@ -17,6 +17,8 @@ Milestone 1 adds nullable taxonomy relations, seeded labels, presentation tags a
 
 Milestone 2 implements the Platform-only taxonomy API, revision-checked metadata and bulk edits, atomic approve-and-publish with audit, and bulk archive/restore. A forward compatibility migration preserves the old publication constraint for legacy images and applies the new constraint to taxonomy-managed images. Optional AR/EN/IT image names are human-entered, not translated by inference. See `FOOD_IMAGE_TAXONOMY_PHASE2.md` for the contract and remaining gates; the old UI/legacy importer remain transitional until later milestones.
 
+Milestone 3 replaces the old Platform gallery/editor controls with the taxonomy hierarchy, multi-tag filters, optional trilingual image names, explicit draft saving, and a single approve-and-publish action. Bulk edit/archive/restore uses revision-checked batches. No separate review action or sector/presentation controls remain in the new UI. The old state can be retained as a canonical tag during a deliberate metadata edit; no automatic production migration is performed. See `FOOD_IMAGE_TAXONOMY_PHASE3.md` for UI acceptance and browser QA.
+
 ## Storage and database
 Image bytes live in the existing Docker uploads volume; PostgreSQL stores an opaque /media path, hash, file metadata, review and publication status. The isolated, additive models are FoodTag, FoodTagAlias, FoodTagRelation, FoodImageAsset and FoodImageTag.
 

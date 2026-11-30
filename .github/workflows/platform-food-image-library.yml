@@ -170,7 +170,43 @@ jobs:
       - name: Build Platform Console for production
         env:
           NODE_ENV: production
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:4009
         run: npm run build --workspace=apps/platform
+      - name: Install isolated Playwright browser tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/wayta-food-browser-tools" --no-audit --no-fund --no-save @playwright/test@1.65.1
+          node "$RUNNER_TEMP/wayta-food-browser-tools/node_modules/@playwright/test/cli.js" install --with-deps chromium --only-shell
+      - name: Food library browser QA — actual Next app, synthetic API fixture
+        shell: bash
+        env:
+          NODE_ENV: production
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:4009
+          API_INTERNAL_URL: http://127.0.0.1:4009
+          WAYTA_FOOD_BROWSER_FIXTURE: '1'
+        run: |
+          export WAYTA_FOOD_BROWSER_ARTIFACTS="$RUNNER_TEMP/wayta-food-browser"
+          export NODE_PATH="$RUNNER_TEMP/wayta-food-browser-tools/node_modules"
+          mkdir -p "$WAYTA_FOOD_BROWSER_ARTIFACTS"
+          node apps/platform/e2e/food-library/fixture-api.cjs > "$WAYTA_FOOD_BROWSER_ARTIFACTS/fixture.log" 2>&1 &
+          fixture_pid=$!
+          npm run start --workspace=apps/platform -- --hostname 127.0.0.1 > "$WAYTA_FOOD_BROWSER_ARTIFACTS/next.log" 2>&1 &
+          next_pid=$!
+          trap 'kill "$fixture_pid" "$next_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4009/__qa/health >/dev/null && curl -fsS http://127.0.0.1:3001/food-library >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4009/__qa/health >/dev/null
+          curl -fsS http://127.0.0.1:3001/food-library >/dev/null
+          node "$NODE_PATH/@playwright/test/cli.js" test --config apps/platform/e2e/food-library/playwright.config.cjs
+      - name: Upload food library browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: food-library-browser
+          path: ${{ runner.temp }}/wayta-food-browser
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Lint Platform Console
         run: npm run lint --workspace=apps/platform
       - name: Lint new Backend module
