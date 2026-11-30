@@ -181,6 +181,7 @@ async function main(): Promise<void> {
           select: { id: true, status: true },
         });
         if (existing) {
+          await library.assertImportedDuplicate(existing.id);
           skipped++;
           console.log(
             'SKIPPED duplicate photo: ' +
@@ -192,39 +193,42 @@ async function main(): Promise<void> {
           continue;
         }
 
-        const result = await library.upload({
-          originalname: item.name + '.webp',
-          mimetype: 'image/webp',
-          size: prepared.buffer.length,
-          buffer: prepared.buffer,
-        });
-        // Import metadata is a proposal, not human Platform Admin review.
-        // bulkApply sets DRAFT and clears reviewedAt; publication remains gated.
-        await library.bulkApply({
-          ids: [result.image.id],
-          presentation: item.presentation,
-          sectors: item.sectors,
-          addTagIds: item.tagCodes.map((code) => idsByCode.get(code)!),
-        });
-        await audit.record({
-          admin: null,
-          actorEmail: 'food-image-batch-import',
-          action: 'platform.food_image_imported',
-          details: {
-            imageId: result.image.id,
-            importId: item.id,
-            sourcePageUrl: item.sourcePageUrl,
-            licenseProofUrl: item.licenseProofUrl,
-            license: item.license,
-            licenseReviewedAt: item.licenseReviewedAt,
-            originalSha256: prepared.sourceSha256,
-            optimizedSha256: prepared.outputSha256,
-            tagCodes: item.tagCodes,
-            sectors: item.sectors,
-            presentation: item.presentation,
-            status: 'DRAFT',
+        const result = await library.upload(
+          {
+            originalname: item.name + '.webp',
+            mimetype: 'image/webp',
+            size: prepared.buffer.length,
+            buffer: prepared.buffer,
           },
-        });
+          {
+            presentation: item.presentation,
+            sectors: item.sectors,
+            tagIds: item.tagCodes.map((code) => idsByCode.get(code)!),
+            recordAudit: (imageId, tx) =>
+              audit.record(
+                {
+                  admin: null,
+                  actorEmail: 'food-image-batch-import',
+                  action: 'platform.food_image_imported',
+                  details: {
+                    imageId,
+                    importId: item.id,
+                    sourcePageUrl: item.sourcePageUrl,
+                    licenseProofUrl: item.licenseProofUrl,
+                    license: item.license,
+                    licenseReviewedAt: item.licenseReviewedAt,
+                    originalSha256: prepared.sourceSha256,
+                    optimizedSha256: prepared.outputSha256,
+                    tagCodes: item.tagCodes,
+                    sectors: item.sectors,
+                    presentation: item.presentation,
+                    status: 'DRAFT',
+                  },
+                },
+                tx,
+              ),
+          },
+        );
         uploaded++;
         console.log(
           'DRAFT ' +
