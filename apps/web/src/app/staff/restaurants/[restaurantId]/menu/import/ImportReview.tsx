@@ -309,7 +309,7 @@ export function ImportReview({
       ))}
       </fieldset>
 
-      <Card className="sticky bottom-3 z-10">
+      <Card className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-10 lg:bottom-3">
         {hasReview ? (
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
             <span className="text-sm font-medium text-foreground" aria-live="polite">{t('import.images.selected', { count: selection.selections.length })}</span>

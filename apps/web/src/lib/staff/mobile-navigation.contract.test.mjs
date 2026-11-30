@@ -55,3 +55,9 @@ test('entitlements and membership permissions still come from authenticated layo
   assert.match(bottom, /buildMobileNavigation\(restaurantId, access\)/);
   assert.match(copy, /'mobileNav\.more':/);
 });
+
+
+test('menu import approval stays above the mobile dock and safe area', () => {
+  const review = read('../../app/staff/restaurants/[restaurantId]/menu/import/ImportReview.tsx');
+  assert.match(review, /sticky bottom-\[calc\(5\.5rem\+env\(safe-area-inset-bottom\)\)\] z-10 lg:bottom-3/);
+});
