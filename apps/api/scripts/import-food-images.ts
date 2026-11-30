@@ -165,6 +165,7 @@ async function main(): Promise<void> {
       new ConfigService({
         UPLOAD_LOCAL_DIR: process.env.UPLOAD_LOCAL_DIR,
       }) as never,
+      prisma,
     );
     const library = new FoodLibraryService(services, storage);
     const audit = new PlatformAuditService(services);

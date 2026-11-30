@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchFormData } from '../api/client';
+import type { FoodImageSelection, FoodImageSuggestionRow } from '../menu/food-image-api';
 import type {
   ApproveResult,
   ImportDraft,
@@ -69,14 +70,20 @@ export async function updateDraftProduct(
   });
 }
 
+export async function suggestImportImages(restaurantId: string, publicId: string): Promise<FoodImageSuggestionRow[]> {
+  const response = await apiFetch<{ data: FoodImageSuggestionRow[] }>(`${base(restaurantId)}/${publicId}/suggest-images`, { method: 'POST', body: {} });
+  return response.data;
+}
+
 export async function approveImport(
   restaurantId: string,
   publicId: string,
   productStatus: 'ACTIVE' | 'INACTIVE',
+  imageSelections?: FoodImageSelection[],
 ): Promise<ApproveResult> {
   const body = await apiFetch<{ data: ApproveResult }>(`${base(restaurantId)}/${publicId}/approve`, {
     method: 'POST',
-    body: { productStatus },
+    body: { productStatus, ...(imageSelections?.length ? { imageSelections } : {}) },
   });
   return body.data;
 }

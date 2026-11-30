@@ -130,6 +130,7 @@ async function main(): Promise<void> {
     try {
       const offerStorage = new ImageStorageService(
         new ConfigService({ UPLOAD_LOCAL_DIR: uploadDir }) as never,
+        offersPrisma,
       );
       const offerAssets: ApplyAssets = {
         store: async (name) => {
@@ -207,6 +208,7 @@ async function main(): Promise<void> {
   try {
     const storage = new ImageStorageService(
       new ConfigService({ UPLOAD_LOCAL_DIR: uploadDir }) as never,
+      prisma,
     );
     const assets: ApplyAssets = {
       store: async (name) => {

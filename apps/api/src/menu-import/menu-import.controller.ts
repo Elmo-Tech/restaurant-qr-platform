@@ -13,7 +13,14 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
+  IsInt,
+  Min,
+  Matches,
+  ValidateNested,
   IsBoolean,
   IsIn,
   IsObject,
@@ -29,6 +36,7 @@ import type { RestaurantAuthorizedRequest } from '../auth/guard/restaurant-autho
 import { CsrfGuard } from '../auth/csrf/csrf.guard';
 import { PERMISSIONS } from '../auth/permission/permission';
 import { RequirePermission } from '../auth/permission/require-permission.decorator';
+import { MAX_IMAGE_MATCH_ROWS } from '../menu/food-image-matching.service';
 import { MenuImportFeatureGuard } from './menu-import-feature.guard';
 import { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_FILES } from './menu-import-file';
 import { MenuImportUploadErrorsInterceptor } from './menu-import-upload-errors.interceptor';
@@ -78,9 +86,32 @@ class UpdateDraftProductDto {
   descriptions?: Record<string, string | null>;
 }
 
+class DraftImageSelectionDto {
+  @IsUUID()
+  rowId!: string;
+
+  @IsUUID()
+  imageId!: string;
+
+  @IsInt()
+  @Min(0)
+  expectedRevision!: number;
+
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  contextKey!: string;
+}
+
 class ApproveImportDto {
   @IsIn(['ACTIVE', 'INACTIVE'])
   productStatus!: 'ACTIVE' | 'INACTIVE';
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_IMAGE_MATCH_ROWS)
+  @ValidateNested({ each: true })
+  @Type(() => DraftImageSelectionDto)
+  imageSelections?: DraftImageSelectionDto[];
 }
 
 const READ_GUARDS = [
@@ -216,6 +247,17 @@ export class MenuImportController {
     });
   }
 
+  @Post(':importId/suggest-images')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(...WRITE_GUARDS, MenuImportFeatureGuard)
+  @RequirePermission(PERMISSIONS.MENU_MANAGE)
+  async suggestImages(
+    @Param('importId') importId: string,
+    @Req() request: RestaurantAuthorizedRequest,
+  ) {
+    return { data: await this.service.suggestImages(request.restaurantAccess.restaurantId, importId) };
+  }
+
   @Post(':importId/approve')
   @HttpCode(HttpStatus.OK)
   @UseGuards(...WRITE_GUARDS)
@@ -230,6 +272,7 @@ export class MenuImportController {
         restaurantId: request.restaurantAccess.restaurantId,
         publicId: importId,
         productStatus: dto.productStatus,
+        imageSelections: dto.imageSelections,
       }),
     };
   }

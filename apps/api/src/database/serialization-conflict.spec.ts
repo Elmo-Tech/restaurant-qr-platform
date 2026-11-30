@@ -16,6 +16,35 @@ describe('isSerializationConflict', () => {
     expect(isSerializationConflict(error)).toBe(true);
   });
 
+  it.each(['40001', '40P01'])(
+    'recognizes a raw Prisma P2010 PostgreSQL write conflict (%s)',
+    (originalCode) => {
+      const error = new Prisma.PrismaClientKnownRequestError('raw conflict', {
+        code: 'P2010',
+        clientVersion: 'test',
+        meta: {
+          driverAdapterError: {
+            cause: { kind: 'TransactionWriteConflict', originalCode },
+          },
+        },
+      });
+      expect(isSerializationConflict(error)).toBe(true);
+    },
+  );
+
+  it('does not retry a raw SQL constraint failure', () => {
+    const error = new Prisma.PrismaClientKnownRequestError('raw constraint', {
+      code: 'P2010',
+      clientVersion: 'test',
+      meta: {
+        driverAdapterError: {
+          cause: { kind: 'ForeignKeyConstraintViolation', originalCode: '23503' },
+        },
+      },
+    });
+    expect(isSerializationConflict(error)).toBe(false);
+  });
+
   it('does not treat other errors as a retryable conflict', () => {
     const unique = new Prisma.PrismaClientKnownRequestError('dup', {
       code: 'P2002',

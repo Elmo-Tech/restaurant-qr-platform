@@ -42,6 +42,8 @@ import { LanguageTabs, type LanguageTabOption } from '../../../../../components/
 import { DragGrip, MoveArrows, useDragReorder } from '../../../../../components/menu/reorder';
 import { TranslationFields } from '../../../../../components/menu/TranslationFields';
 import { ImageField } from '../../../../../components/menu/ImageField';
+import { useImageSuggestions, type ImageSuggestionsState } from '../../../../../lib/menu/use-image-suggestions';
+import { assignFoodImage } from '../../../../../lib/menu/food-image-api';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 import { ALL_PRODUCTS } from '../../../../../lib/menu/all-products';
 import { validateImageFile } from '../../../../../lib/menu/image-validation';
@@ -181,7 +183,31 @@ export function CategoryNavigation({
   const [imageError, setImageError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
 
+  const secondaryLocales = useMemo(
+    () => locales?.locales.filter((row) => !row.isDefault && row.isActive).map((row) => row.locale) ?? [],
+    [locales],
+  );
+  const categoryTranslations = useTranslationsEditor({
+    restaurantId,
+    entityId: mode === 'edit' ? editingId : null,
+    locales: secondaryLocales,
+    list: menuApi.getCategoryTranslations,
+    put: menuApi.putCategoryTranslation,
+    remove: menuApi.deleteCategoryTranslation,
+  });
+  const matchingNames = mode === 'create'
+    ? Object.values(secondaryDrafts).map((draft) => draft.name)
+    : Object.values(categoryTranslations.drafts).filter((draft) => draft.exists).map((draft) => draft.name);
+  const suggestions = useImageSuggestions({
+    restaurantId,
+    scopeKey: mode + ':' + (editingId ?? ''),
+    query: { kind: 'CATEGORY', names: [form.name, ...matchingNames].filter((name) => name.trim()) },
+    enabled: canManage && mode !== 'idle' && (mode === 'create' || categoryTranslations.status === 'loaded'),
+    onChoose: () => { setPendingImageFile(null); setImageError(null); },
+  });
+
   function startCreate() {
+    suggestions.reset();
     setMode('create');
     setEditingId(null);
     setForm(EMPTY_FORM);
@@ -193,6 +219,7 @@ export function CategoryNavigation({
   }
 
   function startEdit(category: Category) {
+    suggestions.reset();
     setMode('edit');
     setEditingId(category.id);
     setForm(toFormState(category));
@@ -203,6 +230,7 @@ export function CategoryNavigation({
   }
 
   function cancelForm() {
+    suggestions.reset();
     setMode('idle');
     setEditingId(null);
     setFormError(null);
@@ -231,6 +259,7 @@ export function CategoryNavigation({
       return;
     }
     setImageError(null);
+    suggestions.reset();
     if (mode === 'create') {
       // No Category exists yet -- keep the file locally; `handleSubmit`
       // uploads it right after Create succeeds (Section 15).
@@ -271,6 +300,12 @@ export function CategoryNavigation({
   }
 
   async function handleRemoveImage() {
+    if (suggestions.pending || suggestions.stale) {
+      suggestions.reset();
+      setImageError(null);
+      return;
+    }
+    suggestions.reset();
     if (mode === 'create') {
       setPendingImageFile(null);
       return;
@@ -326,7 +361,8 @@ export function CategoryNavigation({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitting || !menuId) return;
+    if (isSubmitting || imageUploadBusy || !menuId) return;
+    if (suggestions.stale) { setImageError(t('menu.image.selectionStale')); return; }
 
     const displayOrder = Number(form.displayOrder);
     if (!Number.isInteger(displayOrder) || displayOrder < 0) {
@@ -372,14 +408,19 @@ export function CategoryNavigation({
         // exists, exactly like a secondary translation (FT-2, Section 15).
         let uploadedImageAssetPath: string | null = null;
         let imageUploadFailed = false;
-        if (pendingImageFile) {
+        if (pendingImageFile || suggestions.pending) {
           try {
-            const imageResult = await menuApi.uploadCategoryImage(
-              restaurantId,
-              created.id,
-              pendingImageFile,
-            );
-            uploadedImageAssetPath = imageResult.imageAssetPath;
+            if (pendingImageFile) {
+              const imageResult = await menuApi.uploadCategoryImage(restaurantId, created.id, pendingImageFile);
+              uploadedImageAssetPath = imageResult.imageAssetPath;
+            } else if (suggestions.pending) {
+              if (translationFailures.length) {
+                imageUploadFailed = true;
+              } else {
+                const image = await assignFoodImage(restaurantId, 'CATEGORY', created.id, suggestions.pending, null);
+                uploadedImageAssetPath = image.assetPath;
+              }
+            }
           } catch (imageUploadError) {
             if (isUnauthenticatedError(imageUploadError)) {
               redirectToLogin();
@@ -389,7 +430,8 @@ export function CategoryNavigation({
           }
         }
 
-        onCreated(created);
+        suggestions.reset();
+        onCreated({ ...created, imageAssetPath: uploadedImageAssetPath });
 
         if (translationFailures.length > 0 || imageUploadFailed) {
           // The Category itself was created successfully -- never
@@ -426,12 +468,36 @@ export function CategoryNavigation({
           status: form.status,
           displayOrder,
         });
+        let finalCategory = updated;
+        if (suggestions.pending) {
+          try {
+            const image = await assignFoodImage(restaurantId, 'CATEGORY', editingId, suggestions.pending, editingImageAssetPath);
+            finalCategory = { ...updated, imageAssetPath: image.assetPath };
+          } catch (error) {
+            if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
+            suggestions.reset();
+            setEditingImageAssetPath(updated.imageAssetPath);
+            setForm(toFormState(updated));
+            setImageError(describeError(error));
+            setFormError(t('menu.image.savedWithoutSuggested'));
+            // Moving is already committed; follow the existing moved-category flow.
+            if (isMoving) {
+              setMode('idle');
+              setEditingId(null);
+              onMoved(updated);
+            } else {
+              onUpdated(updated);
+            }
+            return;
+          }
+        }
+        suggestions.reset();
         setMode('idle');
         setEditingId(null);
         if (isMoving) {
-          onMoved(updated);
+          onMoved(finalCategory);
         } else {
-          onUpdated(updated);
+          onUpdated(finalCategory);
         }
       }
     } catch (submitError) {
@@ -488,15 +554,17 @@ export function CategoryNavigation({
         currentMenuName={currentMenuName}
         moveTargets={moveTargets}
         nameRef={nameRef}
-        restaurantId={restaurantId}
         entityId={mode === 'edit' ? editingId : null}
         locales={locales}
+        translations={categoryTranslations}
+        suggestions={suggestions}
+        hasSavedImage={editingImageAssetPath !== null}
         secondaryDrafts={secondaryDrafts}
         setSecondaryDrafts={setSecondaryDrafts}
         imageUrl={
-          mode === 'create' ? pendingImagePreviewUrl : resolveAssetUrl(editingImageAssetPath)
+          pendingImagePreviewUrl ?? resolveAssetUrl(suggestions.pending?.assetPath ?? editingImageAssetPath)
         }
-        hasRemovableImage={mode === 'create' ? pendingImageFile !== null : editingImageAssetPath !== null}
+        hasRemovableImage={Boolean(suggestions.pending || suggestions.stale) || (mode === 'create' ? pendingImageFile !== null : editingImageAssetPath !== null)}
         onSelectImageFile={handleSelectImageFile}
         onRemoveImage={() => void handleRemoveImage()}
         imageBusy={imageUploadBusy}
@@ -726,9 +794,11 @@ function CategoryFormFields({
   currentMenuName,
   moveTargets,
   nameRef,
-  restaurantId,
   entityId,
   locales,
+  translations,
+  suggestions,
+  hasSavedImage,
   secondaryDrafts,
   setSecondaryDrafts,
   imageUrl,
@@ -746,9 +816,11 @@ function CategoryFormFields({
   currentMenuName: string;
   moveTargets: Menu[];
   nameRef: RefObject<HTMLInputElement | null>;
-  restaurantId: string;
   entityId: string | null;
   locales: RestaurantLocalesResponse | null;
+  translations: ReturnType<typeof useTranslationsEditor>;
+  suggestions: ImageSuggestionsState;
+  hasSavedImage: boolean;
   secondaryDrafts: SecondaryDrafts;
   setSecondaryDrafts: Dispatch<SetStateAction<SecondaryDrafts>>;
   imageUrl: string | null;
@@ -771,6 +843,8 @@ function CategoryFormFields({
           onRemove={hasRemovableImage ? onRemoveImage : undefined}
           isBusy={imageBusy || isSubmitting}
           error={imageError}
+          suggestions={suggestions}
+          hasSavedImage={hasSavedImage}
           selectLabel={imageUrl ? t('menu.form.replaceImage') : t('menu.form.chooseImage')}
           helperText={
             mode === 'create'
@@ -809,8 +883,7 @@ function CategoryFormFields({
         />
       ) : (
         <CategoryTranslationSection
-          restaurantId={restaurantId}
-          entityId={entityId}
+          translations={translations}
           locales={locales}
           form={form}
           setForm={setForm}
@@ -984,16 +1057,14 @@ function CategoryCreateLanguages({
  * of the translation hook.
  */
 function CategoryTranslationSection({
-  restaurantId,
-  entityId,
+  translations,
   locales,
   form,
   setForm,
   isSubmitting,
   nameRef,
 }: {
-  restaurantId: string;
-  entityId: string;
+  translations: ReturnType<typeof useTranslationsEditor>;
   locales: RestaurantLocalesResponse | null;
   form: CategoryFormState;
   setForm: Dispatch<SetStateAction<CategoryFormState>>;
@@ -1012,15 +1083,6 @@ function CategoryTranslationSection({
   );
 
   const [activeLocale, setActiveLocale] = useState<string>('__default__');
-
-  const translations = useTranslationsEditor({
-    restaurantId,
-    entityId,
-    locales: secondaryLocales,
-    list: menuApi.getCategoryTranslations,
-    put: menuApi.putCategoryTranslation,
-    remove: menuApi.deleteCategoryTranslation,
-  });
 
   const isDefaultTab = activeLocale === '__default__';
   const currentLocale = isDefaultTab ? defaultLocale : activeLocale;

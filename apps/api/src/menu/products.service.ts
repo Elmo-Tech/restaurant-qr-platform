@@ -745,25 +745,35 @@ export class ProductsService {
       return { outcome: 'productNotFound' };
     }
 
-    const existing = await this.prisma.product.findFirst({
-      where: { id: input.productId, restaurantId: input.restaurantId },
-      select: { id: true, primaryImageAssetPath: true },
-    });
-    if (!existing) {
-      return { outcome: 'productNotFound' };
-    }
+    return this.prisma.$transaction<SetProductImageResult>(
+      async (tx) => {
+        // Read the actual predecessor under a row lock. Concurrent uploads,
+        // removals and shared-image assignments cannot leave us cleaning a stale path.
+        const [existing] = await tx.$queryRaw<
+          { id: string; primaryImageAssetPath: string | null }[]
+        >`SELECT id, primary_image_asset_path AS "primaryImageAssetPath"
+          FROM public.products
+          WHERE id = ${input.productId}::uuid
+            AND restaurant_id = ${input.restaurantId}::uuid
+          FOR UPDATE`;
+        if (!existing) {
+          return { outcome: 'productNotFound' };
+        }
 
-    const updated = await this.prisma.product.update({
-      where: { id: existing.id },
-      data: { primaryImageAssetPath: input.imageAssetPath },
-      select: { id: true, primaryImageAssetPath: true },
-    });
+        const updated = await tx.product.update({
+          where: { id: existing.id },
+          data: { primaryImageAssetPath: input.imageAssetPath },
+          select: { id: true, primaryImageAssetPath: true },
+        });
 
-    return {
-      outcome: 'updated',
-      data: { id: updated.id, primaryImageAssetPath: input.imageAssetPath },
-      previousImageAssetPath: existing.primaryImageAssetPath,
-    };
+        return {
+          outcome: 'updated',
+          data: { id: updated.id, primaryImageAssetPath: input.imageAssetPath },
+          previousImageAssetPath: existing.primaryImageAssetPath,
+        };
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
   }
 
   /**
@@ -779,25 +789,35 @@ export class ProductsService {
       return { outcome: 'productNotFound' };
     }
 
-    const existing = await this.prisma.product.findFirst({
-      where: { id: input.productId, restaurantId: input.restaurantId },
-      select: { id: true, primaryImageAssetPath: true },
-    });
-    if (!existing) {
-      return { outcome: 'productNotFound' };
-    }
+    return this.prisma.$transaction<ClearProductImageResult>(
+      async (tx) => {
+        // Read the actual predecessor under a row lock. Concurrent uploads,
+        // removals and shared-image assignments cannot leave us cleaning a stale path.
+        const [existing] = await tx.$queryRaw<
+          { id: string; primaryImageAssetPath: string | null }[]
+        >`SELECT id, primary_image_asset_path AS "primaryImageAssetPath"
+          FROM public.products
+          WHERE id = ${input.productId}::uuid
+            AND restaurant_id = ${input.restaurantId}::uuid
+          FOR UPDATE`;
+        if (!existing) {
+          return { outcome: 'productNotFound' };
+        }
 
-    if (existing.primaryImageAssetPath !== null) {
-      await this.prisma.product.update({
-        where: { id: existing.id },
-        data: { primaryImageAssetPath: null },
-      });
-    }
+        if (existing.primaryImageAssetPath !== null) {
+          await tx.product.update({
+            where: { id: existing.id },
+            data: { primaryImageAssetPath: null },
+          });
+        }
 
-    return {
-      outcome: 'cleared',
-      previousImageAssetPath: existing.primaryImageAssetPath,
-    };
+        return {
+          outcome: 'cleared',
+          previousImageAssetPath: existing.primaryImageAssetPath,
+        };
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
   }
 
   /**

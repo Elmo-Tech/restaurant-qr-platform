@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { DatabaseModule } from '../database/database.module';
 import { ImageStorageService } from './image-storage.service';
 
 /**
@@ -8,6 +9,7 @@ import { ImageStorageService } from './image-storage.service';
  * how/where files are actually persisted.
  */
 @Module({
+  imports: [DatabaseModule],
   providers: [ImageStorageService],
   exports: [ImageStorageService],
 })

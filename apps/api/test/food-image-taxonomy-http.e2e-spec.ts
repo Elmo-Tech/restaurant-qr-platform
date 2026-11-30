@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment -- supertest JSON envelope */
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
@@ -18,6 +18,7 @@ import { AppModule } from '../src/app.module';
 import { PasswordHasherService } from '../src/auth/password/password-hasher.service';
 import { validationExceptionFactory } from '../src/common/http/validation-exception.factory';
 import { PrismaService } from '../src/database/prisma.service';
+import { ensureStarterRole } from './fixtures/ensure-starter-role';
 
 const describeSandbox = SANDBOX_URL ? describe : describe.skip;
 const password = 'Food-Library-CI-Only-1';
@@ -117,11 +118,13 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       imports: [AppModule],
     })
       .overrideProvider(ImageStorageService)
-      .useValue(
-        new ImageStorageService(
+      .useFactory({
+        factory: (db: PrismaService) => new ImageStorageService(
           new ConfigService<EnvConfig, true>({ UPLOAD_LOCAL_DIR: uploadDir }),
+          db,
         ),
-      )
+        inject: [PrismaService],
+      })
       .compile();
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('api/v1');
@@ -368,7 +371,8 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
     const body = { images: [ref(a.id, 1), ref(b.id, 1)] };
     const mismatch = await post('/approve-and-publish', body).expect(409);
     expect(mismatch.body.error.code).toBe('FOOD_IMAGE_MEDIA_INVALID');
-    await storage.deleteImage(b.assetPath);
+    // Fault injection in this isolated temporary uploads directory only.
+    await unlink(join(uploadDir, b.assetPath.slice('/media/'.length)));
     const missing = await post('/approve-and-publish', body).expect(409);
     expect(missing.body.error.code).toBe('FOOD_IMAGE_MEDIA_INVALID');
     const rows = await prisma.foodImageAsset.findMany({
@@ -480,6 +484,259 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       'platform.food_image_deleted',
       'platform.food_image_storage_cleanup_completed',
     ]);
+  });
+
+  it('shares published files across tenants, validates staff and draft context, and retains media through archive and unlink', async () => {
+    const image = await fixture();
+    const name = 'Strawberry juice ' + randomUUID().slice(0, 8);
+    const juice = await prisma.foodImageSubcategory.findUniqueOrThrow({
+      where: { code: 'JUICES__STRAWBERRY_JUICE' },
+    });
+    const juiceTag = await prisma.foodTag.findUniqueOrThrow({ where: { code: 'STRAWBERRY_JUICE' } });
+    await patch(image.id, {
+      expectedRevision: 0, name, nameEn: name, categoryId: juice.categoryId,
+      subcategoryId: juice.id, tagIds: [juiceTag.id, strawberry, ready],
+    }).expect(200);
+    await post('/approve-and-publish', { images: [ref(image.id, 1)] }).expect(200);
+
+    const restaurantIds: string[] = [];
+    const userIds: string[] = [];
+    const originStaff = 'http://localhost:3000';
+    async function loginStaff(restaurantId: string, role: 'OWNER' | 'CASHIER', allBranches = true) {
+      const email = 'matching-ci-' + randomUUID() + '@example.test';
+      const user = await prisma.user.create({
+        data: { email, emailNormalized: email, status: 'ACTIVE', passwordHash: await app.get(PasswordHasherService).hashPassword(password) },
+      });
+      userIds.push(user.id);
+      await prisma.restaurantMembership.create({
+        data: {
+          restaurantId, userId: user.id, role,
+          roleId: (await ensureStarterRole(prisma, restaurantId, role)).id,
+          status: 'ACTIVE', allBranches,
+        },
+      });
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/login').set('Origin', originStaff).send({ email, password }).expect(200);
+      const cookies = response.headers['set-cookie'] as unknown as string[];
+      const session = cookies.find((value) => value.startsWith('restaurant_session='));
+      if (!session) throw new Error('Staff session missing');
+      return { cookie: session.split(';')[0], userId: user.id };
+    }
+
+    async function seedRestaurant() {
+      const restaurant = await prisma.restaurant.create({
+        data: {
+          publicId: 'matching-ci-' + randomUUID(), name: 'Synthetic matching fixture',
+          status: 'ACTIVE', defaultLocale: 'en', currencyCode: 'EGP',
+          features: { create: [{ feature: 'MENU_IMPORT', enabled: true }] },
+          locales: { create: [{ locale: 'en', isActive: true }] },
+        },
+      });
+      restaurantIds.push(restaurant.id);
+      const menu = await prisma.menu.create({
+        data: { restaurantId: restaurant.id, nameInternal: 'Main', displayOrder: 0, status: 'ACTIVE', isPrimary: true,
+          translations: { create: [{ locale: 'en', name: 'Main' }] } },
+      });
+      const category = await prisma.category.create({
+        data: { restaurantId: restaurant.id, menuId: menu.id, status: 'ACTIVE', displayOrder: 0,
+          translations: { create: [{ locale: 'en', name: 'Juices' }] } },
+      });
+      const product = await prisma.product.create({
+        data: { restaurantId: restaurant.id, categoryId: category.id, publicId: 'matching-product-' + randomUUID(),
+          status: 'ACTIVE', availability: 'AVAILABLE', basePrice: '20.00', displayOrder: 0,
+          allowCustomerNotes: true, featured: false, translations: { create: [{ locale: 'en', name }] } },
+      });
+      const owner = await loginStaff(restaurant.id, 'OWNER');
+      return { restaurant, menu, category, product, ...owner };
+    }
+
+    type Candidate = { imageId: string; expectedRevision: number; assetPath: string };
+    type Suggestion = { rowId: string; contextKey: string; candidates: Candidate[] };
+    const path = (restaurantId: string, suffix = '') =>
+      '/api/v1/restaurants/' + restaurantId + '/food-image-suggestions' + suffix;
+    const staffPost = (url: string, session: string, body: Record<string, unknown>) =>
+      request(app.getHttpServer()).post(url).set('Origin', originStaff).set('Cookie', session).send(body);
+    const staffPut = (url: string, session: string, body: Record<string, unknown>) =>
+      request(app.getHttpServer()).put(url).set('Origin', originStaff).set('Cookie', session).send(body);
+    const staffDelete = (url: string, session: string) =>
+      request(app.getHttpServer()).delete(url).set('Origin', originStaff).set('Cookie', session);
+    const choice = (row: Suggestion) => {
+      const candidate = row.candidates.find((item) => item.imageId === image.id);
+      if (!candidate) throw new Error('Reviewed fixture not suggested');
+      return { imageId: candidate.imageId, expectedRevision: candidate.expectedRevision, contextKey: row.contextKey };
+    };
+
+    try {
+      const first = await seedRestaurant();
+      const second = await seedRestaurant();
+      const query = { kind: 'PRODUCT', names: [name], categoryId: first.category.id };
+      await request(app.getHttpServer()).post(path(first.restaurant.id)).send(query).expect(401);
+      await request(app.getHttpServer()).post(path(first.restaurant.id)).set('Cookie', first.cookie)
+        .set('Origin', 'https://other.example.test').send(query).expect(403);
+      const cashier = await loginStaff(first.restaurant.id, 'CASHIER');
+      await staffPost(path(first.restaurant.id), cashier.cookie, query).expect(403);
+      const restricted = await loginStaff(first.restaurant.id, 'OWNER', false);
+      await staffPost(path(first.restaurant.id), restricted.cookie, query).expect(403);
+      await staffPost(path(second.restaurant.id), first.cookie, query).expect(404);
+      await staffPost(path(first.restaurant.id), first.cookie, { ...query, categoryId: second.category.id }).expect(404);
+
+      const result = await staffPost(path(first.restaurant.id), first.cookie, query).expect(200);
+      const picked = choice(result.body.data as Suggestion);
+      expect(picked.expectedRevision).toBe(2);
+      await expect(prisma.product.update({ where: { id: first.product.id }, data: { primaryImageAssetPath: image.assetPath } })).rejects.toThrow();
+      await staffPut(path(first.restaurant.id, '/PRODUCT/' + second.product.id), first.cookie, picked).expect(404);
+      await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, { ...picked, expectedRevision: 999 }).expect(409);
+
+      const filesBefore = (await readdir(uploadDir)).sort();
+      // Competing approvals of the same empty target: exactly one wins.
+      const competing = await Promise.all([
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+      ]);
+      expect(competing.map((response) => response.status).sort()).toEqual([200, 409]);
+      const secondResult = await staffPost(path(second.restaurant.id), second.cookie,
+        { ...query, categoryId: second.category.id }).expect(200);
+      await staffPut(path(second.restaurant.id, '/PRODUCT/' + second.product.id), second.cookie, choice(secondResult.body.data as Suggestion)).expect(200);
+      const categoryResult = await staffPost(path(first.restaurant.id), first.cookie, { kind: 'CATEGORY', names: ['Juices'] }).expect(200);
+      await staffPut(path(first.restaurant.id, '/CATEGORY/' + first.category.id), first.cookie, choice(categoryResult.body.data as Suggestion)).expect(200);
+      expect(await prisma.product.count({ where: { restaurantId: { in: restaurantIds }, primaryImageAssetPath: image.assetPath } })).toBe(2);
+
+      const job = await prisma.menuImportJob.create({
+        data: {
+          publicId: 'matching-import-' + randomUUID(), restaurantId: first.restaurant.id,
+          targetMenuId: first.menu.id, createdByUserId: first.userId, status: 'READY_FOR_REVIEW',
+          sourceType: 'SPREADSHEET', sourceFileName: 'synthetic.xlsx',
+          sourceMimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          sourceSizeBytes: 1, languageHint: 'en', detectedLocales: ['en'],
+          categories: { create: [{
+            restaurantId: first.restaurant.id, displayOrder: 0, included: true,
+            matchedCategoryId: first.category.id, useExisting: false,
+            translations: { create: [{ locale: 'en', name: 'Juices' }] },
+            products: { create: [{
+              restaurantId: first.restaurant.id, displayOrder: 0, included: true,
+              confidence: 'HIGH', price: '25.00',
+              translations: { create: [{ locale: 'en', name }] },
+            }] },
+          }] },
+        },
+        include: { categories: { include: { products: true } } },
+      });
+      const draftCategory = job.categories[0];
+      const draftProduct = draftCategory.products[0];
+      const importPath = '/api/v1/restaurants/' + first.restaurant.id + '/menu-imports/' + job.publicId;
+      const importResult = await staffPost(importPath + '/suggest-images', first.cookie, {}).expect(200);
+      const rows = importResult.body.data as Suggestion[];
+      const selections = rows.map((row) => ({ rowId: row.rowId, ...choice(row) }));
+      expect(selections.map((row) => row.rowId).sort()).toEqual([draftCategory.id, draftProduct.id].sort());
+      const stale = selections.map((row) => row.rowId === draftProduct.id ? { ...row, expectedRevision: 999 } : row);
+      await staffPost(importPath + '/approve', first.cookie, { productStatus: 'ACTIVE', imageSelections: stale }).expect(409);
+      expect((await prisma.menuImportJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe('READY_FOR_REVIEW');
+      expect((await prisma.menuImportCategory.findUniqueOrThrow({ where: { id: draftCategory.id } })).createdCategoryId).toBeNull();
+
+      await staffPost(importPath + '/approve', first.cookie, { productStatus: 'ACTIVE', imageSelections: selections }).expect(200);
+      await staffPost(importPath + '/approve', first.cookie, { productStatus: 'ACTIVE', imageSelections: selections }).expect(409);
+      const importedCategoryId = (await prisma.menuImportCategory.findUniqueOrThrow({ where: { id: draftCategory.id } })).createdCategoryId!;
+      const importedProductId = (await prisma.menuImportProduct.findUniqueOrThrow({ where: { id: draftProduct.id } })).createdProductId!;
+      expect(await prisma.category.findUniqueOrThrow({ where: { id: importedCategoryId } })).toMatchObject({ imageAssetPath: image.assetPath });
+      expect(await prisma.product.findUniqueOrThrow({ where: { id: importedProductId } })).toMatchObject({ primaryImageAssetPath: image.assetPath });
+      expect((await readdir(uploadDir)).sort()).toEqual(filesBefore);
+
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + first.product.id + '/image', first.cookie).expect(204);
+      await access(join(uploadDir, image.assetPath.slice('/media/'.length)));
+      // Upload/remove concurrently on both entity types. The shared file
+      // must survive, and whichever private upload loses must be reclaimed.
+      for (const target of [
+        { collection: 'products', entityId: first.product.id },
+        { collection: 'categories', entityId: first.category.id },
+      ]) {
+        const imageRoute = '/api/v1/restaurants/' + first.restaurant.id + '/' + target.collection + '/' + target.entityId + '/image';
+        const localFile = await fixtureFile();
+        const beforeRace = new Set(await readdir(uploadDir));
+        const [uploaded, removed] = await Promise.all([
+          request(app.getHttpServer()).post(imageRoute).set('Origin', originStaff).set('Cookie', first.cookie)
+            .attach('image', localFile.buffer, { filename: localFile.originalname, contentType: localFile.mimetype }),
+          staffDelete(imageRoute, first.cookie),
+        ]);
+        expect(uploaded.status).toBe(200);
+        expect(removed.status).toBe(204);
+        const currentPath = target.collection === 'products'
+          ? (await prisma.product.findUniqueOrThrow({ where: { id: target.entityId } })).primaryImageAssetPath
+          : (await prisma.category.findUniqueOrThrow({ where: { id: target.entityId } })).imageAssetPath;
+        const newFiles = (await readdir(uploadDir)).filter((filename) => !beforeRace.has(filename));
+        expect(newFiles.sort()).toEqual(currentPath ? [currentPath.slice('/media/'.length)] : []);
+        await staffDelete(imageRoute, first.cookie).expect(204);
+        expect((await readdir(uploadDir)).filter((filename) => !beforeRace.has(filename))).toEqual([]);
+        await access(join(uploadDir, image.assetPath.slice('/media/'.length)));
+      }
+      // Assignment and archive may serialize in either order, but a stale
+      // selection must never create a reference to an already archived image.
+      const [racingAssignment, racingArchive] = await Promise.all([
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+        post('/bulk-archive', { images: [ref(image.id, 2)] }),
+      ]);
+      expect([200, 409]).toContain(racingAssignment.status);
+      expect([200, 409]).toContain(racingArchive.status);
+      if (racingArchive.status === 409) {
+        await post('/bulk-archive', { images: [ref(image.id, 2)] }).expect(200);
+      }
+      const racedProduct = await prisma.product.findUniqueOrThrow({ where: { id: first.product.id } });
+      expect(racedProduct.primaryImageAssetPath).toBe(racingAssignment.status === 200 ? image.assetPath : null);
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + first.product.id + '/image', first.cookie).expect(204);
+      const archived = await staffPost(path(first.restaurant.id), first.cookie, query).expect(200);
+      expect((archived.body.data as Suggestion).candidates.some((candidate) => candidate.imageId === image.id)).toBe(false);
+      await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked).expect(409);
+      await post('/' + image.id + '/permanent-delete', { expectedRevision: 3, confirmation: 'DELETE' }).expect(409);
+      const secondStored = await prisma.product.findUniqueOrThrow({ where: { id: second.product.id } });
+      expect(secondStored.primaryImageAssetPath).toBe(image.assetPath);
+      await staffDelete('/api/v1/restaurants/' + second.restaurant.id + '/products/' + second.product.id + '/image', second.cookie).expect(204);
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + importedProductId + '/image', first.cookie).expect(204);
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/categories/' + first.category.id + '/image', first.cookie).expect(204);
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/categories/' + importedCategoryId + '/image', first.cookie).expect(204);
+      await access(join(uploadDir, image.assetPath.slice('/media/'.length)));
+      const [deleteResult, lateAssignment] = await Promise.all([
+        post('/' + image.id + '/permanent-delete', { expectedRevision: 3, confirmation: 'DELETE' }),
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+      ]);
+      expect(deleteResult.status).toBe(200);
+      expect(lateAssignment.status).toBe(409);
+      expect((await prisma.product.findUniqueOrThrow({ where: { id: first.product.id } })).primaryImageAssetPath).toBeNull();
+      await expect(access(join(uploadDir, image.assetPath.slice('/media/'.length)))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      for (const restaurantId of restaurantIds) {
+        await prisma.menuImportJob.deleteMany({ where: { restaurantId } });
+        await prisma.productTranslation.deleteMany({ where: { product: { restaurantId } } });
+        await prisma.product.deleteMany({ where: { restaurantId } });
+        await prisma.categoryTranslation.deleteMany({ where: { category: { restaurantId } } });
+        await prisma.category.deleteMany({ where: { restaurantId } });
+        await prisma.menuTranslation.deleteMany({ where: { menu: { restaurantId } } });
+        await prisma.menu.deleteMany({ where: { restaurantId } });
+        await prisma.restaurantLocale.deleteMany({ where: { restaurantId } });
+        await prisma.restaurantMembershipBranch.deleteMany({ where: { membership: { restaurantId } } });
+        await prisma.restaurantMembership.deleteMany({ where: { restaurantId } });
+        await prisma.restaurantRole.deleteMany({ where: { restaurantId } });
+        await prisma.restaurant.delete({ where: { id: restaurantId } });
+      }
+      for (const userId of userIds) {
+        await prisma.authSession.deleteMany({ where: { userId } });
+        await prisma.user.delete({ where: { id: userId } });
+      }
+    }
+  }, 60_000);
+
+  it('ordinary media cleanup retains a library file in every lifecycle state', async () => {
+    const a = await fixture();
+    const filename = join(uploadDir, a.assetPath.slice('/media/'.length));
+    await storage.deleteImage(a.assetPath);
+    await access(filename);
+    await patch(a.id, metadata()).expect(200);
+    await post('/approve-and-publish', { images: [ref(a.id, 1)] }).expect(200);
+    await storage.deleteImage(a.assetPath);
+    await access(filename);
+    await post('/bulk-archive', { images: [ref(a.id, 2)] }).expect(200);
+    await storage.deleteImage(a.assetPath);
+    await access(filename);
+    await post('/' + a.id + '/permanent-delete', { expectedRevision: 3, confirmation: 'DELETE' }).expect(200);
+    await expect(access(filename)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('blocks legacy product and template references, and prevents newly shared library paths', async () => {
