@@ -1,0 +1,13 @@
+Orders route compiled in 99s (HTTP 200).
+
+Running 5 tests using 1 worker
+
+(node:67383) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 apps/web/e2e/orders-p44/tables.spec.cjs:57:3 › en: read-only Tables link opens scoped Handoff and survives browser history (14.3s)
+  ✓  2 apps/web/e2e/orders-p44/tables.spec.cjs:78:3 › en: stale Tables detail removes the link until authoritative refresh recovers (8.0s)
+  ✓  3 apps/web/e2e/orders-p44/tables.spec.cjs:57:3 › ar: read-only Tables link opens scoped Handoff and survives browser history (7.8s)
+  ✓  4 apps/web/e2e/orders-p44/tables.spec.cjs:78:3 › ar: stale Tables detail removes the link until authoritative refresh recovers (6.4s)
+  ✓  5 apps/web/e2e/orders-p44/tables.spec.cjs:96:1 › an order served after the Tables snapshot opens current detail but is absent from the queue (7.8s)
+
+  5 passed (2.4m)

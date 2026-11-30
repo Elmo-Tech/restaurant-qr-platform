@@ -1,0 +1,21 @@
+Orders route compiled in 90s (HTTP 200).
+
+Running 5 tests using 1 worker
+
+(node:67076) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 apps/web/e2e/orders-p43/focus.spec.cjs:105:1 › 5 en: Back to queue returns to the queue and focus returns to the card that was opened (5.3s)
+(node:67087) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  2 apps/web/e2e/orders-p43/focus.spec.cjs:105:1 › 5 en: Back to queue returns to the queue and focus returns to the card that was opened (4.5s)
+(node:67100) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  3 apps/web/e2e/orders-p43/focus.spec.cjs:105:1 › 5 en: Back to queue returns to the queue and focus returns to the card that was opened (5.1s)
+(node:67113) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  4 apps/web/e2e/orders-p43/focus.spec.cjs:105:1 › 5 en: Back to queue returns to the queue and focus returns to the card that was opened (4.4s)
+(node:67122) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  5 apps/web/e2e/orders-p43/focus.spec.cjs:105:1 › 5 en: Back to queue returns to the queue and focus returns to the card that was opened (5.0s)
+
+  5 passed (1.9m)
