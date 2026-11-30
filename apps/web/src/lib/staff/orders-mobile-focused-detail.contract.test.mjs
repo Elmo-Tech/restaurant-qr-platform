@@ -79,11 +79,13 @@ test('phones: next action full-width and last; split pane and tablet footer unch
 
 test('closing invalidates an outstanding read; duplicate reads are joined', () => {
   const close = block(workspace, /function closeDetail/);
-  assert.match(close, /detailRequestRef\.current \+= 1;/);
-  assert.match(close, /pendingDetailReadRef\.current = null;/);
+  assert.match(close, /invalidateDetailReads\(\);/);
+  const invalidate = block(workspace, /function invalidateDetailReads/);
+  assert.match(invalidate, /detailRequestRef\.current \+= 1;/);
+  assert.match(invalidate, /pendingDetailReadRef\.current = null;/);
   const open = block(workspace, /async function openOrder/);
   assert.match(open, /if \(pendingDetailReadRef\.current === orderId\) return;\s*pendingDetailReadRef\.current = orderId;/);
-  assert.match(open, /if \(detailRequestRef\.current === requestId\) pendingDetailReadRef\.current = null;/);
+  assert.match(open, /if \(detailRequestRef\.current === requestId\) \{\s*pendingDetailReadRef\.current = null;/);
   // Still a READ only: never a status write from open / Retry.
   assert.doesNotMatch(open, /updateOrderStatus/);
   assert.equal(workspace.match(/updateOrderStatus\(/g)?.length, 1);
@@ -118,8 +120,8 @@ test('switching narrow <-> split keeps one selection, one detail state, one writ
   assert.match(workspace, /<OrderDetailPane selectedOrderId=\{selectedOrderId\} \{\.\.\.detailProps\} \/>/);
   assert.match(workspace, /\{!isSplit && selectedOrderId \? <OrderDetailDialog \{\.\.\.detailProps\} \/> : null\}/);
   // The layout switch never touches selection or detail state.
-  const measure = workspace.slice(workspace.indexOf('const workspaceRef'), workspace.indexOf('const loadOrders'));
-  assert.doesNotMatch(measure, /setSelectedOrderId|setOrderDetail|setDetailSync/);
+  const measure = workspace.slice(workspace.indexOf('const workspaceRef'), workspace.indexOf('function commitDetail'));
+  assert.doesNotMatch(measure, /setSelectedOrderId|setOrderDetail|setDetailSync|commitDetail|commitSync/);
 });
 
 test('slow-read copy exists in English and Arabic', () => {

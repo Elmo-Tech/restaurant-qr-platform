@@ -76,8 +76,8 @@ test('wide: non-modal pane; narrow: the focused dialog only', () => {
   assert.match(dialog, /role="dialog"\s+aria-modal="true"/);
   // Both modes share ONE prop set: the same disabled-while-unverified wiring.
   assert.match(workspace, /<OrderDetailPane selectedOrderId=\{selectedOrderId\} \{\.\.\.detailProps\} \/>/);
-  assert.equal(workspace.match(/isTransitioning: isTransitioning \|\| detailSync !== 'current',/g)?.length, 1);
-  assert.equal(workspace.match(/sync: detailSync,/g)?.length, 1);
+  assert.equal(workspace.match(/isTransitioning: selectedBusy \|\| !!selectedPending \|\| detailSync !== 'current',/g)?.length, 1);
+  assert.equal(workspace.match(/sync: effectiveSync,/g)?.length, 1);
 });
 
 test('pane states: empty, loading, read failure with read-only Retry, detail', () => {
@@ -114,20 +114,20 @@ test('no automatic selection: only a click, a deep link or Retry selects an Orde
 test('poll reconciliation re-READS the selected Order and never copies list data into it', () => {
   const reconcile = block(workspace, /async function reconcileSelectedOrder/);
   assert.match(reconcile, /const requestId = \+\+detailRequestRef\.current;/);
-  assert.match(reconcile, /setDetailSync\('refreshing'\);/);
-  assert.match(reconcile, /getOrderDetail\(restaurantId, orderId\)/);
+  assert.match(reconcile, /commitSync\('refreshing'\);/);
+  assert.match(reconcile, /getOrderDetail\(restaurantId, orderId, \{/);
   assert.equal(reconcile.match(/if \(detailRequestRef\.current !== requestId\) return;/g)?.length, 2);
-  assert.match(reconcile, /setOrderDetail\(detail\);\s*setDetailSync\('current'\);/);
-  assert.match(reconcile, /setDetailSync\('unverified'\);/);
-  assert.doesNotMatch(reconcile, /updateOrderStatus|setOrderDetail\(null\)|finally/);
+  assert.match(reconcile, /commitDetail\(detail\);\s*setDetailError\(null\);\s*commitSync\('current'\);/);
+  assert.match(reconcile, /commitSync\('unverified'\);/);
+  assert.doesNotMatch(reconcile, /updateOrderStatus|commitDetail\(null\)/);
 
   const effectStart = workspace.indexOf('const reconciledOrdersRef');
   const effect = workspace.slice(effectStart, workspace.indexOf('function closeDetail'));
   // Runs once per NEW list, never during a write or an in-flight re-read.
-  assert.match(effect, /if \(isTransitioning \|\| detailSync === 'refreshing'\) return;/);
+  assert.match(effect, /if \(busyIds\.has\(orderDetail\.id\) \|\| detailSync === 'refreshing'\) return;/);
   assert.match(effect, /if \(reconciledOrdersRef\.current === orders\) return;/);
   assert.match(effect, /listed\.status === orderDetail\.status\) return;/);
-  assert.doesNotMatch(effect, /setOrderDetail|updateOrderStatus/);
+  assert.doesNotMatch(effect, /commitDetail|setOrderDetail|updateOrderStatus/);
   // Polling cadence unchanged, no new write path.
   assert.match(workspace, /const POLL_INTERVAL_MS = 10_000;/);
   assert.equal(workspace.match(/updateOrderStatus\(/g)?.length, 1);

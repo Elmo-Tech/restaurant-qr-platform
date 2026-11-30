@@ -29,6 +29,8 @@ export interface OrderDetailContentProps {
   /** A write is in flight OR the latest state is not verified: every mutating action is disabled. */
   isTransitioning: boolean;
   transitionError: string | null;
+  /** How the notice reads: a refused change is an error; a confirmed, moved or unconfirmed one is not. */
+  transitionNoticeVariant?: 'error' | 'info' | 'success' | 'warning';
   onTransition: (to: OrderStatus) => void;
   /** Id for the identity heading, referenced by the surrounding dialog / pane. */
   titleId: string;
@@ -58,6 +60,7 @@ export function OrderDetailContent({
   availableTransitions,
   isTransitioning,
   transitionError,
+  transitionNoticeVariant = 'error',
   onTransition,
   titleId,
   headerAction = null,
@@ -144,7 +147,7 @@ export function OrderDetailContent({
             sync === 'unverified' && onReloadDetail ? (
               <ReadErrorAlert title={transitionError} onRetry={onReloadDetail} />
             ) : (
-              <Alert variant="error">{transitionError}</Alert>
+              <Alert variant={transitionNoticeVariant}>{transitionError}</Alert>
             )
           ) : null}
 

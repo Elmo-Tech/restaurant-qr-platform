@@ -57,9 +57,11 @@ export async function listSessions(
 export async function getSession(
   restaurantId: string,
   sessionId: string,
+  options: { signal?: AbortSignal } = {},
 ): Promise<SessionDetail> {
   const body = await apiFetch<{ data: SessionDetail }>(
     `${base(restaurantId)}/${encodeURIComponent(sessionId)}`,
+    { signal: options.signal },
   );
   return body.data;
 }

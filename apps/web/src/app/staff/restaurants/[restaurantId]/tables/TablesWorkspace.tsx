@@ -35,6 +35,7 @@ import type { TableBoardRow } from '../../../../../lib/table-sessions/types';
 import { useNow } from '../../../../../lib/table-sessions/use-now';
 import { OpenSessionDialog } from './SessionActionDialogs';
 import { SessionDrawer, type SessionDrawerIntent } from './SessionDrawer';
+import { createSessionOrderRecovery } from '../../../../../lib/table-sessions/order-recovery';
 import { SessionHistoryPanel } from './SessionHistoryPanel';
 import { TableCard } from './TableCard';
 import {
@@ -148,6 +149,8 @@ export function TablesWorkspace({
   const [openError, setOpenError] = useState<string | null>(null);
   const [pastTable, setPastTable] = useState<{ id: string; tableNumber: string } | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  // Unsettled order transitions from the session drawer; it outlives the drawer (session switch, close / reopen).
+  const [orderRecovery] = useState(createSessionOrderRecovery);
   const boardRequestRef = useRef(0);
   const boardFreshRef = useRef(false);
   const boardRowsRef = useRef<TableBoardRow[] | null>(null);
@@ -1076,6 +1079,7 @@ export function TablesWorkspace({
             if (selectedBranchRef.current) void loadBoard(selectedBranchRef.current, { silent: true });
             setHistoryRefreshKey((key) => key + 1);
           }}
+          orderRecovery={orderRecovery}
           restaurantId={restaurantId}
           sessionId={drawerTarget.id}
           onDetailLoaded={(detail) => {

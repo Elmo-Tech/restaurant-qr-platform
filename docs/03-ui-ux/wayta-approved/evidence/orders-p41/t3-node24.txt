@@ -1,0 +1,19 @@
+Tables route compiled in 94s (HTTP 200).
+
+Running 11 tests using 1 worker
+
+(node:38058) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 apps/web/e2e/tables-t3/tables.spec.cjs:40:3 › en: desktop split stays usable and closes without changing the URL (6.3s)
+  ✓   2 apps/web/e2e/tables-t3/tables.spec.cjs:40:3 › ar: desktop split stays usable and closes without changing the URL (5.5s)
+  ✓   3 apps/web/e2e/tables-t3/tables.spec.cjs:67:1 › Arabic phone uses an RTL modal without horizontal overflow (5.4s)
+  ✓   4 apps/web/e2e/tables-t3/tables.spec.cjs:81:1 › mobile modal traps focus; nested confirmation Escape returns to the session, then closes it (5.7s)
+  ✓   5 apps/web/e2e/tables-t3/tables.spec.cjs:105:1 › printable summary remains available and its nested modal returns focus (6.0s)
+  ✓   6 apps/web/e2e/tables-t3/tables.spec.cjs:136:1 › resizing across the workspace threshold keeps the selected session and switches modality (6.0s)
+  ✓   7 apps/web/e2e/tables-t3/tables.spec.cjs:153:1 › split keeps search, filters and selected identity (5.5s)
+  ✓   8 apps/web/e2e/tables-t3/tables.spec.cjs:171:1 › split grid and session detail scroll independently (5.3s)
+  ✓   9 apps/web/e2e/tables-t3/tables.spec.cjs:188:1 › cross-branch deep link and history preserve branch context in split view (4.8s)
+  ✓  10 apps/web/e2e/tables-t3/tables.spec.cjs:203:3 › polling during a held pointer gesture does not activate another table (6.2s)
+  ✓  11 apps/web/e2e/tables-t3/tables.spec.cjs:203:3 › polling during a held keyboard gesture does not activate another table (5.0s)
+
+  11 passed (2.6m)
