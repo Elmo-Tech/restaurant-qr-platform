@@ -98,7 +98,7 @@ test('pane focus moves only on a new selection; Escape and Close clear it', () =
   assert.match(pane, /tabIndex=\{-1\}/);
   // Phase 4.2: Close goes through `closeSelected`, which is `closeDetail` plus the Handoff URL update.
   assert.match(workspace, /onClose: closeSelected,/);
-  assert.match(workspace, /function closeSelected\(\) \{\s*closeDetail\(\);/);
+  assert.match(workspace, /function closeSelected\(\) \{[\s\S]*?parseHandoffSearchParams\(new URLSearchParams\(window\.location\.search\)\);\s*closeDetail\(\);\s*if \(currentUrl\.handoff && currentUrl\.orderId !== null\) pushHandoffUrl/);
 });
 
 test('no automatic selection: only a click, a deep link or Retry selects an Order', () => {

@@ -510,8 +510,10 @@ export function OrdersWorkspace({
 
   /** The user closed the open order (or it had to close): in Handoff mode the URL follows. */
   function closeSelected() {
+    // The native history update can be ahead of useSearchParams during a fast open / step / close.
+    const currentUrl = parseHandoffSearchParams(new URLSearchParams(window.location.search));
     closeDetail();
-    if (handoff && urlOrderId !== null) pushHandoffUrl({ handoff: true, orderId: null });
+    if (currentUrl.handoff && currentUrl.orderId !== null) pushHandoffUrl({ handoff: true, orderId: null });
   }
 
   /**

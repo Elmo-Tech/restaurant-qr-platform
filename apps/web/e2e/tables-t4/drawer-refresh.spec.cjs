@@ -46,6 +46,7 @@ for (const locale of ['en', 'ar']) {
     const stub = await setup(page, context, locale, 'ACCEPTED');
     try {
       await expect(detail(page).locator('[data-ready-order="true"]')).toHaveCount(0);
+      await expect(detail(page).getByRole('link', { name: locale === 'ar' ? 'عرض تفاصيل الطلب' : 'View order details' })).toHaveCount(0);
       await expect(detail(page).getByRole('button', { name: l.served })).toHaveCount(0);
       const focusBefore = await activeLabel(page);
       const reads = mainReads(stub);
@@ -121,18 +122,22 @@ for (const locale of ['en', 'ar']) {
     const stub = await setup(page, context, locale, 'READY');
     try {
       const action = detail(page).getByRole('button', { name: l.served });
+      const link = detail(page).getByRole('link', { name: locale === 'ar' ? 'عرض تفاصيل الطلب' : 'View order details' });
       await expect(action).toBeEnabled();
+      await expect(link).toBeVisible();
       stub.state.fail.detail = true;
       await backToVisible(page);
       await expect(updated(page)).toHaveText(l.stale);
       await expect(detail(page).getByRole('button', { name: l.retry })).toBeVisible();
       await expect(detail(page).locator('[data-ready-order="true"]')).toHaveCount(1); // last detail stays
       await expect(action).toBeDisabled();
+      await expect(link).toHaveCount(0);
       await expect(detail(page).getByRole('button', { name: l.closeBtn })).toBeDisabled();
       expect(stub.mutations()).toHaveLength(0);
       stub.state.fail.detail = false;
       await detail(page).getByRole('button', { name: l.retry }).click();
       await expect(action).toBeEnabled();
+      await expect(link).toBeVisible();
       await expect(updated(page)).toHaveText(l.updated);
       await expect(detail(page).getByRole('button', { name: l.retry })).toHaveCount(0);
       expect(stub.mutations()).toHaveLength(0);

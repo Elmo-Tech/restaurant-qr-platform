@@ -11,7 +11,7 @@ let stub;
 test.afterEach(async () => { if (stub) await stub.close(); stub = null; });
 
 for (const [locale, width] of [['en', 1920], ['ar', 360]]) {
-  test(`${locale}: READY round opens its actual Orders detail`, async ({ page, context }) => {
+  test(`${locale}: READY round opens its actual Handoff detail with branch scope`, async ({ page, context }) => {
     await page.setViewportSize({ width, height: 900 });
     stub = createStub({ permissions: [...FULL_PERMISSIONS, 'orders.markServed'] });
     crowd(stub);
@@ -57,8 +57,13 @@ for (const [locale, width] of [['en', 1920], ['ar', 360]]) {
       name: locale === 'ar' ? 'عرض تفاصيل الطلب' : 'View order details',
     }).click();
     // The first navigation also compiles the Orders route in the dev-server harness.
-    await expect(page).toHaveURL(`${process.env.K2_WEB_ORIGIN}/staff/restaurants/${RESTAURANT_ID}/orders?order=order-main`, { timeout: 60_000 });
+    await expect(page).toHaveURL(`${process.env.K2_WEB_ORIGIN}/staff/restaurants/${RESTAURANT_ID}/orders?view=handoff&branch=${session.branch.id}&order=order-main`, { timeout: 60_000 });
     await expect(page.locator('html')).toHaveAttribute('dir', locale === 'ar' ? 'rtl' : 'ltr');
+    if (width === 1920) {
+      await expect(page.locator('[data-order-id="order-main"]')).toHaveAttribute('aria-current', 'true');
+    } else {
+      await expect(page.getByTestId('handoff-focus-bar')).toBeVisible();
+    }
     const orderDetail = width === 1920 ? page.getByTestId('order-detail-pane') : page.getByRole('dialog');
     await expect(orderDetail.getByText('Navigation fixture meal', { exact: true })).toBeVisible();
     expect(reads).toContain(base);

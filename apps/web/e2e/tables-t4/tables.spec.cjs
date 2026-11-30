@@ -6,6 +6,7 @@ const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { createStub, RESTAURANT_ID, FULL_PERMISSIONS } = require('../tables-t1/stub-api.cjs');
 const { crowd } = require('../tables-t2/fixture.cjs');
+const { BRANCH_MAIN } = require('../kitchen-k2/stub-api.cjs');
 const PAGE = `/staff/restaurants/${RESTAURANT_ID}/tables`;
 let stub;
 test.describe.configure({ mode: 'serial' });
@@ -41,7 +42,7 @@ for (const [locale, width] of [['en', 1920], ['ar', 360]]) {
     const ready = detail(page).locator('[data-ready-order="true"]');
     await expect(ready).toHaveCount(1);
     const link = ready.getByRole('link', { name: locale === 'ar' ? 'عرض تفاصيل الطلب' : 'View order details' });
-    await expect(link).toHaveAttribute('href', `/staff/restaurants/${RESTAURANT_ID}/orders?order=order-main`);
+    await expect(link).toHaveAttribute('href', `/staff/restaurants/${RESTAURANT_ID}/orders?view=handoff&branch=${BRANCH_MAIN.id}&order=order-main`);
     await ready.scrollIntoViewIfNeeded();
     await screenshot(page, `t4-${locale}-${width}-ready.png`);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
