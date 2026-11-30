@@ -14,10 +14,13 @@ import {
   type SeedGroup,
 } from '../src/platform/food-library/food-taxonomy-catalog';
 
-type Mode = 'offline' | 'seed' | 'plan';
+type Mode = 'offline' | 'seed' | 'plan' | 'sql';
 function parseArgs(args: string[]): { mode: Mode; expectedName?: string } {
   const modes = args.filter(
-    (arg) => arg === '--apply-seed' || arg === '--plan-existing',
+    (arg) =>
+      arg === '--apply-seed' ||
+      arg === '--plan-existing' ||
+      arg === '--emit-seed-sql',
   );
   if (modes.length > 1) throw new Error('Select one mode only.');
   const mode =
@@ -25,11 +28,18 @@ function parseArgs(args: string[]): { mode: Mode; expectedName?: string } {
       ? 'seed'
       : modes[0] === '--plan-existing'
         ? 'plan'
-        : 'offline';
+        : modes[0] === '--emit-seed-sql'
+          ? 'sql'
+          : 'offline';
   let expectedName: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--apply-seed' || arg === '--plan-existing') continue;
+    if (
+      arg === '--apply-seed' ||
+      arg === '--plan-existing' ||
+      arg === '--emit-seed-sql'
+    )
+      continue;
     if (
       arg === '--expected-database-name' &&
       !expectedName &&
@@ -41,7 +51,7 @@ function parseArgs(args: string[]): { mode: Mode; expectedName?: string } {
     }
     throw new Error('Unsupported or repeated argument: ' + arg);
   }
-  if (mode === 'offline' && expectedName)
+  if ((mode === 'offline' || mode === 'sql') && expectedName)
     throw new Error('No database is needed for offline validation.');
   return { mode, expectedName };
 }
@@ -269,9 +279,69 @@ async function report(prisma: PrismaClient, catalog: SeedGroup[]) {
   if (report.missingSeedCodes.length) process.exitCode = 1;
 }
 
+/** Offline export of the exact seed catalog, never a database connection.
+ * Operators may review and hash the data-only SQL before a separate release. */
+function emitSeedSql(catalog: SeedGroup[]) {
+  const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  const tuples: string[] = [];
+  const add = (
+    level: number,
+    parent: string | null,
+    row: {
+      code: string;
+      nameAr: string;
+      nameEn: string;
+      nameIt: string;
+      sortOrder: number;
+    },
+  ) => {
+    tuples.push(
+      '(' +
+        [
+          level,
+          parent === null ? 'NULL' : quote(parent),
+          quote(row.code),
+          quote(row.nameAr),
+          quote(row.nameEn),
+          quote(row.nameIt),
+          row.sortOrder,
+        ].join(', ') +
+        ')',
+    );
+  };
+  for (const group of catalog) {
+    add(1, null, group);
+    for (const category of group.categories) {
+      add(2, group.code, category);
+      for (const child of category.subcategories) add(3, category.code, child);
+    }
+  }
+  const sql = [
+    '-- Reviewed seed artifact. No image or tag updates. Apply only with release approval.',
+    'BEGIN ISOLATION LEVEL SERIALIZABLE;',
+    "SET LOCAL lock_timeout = '10s';",
+    "SET LOCAL statement_timeout = '60s';",
+    'SET LOCAL standard_conforming_strings = on;',
+    'LOCK TABLE public.food_image_groups, public.food_image_categories, public.food_image_subcategories IN SHARE ROW EXCLUSIVE MODE;',
+    'CREATE TEMP TABLE wayta_taxonomy_seed (level int NOT NULL, parent_code text, code text NOT NULL, name_ar text NOT NULL, name_en text NOT NULL, name_it text NOT NULL, sort_order int NOT NULL, PRIMARY KEY(level, code)) ON COMMIT DROP;',
+    'INSERT INTO wayta_taxonomy_seed VALUES\n' + tuples.join(',\n') + ';',
+    'INSERT INTO public.food_image_groups (id,code,name_ar,name_en,name_it,sort_order) SELECT gen_random_uuid(),code,name_ar,name_en,name_it,sort_order FROM wayta_taxonomy_seed WHERE level=1 ON CONFLICT(code) DO UPDATE SET name_ar=excluded.name_ar,name_en=excluded.name_en,name_it=excluded.name_it,sort_order=excluded.sort_order;',
+    "DO $wayta$ BEGIN IF EXISTS (SELECT 1 FROM wayta_taxonomy_seed s JOIN public.food_image_categories c ON c.code=s.code JOIN public.food_image_groups g ON g.id=c.group_id WHERE s.level=2 AND g.code<>s.parent_code) THEN RAISE EXCEPTION 'Existing category parent mismatch'; END IF; END; $wayta$;",
+    'INSERT INTO public.food_image_categories (id,group_id,code,name_ar,name_en,name_it,sort_order) SELECT gen_random_uuid(),g.id,s.code,s.name_ar,s.name_en,s.name_it,s.sort_order FROM wayta_taxonomy_seed s JOIN public.food_image_groups g ON g.code=s.parent_code WHERE s.level=2 ON CONFLICT(code) DO UPDATE SET name_ar=excluded.name_ar,name_en=excluded.name_en,name_it=excluded.name_it,sort_order=excluded.sort_order;',
+    "DO $wayta$ BEGIN IF EXISTS (SELECT 1 FROM wayta_taxonomy_seed s JOIN public.food_image_subcategories c ON c.code=s.code JOIN public.food_image_categories p ON p.id=c.category_id WHERE s.level=3 AND p.code<>s.parent_code) THEN RAISE EXCEPTION 'Existing subcategory parent mismatch'; END IF; END; $wayta$;",
+    'INSERT INTO public.food_image_subcategories (id,category_id,code,name_ar,name_en,name_it,sort_order) SELECT gen_random_uuid(),p.id,s.code,s.name_ar,s.name_en,s.name_it,s.sort_order FROM wayta_taxonomy_seed s JOIN public.food_image_categories p ON p.code=s.parent_code WHERE s.level=3 ON CONFLICT(code) DO UPDATE SET name_ar=excluded.name_ar,name_en=excluded.name_en,name_it=excluded.name_it,sort_order=excluded.sort_order;',
+    'COMMIT;',
+  ];
+  console.log(sql.join('\n'));
+}
+
 async function main() {
   const { mode, expectedName } = parseArgs(process.argv.slice(2));
   const catalog = buildFoodTaxonomyCatalog(FOOD_TAG_CATALOG);
+  if (mode === 'sql') {
+    emitSeedSql(catalog);
+    return;
+  }
   if (mode === 'offline') {
     const categories = catalog.flatMap((group) => group.categories);
     console.log(

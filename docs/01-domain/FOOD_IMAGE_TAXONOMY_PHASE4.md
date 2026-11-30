@@ -1,6 +1,6 @@
 # Food image taxonomy — Phase 4 reviewed inventory migration
 
-Status: rehearsal implementation on draft PR #106; current-head CI pending. Phase 3 passed 7 workflows / 14 checks / 3 Playwright scenarios at febebddd91c99b1af4fa214733c5fb52568e6756. No real inventory snapshot has been provided or accessed in this milestone. The UI previously displayed 71 images; that is not a verified database count.
+Status: rehearsal implementation on draft PR #106 passed all 7 workflows and 14 checks at b9a816ded93c963eeec1556e710d858d6798f812; final hardening changes require their own current-head CI. Phase 3 passed 7 workflows / 14 checks / 3 Playwright scenarios at febebddd91c99b1af4fa214733c5fb52568e6756. No real inventory snapshot has been provided or accessed in this milestone. The UI previously displayed 71 images; that is not a verified database count.
 
 ## Review and preservation contract
 

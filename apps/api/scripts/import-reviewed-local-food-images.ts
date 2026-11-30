@@ -130,6 +130,7 @@ async function main(): Promise<void> {
           select: { id: true },
         });
         if (existing) {
+          await library.assertImportedDuplicate(existing.id);
           duplicate++;
           console.log(
             'SKIPPED duplicate existing image: ' +
@@ -140,58 +141,64 @@ async function main(): Promise<void> {
           continue;
         }
 
-        const saved = await library.upload({
-          originalname: item.name + '.webp',
-          mimetype: 'image/webp',
-          size: buffer.length,
-          buffer,
-        });
-        // The metadata is a PROPOSAL. bulkApply sets DRAFT and clears review.
-        await library.bulkApply({
-          ids: [saved.image.id],
-          presentation: item.presentation,
-          sectors: item.sectors,
-          addTagIds: item.tagCodes.map((code) => idsByCode.get(code)!),
-        });
-        await audit.record({
-          admin: null,
-          actorEmail: 'reviewed-local-food-image-import',
-          action: 'platform.food_image_imported',
-          details: {
-            imageId: saved.image.id,
-            importId: item.id,
-            sourcePageUrl: item.sourcePageUrl,
-            sourceLicense: item.licenseKind,
-            rightsEvidenceRef: item.rightsEvidenceRef,
-            rightsReviewedBy: item.rightsReviewedBy,
-            rightsReviewedAt: item.rightsReviewedAt,
-            visualReviewedBy: item.visualReviewedBy,
-            visualReviewedAt: item.visualReviewedAt,
-            originalSha256: item.sourceOriginalSha256,
-            optimizedSha256: item.optimizedSha256,
-            qualityScores: item.qualityScores,
-            approvalBasis: item.ownerAttestation
-              ? 'OWNER_ACCEPTED_NOT_INDEPENDENTLY_VERIFIED'
-              : 'INDEPENDENT_REVIEW',
-            ownerDecisionRef: item.ownerAttestation?.decisionRef ?? null,
-            ownerAcceptedAt: item.ownerAttestation?.acceptedAt ?? null,
-            ownerAcceptsQualityWithoutScores:
-              item.ownerAttestation?.acceptsQualityWithoutScores ?? false,
-            ownerAcceptsUsageRightsResponsibility:
-              item.ownerAttestation?.acceptsUsageRightsResponsibility ?? false,
-            tagCodes: item.tagCodes,
-            sectors: item.sectors,
-            presentation: item.presentation,
-            targetEnvironment: options.target,
-            ...(options.target === 'production'
-              ? {
-                  databaseBackupReference: options.databaseBackupRef,
-                  uploadsBackupReference: options.uploadsBackupRef,
-                }
-              : {}),
-            status: 'DRAFT',
+        const saved = await library.upload(
+          {
+            originalname: item.name + '.webp',
+            mimetype: 'image/webp',
+            size: buffer.length,
+            buffer,
           },
-        });
+          {
+            presentation: item.presentation,
+            sectors: item.sectors,
+            tagIds: item.tagCodes.map((code) => idsByCode.get(code)!),
+            recordAudit: (imageId, tx) =>
+              audit.record(
+                {
+                  admin: null,
+                  actorEmail: 'reviewed-local-food-image-import',
+                  action: 'platform.food_image_imported',
+                  details: {
+                    imageId,
+                    importId: item.id,
+                    sourcePageUrl: item.sourcePageUrl,
+                    sourceLicense: item.licenseKind,
+                    rightsEvidenceRef: item.rightsEvidenceRef,
+                    rightsReviewedBy: item.rightsReviewedBy,
+                    rightsReviewedAt: item.rightsReviewedAt,
+                    visualReviewedBy: item.visualReviewedBy,
+                    visualReviewedAt: item.visualReviewedAt,
+                    originalSha256: item.sourceOriginalSha256,
+                    optimizedSha256: item.optimizedSha256,
+                    qualityScores: item.qualityScores,
+                    approvalBasis: item.ownerAttestation
+                      ? 'OWNER_ACCEPTED_NOT_INDEPENDENTLY_VERIFIED'
+                      : 'INDEPENDENT_REVIEW',
+                    ownerDecisionRef:
+                      item.ownerAttestation?.decisionRef ?? null,
+                    ownerAcceptedAt:
+                      item.ownerAttestation?.acceptedAt ?? null,
+                    ownerAcceptsQualityWithoutScores:
+                      item.ownerAttestation?.acceptsQualityWithoutScores ?? false,
+                    ownerAcceptsUsageRightsResponsibility:
+                      item.ownerAttestation?.acceptsUsageRightsResponsibility ?? false,
+                    tagCodes: item.tagCodes,
+                    sectors: item.sectors,
+                    presentation: item.presentation,
+                    targetEnvironment: options.target,
+                    ...(options.target === 'production'
+                      ? {
+                          databaseBackupReference: options.databaseBackupRef,
+                          uploadsBackupReference: options.uploadsBackupRef,
+                        }
+                      : {}),
+                    status: 'DRAFT',
+                  },
+                },
+                tx,
+              ),
+          },
+        );
         created++;
         console.log('DRAFT ' + item.id + ' => ' + saved.image.id);
       } catch (error: unknown) {

@@ -22,9 +22,12 @@ async function open(page, locale = "en", dark = false) {
   );
   await page.goto("/food-library");
   await expect(page.locator("article")).toHaveCount(4);
-  await expect(
-    page.getByLabel(locale === "ar" ? "المجموعة" : "Group", { exact: true }),
-  ).toBeEnabled();
+  const group = page.getByLabel(locale === "ar" ? "المجموعة" : "Group", { exact: true });
+  if (page.viewportSize().width < 640) {
+    await expect(group).toBeHidden();
+    await page.getByRole("button", { name: locale === "ar" ? "الفلاتر" : "Filters", exact: true }).click();
+  }
+  await expect(group).toBeEnabled();
 }
 async function noOverflow(page) {
   const size = await page.evaluate(() => ({
@@ -71,6 +74,7 @@ test("desktop LTR: dependent filters, legacy state as tag, multilingual draft an
     .click();
   await page.getByLabel("Filter by tags", { exact: true }).fill("Mozzarella");
   await page.getByRole("button", { name: /Mozzarella MOZZARELLA/ }).click();
+  await expect(page.getByLabel("Filter by tags", { exact: true })).toHaveValue("");
   await expect(page.locator("article")).toHaveCount(1);
   await expect(card(page, "Margherita draft")).toBeVisible();
   await page
@@ -311,3 +315,21 @@ test("network failure is retryable and stale approval is refused", async ({
     }),
   ).not.toBeChecked();
 });
+
+for (const width of [390, 430]) {
+  test(width + "px mobile filter collapse and keyboard focus", async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "ar", width === 430);
+    await noOverflow(page);
+    const toggle = page.getByRole("button", { name: "الفلاتر", exact: true });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByLabel("المجموعة", { exact: true })).toBeHidden();
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByLabel("المجموعة", { exact: true })).toBeVisible();
+    await noOverflow(page);
+    await snapshot(page, "mobile-ar-filters-" + width);
+  });
+}

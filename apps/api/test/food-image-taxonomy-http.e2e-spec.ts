@@ -1,6 +1,15 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment -- supertest JSON envelope */
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ConfigService } from '@nestjs/config';
+import type { EnvConfig } from '../src/config/env.schema';
+import sharp from 'sharp';
+import { ImageStorageService } from '../src/storage/image-storage.service';
+import { FoodLibraryService } from '../src/platform/food-library/food-library.service';
+import { PlatformAuditService } from '../src/platform/platform-audit.service';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -21,6 +30,9 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
   let adminId: string;
   const emails: string[] = [];
   const imageIds: string[] = [];
+  const assetPaths: string[] = [];
+  let storage: ImageStorageService;
+  let uploadDir: string;
   let smoothie: { id: string; categoryId: string };
   let pizza: { id: string };
   let strawberry: string;
@@ -45,20 +57,44 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       .set('Cookie', cookie)
       .send(body);
 
-  async function fixture() {
+  async function fixtureFile() {
     const id = randomUUID();
-    const asset = await prisma.foodImageAsset.create({
-      data: {
-        id,
-        name: 'Fixture ' + id,
-        originalFilename: id + '.webp',
-        assetPath: '/media/' + id + '.webp',
-        sha256: createHash('sha256').update(id).digest('hex'),
-        mimeType: 'image/webp',
-        sizeBytes: 100,
+    const buffer = await sharp({
+      create: {
+        width: 8,
+        height: 8,
+        channels: 3,
+        background: '#' + id.slice(0, 6),
       },
+    })
+      .png()
+      .toBuffer();
+    return {
+      originalname: id + '.png',
+      mimetype: 'image/png',
+      buffer,
+      size: buffer.length,
+    };
+  }
+
+  async function fixture() {
+    const file = await fixtureFile();
+    const upload = () =>
+      request(app.getHttpServer())
+        .post('/api/v1/platform/food-images/upload')
+        .set('Origin', origin)
+        .set('Cookie', cookie)
+        .attach('image', file.buffer, {
+          filename: file.originalname,
+          contentType: file.mimetype,
+        });
+    const response = await upload().expect(201);
+    const asset = await prisma.foodImageAsset.findUniqueOrThrow({
+      where: { id: response.body.data.image.id as string },
     });
-    imageIds.push(id);
+    imageIds.push(asset.id);
+    assetPaths.push(asset.assetPath);
+    await upload().expect(409);
     return asset;
   }
   const ref = (id: string, expectedRevision: number) => ({
@@ -76,9 +112,17 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
   });
 
   beforeAll(async () => {
+    uploadDir = await mkdtemp(join(tmpdir(), 'wayta-food-http-'));
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(ImageStorageService)
+      .useValue(
+        new ImageStorageService(
+          new ConfigService<EnvConfig, true>({ UPLOAD_LOCAL_DIR: uploadDir }),
+        ),
+      )
+      .compile();
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('api/v1');
     app.useGlobalPipes(
@@ -91,6 +135,7 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
     await app.init();
     prisma = app.get(PrismaService);
     await assertSandboxIdentity(prisma);
+    storage = app.get(ImageStorageService);
     const email = 'food-ci-' + randomUUID() + '@example.test';
     const admin = await prisma.platformAdmin.create({
       data: {
@@ -153,7 +198,11 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       await prisma.platformSession.deleteMany({ where: { adminId } });
       await prisma.platformAdmin.delete({ where: { id: adminId } });
     }
+    if (storage) {
+      for (const assetPath of assetPaths) await storage.deleteImage(assetPath);
+    }
     await app?.close();
+    if (uploadDir) await rm(uploadDir, { recursive: true, force: true });
   });
 
   it('requires platform authentication, correct Origin, and exposes read-only taxonomy', async () => {
@@ -290,6 +339,94 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       revision: 4,
       reviewedAt: null,
       publishedAt: null,
+    });
+  });
+
+  it('blocks retired legacy writes and rejects missing or changed media atomically', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    for (const route of [
+      '/bulk-apply',
+      '/publish',
+      '/' + a.id + '/review',
+      '/' + a.id + '/archive',
+      '/' + a.id + '/restore',
+    ]) {
+      const response = await post(route, { ids: [a.id] }).expect(409);
+      expect(response.body.error.code).toBe('FOOD_IMAGE_TAXONOMY_REQUIRED');
+    }
+    await patch(a.id, metadata()).expect(200);
+    await patch(b.id, metadata()).expect(200);
+    await get('/' + a.id + '/preview').expect(200);
+    await prisma.foodImageAsset.update({
+      where: { id: b.id },
+      data: { sha256: randomUUID().replaceAll('-', '').repeat(2) },
+    });
+    const body = { images: [ref(a.id, 1), ref(b.id, 1)] };
+    const mismatch = await post('/approve-and-publish', body).expect(409);
+    expect(mismatch.body.error.code).toBe('FOOD_IMAGE_MEDIA_INVALID');
+    await storage.deleteImage(b.assetPath);
+    const missing = await post('/approve-and-publish', body).expect(409);
+    expect(missing.body.error.code).toBe('FOOD_IMAGE_MEDIA_INVALID');
+    const rows = await prisma.foodImageAsset.findMany({
+      where: { id: { in: [a.id, b.id] } },
+    });
+    expect(
+      rows.every((row) => row.status === 'DRAFT' && row.revision === 1),
+    ).toBe(true);
+  });
+
+  it('imports file, tags and provenance atomically and refuses ambiguous duplicates', async () => {
+    const library = app.get(FoodLibraryService);
+    const audit = app.get(PlatformAuditService);
+    const file = await fixtureFile();
+    const sha256 = createHash('sha256').update(file.buffer).digest('hex');
+    const proposal = {
+      presentation: 'READY_TO_SERVE' as const,
+      sectors: ['CAFE' as const],
+      tagIds: [smoothieTag],
+    };
+    // Directory is the dedicated QA upload path, never a production volume.
+    const filesBefore = (await readdir(storage.getUploadDir())).sort();
+    await expect(
+      library.upload(file, {
+        ...proposal,
+        recordAudit: () => Promise.reject(new Error('Synthetic audit failure')),
+      }),
+    ).rejects.toThrow('Synthetic audit failure');
+    expect(
+      await prisma.foodImageAsset.findUnique({ where: { sha256 } }),
+    ).toBeNull();
+    expect((await readdir(storage.getUploadDir())).sort()).toEqual(filesBefore);
+    const imported = await library.upload(file, {
+      ...proposal,
+      recordAudit: (imageId, tx) =>
+        audit.record(
+          {
+            admin: { adminId, email: emails[0] },
+            action: 'platform.food_image_imported',
+            details: { imageId, synthetic: true },
+          },
+          tx,
+        ),
+    });
+    imageIds.push(imported.image.id);
+    assetPaths.push(imported.image.assetPath);
+    expect(imported.image).toMatchObject({
+      status: 'DRAFT',
+      taxonomyManaged: false,
+      revision: 1,
+      reviewedAt: null,
+      tags: [expect.objectContaining({ id: smoothieTag })],
+    });
+    await expect(
+      library.assertImportedDuplicate(imported.image.id),
+    ).resolves.toBeUndefined();
+    const manual = await fixture();
+    await expect(
+      library.assertImportedDuplicate(manual.id),
+    ).rejects.toMatchObject({
+      status: 409,
     });
   });
 

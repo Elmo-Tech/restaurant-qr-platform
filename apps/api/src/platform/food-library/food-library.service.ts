@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
@@ -37,6 +38,13 @@ type Tag = {
   nameEn: string;
   nameIt: string;
 };
+type ImportProposal = {
+  presentation: NonNullable<BulkFoodImageDto['presentation']>;
+  sectors: NonNullable<BulkFoodImageDto['sectors']>;
+  tagIds: string[];
+  recordAudit: (imageId: string, tx: Prisma.TransactionClient) => Promise<void>;
+};
+
 const bad = (code: string, message: string) =>
   new BadRequestException({ error: { code, message } });
 const notFound = () =>
@@ -102,6 +110,8 @@ function tagView(tag: Tag) {
 
 @Injectable()
 export class FoodLibraryService {
+  private readonly logger = new Logger(FoodLibraryService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: ImageStorageService,
@@ -217,7 +227,7 @@ export class FoodLibraryService {
     };
   }
 
-  async upload(file: UploadedImageFile | undefined) {
+  async upload(file: UploadedImageFile | undefined, proposal?: ImportProposal) {
     assertValidImageUpload(file);
     const size = readImageDimensions(file.buffer, file.mimetype);
     if (
@@ -242,6 +252,20 @@ export class FoodLibraryService {
         'This image is already in the library.',
       );
 
+    const tagIds = [...new Set(proposal?.tagIds ?? [])];
+    const sectors = [...new Set(proposal?.sectors ?? [])];
+    if (
+      proposal &&
+      (!tagIds.length ||
+        tagIds.length > 30 ||
+        !sectors.length ||
+        proposal.presentation === 'UNSPECIFIED')
+    )
+      throw bad(
+        'FOOD_IMPORT_METADATA_INVALID',
+        'The import proposal must contain valid legacy metadata and tags.',
+      );
+
     // Filename is only metadata and the initial review title; storage always creates a UUID path.
     const originalFilename = basename(
       file.originalname.replace(/\\/g, '/'),
@@ -254,21 +278,68 @@ export class FoodLibraryService {
         .slice(0, 160) || 'Untitled image';
     const suggestions = await this.suggestedTags(name);
     const saved = await this.storage.saveImage(file.buffer, file.mimetype);
+    let importBodyCompleted = false;
     try {
-      const image = await this.prisma.foodImageAsset.create({
-        data: {
-          name,
-          originalFilename,
-          assetPath: saved.assetPath,
-          sha256,
-          mimeType: file.mimetype,
-          sizeBytes: file.size,
-        },
-        include: FOOD_IMAGE_INCLUDE,
-      });
+      const data = {
+        name,
+        originalFilename,
+        assetPath: saved.assetPath,
+        sha256,
+        mimeType: file.mimetype,
+        sizeBytes: file.size,
+      };
+      const image = proposal
+        ? await foodImageTransaction(this.prisma, async (tx) => {
+            if (
+              (await tx.foodTag.count({ where: { id: { in: tagIds } } })) !==
+              tagIds.length
+            )
+              throw bad('FOOD_TAG_UNKNOWN', 'Unknown import proposal tag.');
+            const created = await tx.foodImageAsset.create({
+              data: {
+                ...data,
+                presentation: proposal.presentation,
+                sectors,
+                revision: 1,
+                tags: {
+                  create: tagIds.map((tagId) => ({
+                    tag: { connect: { id: tagId } },
+                  })),
+                },
+              },
+              include: FOOD_IMAGE_INCLUDE,
+            });
+            await proposal.recordAudit(created.id, tx);
+            importBodyCompleted = true;
+            return created;
+          })
+        : await this.prisma.foodImageAsset.create({
+            data,
+            include: FOOD_IMAGE_INCLUDE,
+          });
       return { image: foodImageView(image), suggestions };
     } catch (error: unknown) {
-      await this.storage.deleteImageBestEffort(saved.assetPath);
+      // An import callback that failed before completion cannot have committed.
+      // A unique-constraint rejection is also known to have failed. For an
+      // uncertain commit outcome, retain the file rather than racing a commit.
+      const duplicateRejected =
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        error.code === 'P2002';
+      if ((proposal && !importBodyCompleted) || duplicateRejected) {
+        try {
+          const owner = await this.prisma.foodImageAsset.findUnique({
+            where: { assetPath: saved.assetPath },
+            select: { id: true },
+          });
+          if (!owner) await this.storage.deleteImageBestEffort(saved.assetPath);
+        } catch {
+          this.logger.warn('New food image retained for storage reconciliation.');
+        }
+      } else {
+        this.logger.warn('New food image retained for storage reconciliation.');
+      }
       if (
         error &&
         typeof error === 'object' &&
@@ -284,7 +355,25 @@ export class FoodLibraryService {
     }
   }
 
-  // Legacy writers are kept for the existing console/importers during the
+  async assertImportedDuplicate(imageId: string) {
+    const [asset, audit] = await Promise.all([
+      this.prisma.foodImageAsset.findUnique({ where: { id: imageId } }),
+      this.prisma.platformAuditLog.findFirst({
+        where: {
+          action: 'platform.food_image_imported',
+          details: { path: ['imageId'], equals: imageId },
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (!asset || !audit || !(await this.storage.verifyImageIntegrity(asset)))
+      throw blocked(
+        'FOOD_IMPORT_RECONCILIATION_REQUIRED',
+        'Existing image lacks import evidence or valid media. Review it manually; no metadata was overwritten.',
+      );
+  }
+
+  // Legacy writers are kept for internal compatibility during the
   // staged cutover. They cannot overwrite taxonomy-managed metadata.
   async review(id: string, dto: ReviewFoodImageDto, adminId: string) {
     const tagIds = [...new Set(dto.tagIds)];
@@ -396,50 +485,14 @@ export class FoodLibraryService {
     return { updated: ids.length };
   }
 
-  /** Atomic, all-or-nothing publish. No filename-based suggestion can bypass explicit review. */
-  async publish(rawIds: string[]) {
-    const ids = [...new Set(rawIds)];
-    await foodImageTransaction(this.prisma, async (tx) => {
-      const images = await tx.foodImageAsset.findMany({
-        where: { id: { in: ids } },
-        include: { tags: { select: { tagId: true } } },
-      });
-      if (images.length !== ids.length) throw notFound();
-      if (images.some((image) => image.taxonomyManaged))
-        throw blocked(
-          'FOOD_IMAGE_TAXONOMY_REQUIRED',
-          'Use approve and publish for taxonomy-managed images.',
-        );
-      if (images.some((image) => image.status === 'ARCHIVED')) {
-        throw blocked(
-          'FOOD_IMAGE_ARCHIVED',
-          'Archived images cannot be published.',
-        );
-      }
-      if (
-        images.some(
-          (image) =>
-            !image.name.trim() ||
-            !image.reviewedAt ||
-            image.presentation === 'UNSPECIFIED' ||
-            image.sectors.length === 0 ||
-            image.tags.length === 0,
-        )
-      )
-        throw blocked(
-          'FOOD_IMAGE_NOT_REVIEWED',
-          'Review the name, approved tags, state and sectors before publishing.',
-        );
-      await tx.foodImageAsset.updateMany({
-        where: { id: { in: ids } },
-        data: {
-          status: 'PUBLISHED',
-          publishedAt: new Date(),
-          revision: { increment: 1 },
-        },
-      });
-    });
-    return { published: ids.length };
+  /** Retired publication path. Kept as a fail-closed compatibility method. */
+  publish(rawIds: string[]): Promise<never> {
+    return Promise.reject(
+      blocked(
+        'FOOD_IMAGE_TAXONOMY_REQUIRED',
+        `Use taxonomy approval for the ${rawIds.length} selected image(s).`,
+      ),
+    );
   }
 
   async archive(id: string) {

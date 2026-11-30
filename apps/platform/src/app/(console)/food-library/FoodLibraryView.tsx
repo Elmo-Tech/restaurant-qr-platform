@@ -395,6 +395,7 @@ export function FoodLibraryView() {
   const [filters, setFilters] = useState<ImageFilters>(EMPTY_FILTERS);
   const [filterTags, setFilterTags] = useState<FoodTag[]>([]);
   const [tagFilterOpen, setTagFilterOpen] = useState(false);
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [images, setImages] = useState<FoodImageAsset[]>([]);
   const [total, setTotal] = useState(0);
@@ -646,7 +647,20 @@ export function FoodLibraryView() {
                 />
               </div>
             </div>
-            <div>
+            <Button
+              size="sm"
+              className="col-span-2 sm:hidden"
+              aria-expanded={advancedFiltersOpen}
+              aria-controls="food-status-field food-classification-field food-taxonomy-filters"
+              onClick={() => setAdvancedFiltersOpen((open) => !open)}
+            >
+              {t("food.advancedFilters")}
+              {filters.status || filters.classification || filters.groupId ? " •" : ""}
+            </Button>
+            <div
+              id="food-status-field"
+              className={advancedFiltersOpen ? "" : "hidden sm:block"}
+            >
               <Label htmlFor="food-status">{t("food.status")}</Label>
               <Select
                 id="food-status"
@@ -665,7 +679,10 @@ export function FoodLibraryView() {
                 ))}
               </Select>
             </div>
-            <div>
+            <div
+              id="food-classification-field"
+              className={advancedFiltersOpen ? "" : "hidden sm:block"}
+            >
               <Label htmlFor="food-classification">
                 {t("food.classification")}
               </Label>
@@ -686,19 +703,24 @@ export function FoodLibraryView() {
               </Select>
             </div>
           </div>
-          <TaxonomySelects
-            groups={groups}
-            value={{
-              groupId: filters.groupId ?? "",
-              categoryId: filters.categoryId ?? "",
-              subcategoryId: filters.subcategoryId ?? "",
-            }}
-            filter
-            disabled={
-              !groups.length || filters.classification === "UNCLASSIFIED"
-            }
-            onChange={changeFilter}
-          />
+          <div
+            id="food-taxonomy-filters"
+            className={advancedFiltersOpen ? "" : "hidden sm:block"}
+          >
+            <TaxonomySelects
+              groups={groups}
+              value={{
+                groupId: filters.groupId ?? "",
+                categoryId: filters.categoryId ?? "",
+                subcategoryId: filters.subcategoryId ?? "",
+              }}
+              filter
+              disabled={
+                !groups.length || filters.classification === "UNCLASSIFIED"
+              }
+              onChange={changeFilter}
+            />
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"

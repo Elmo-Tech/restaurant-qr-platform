@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/api/prisma/**'
       - 'apps/api/src/platform/**'
+      - 'apps/api/src/storage/**'
       - 'apps/api/scripts/seed-food-tags.ts'
       - 'apps/api/scripts/seed-food-taxonomy.ts'
       - 'apps/api/scripts/migrate-food-taxonomy.ts'
@@ -123,6 +124,60 @@ jobs:
             await db.end();
           })().catch(e => { console.error(e); process.exitCode = 1; });
           NODE
+      - name: Rehearse offline release seed SQL in isolated PostgreSQL
+        run: |
+          npm run --silent seed:food-taxonomy --workspace=apps/api -- --emit-seed-sql > "$RUNNER_TEMP/wayta-taxonomy-seed.sql"
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { Client } = require('pg');
+          (async () => {
+            assert.equal(process.env.GITHUB_ACTIONS, 'true');
+            assert.equal(process.env.NODE_ENV, 'test');
+            const url = new URL(process.env.DATABASE_URL);
+            assert.equal(url.hostname, '127.0.0.1');
+            assert.equal(url.pathname, '/restaurant_qr_food_library_test');
+            assert.equal(url.username, 'restaurant_qr_it');
+            const sql = fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'wayta-taxonomy-seed.sql'), 'utf8');
+            assert.ok(sql.startsWith('-- Reviewed seed artifact.'));
+            const db = new Client({ connectionString: process.env.DATABASE_URL });
+            await db.connect();
+            try {
+              const identity = (await db.query("SELECT current_database() AS db, current_user AS usr")).rows[0];
+              assert.deepEqual(identity, {db: 'restaurant_qr_food_library_test', usr: 'restaurant_qr_it'});
+              const tables = ['food_image_groups','food_image_categories','food_image_subcategories'];
+              const snapshot = async () => {
+                const rows = [];
+                for (const table of tables) rows.push((await db.query('SELECT * FROM public.' + table + ' ORDER BY code')).rows);
+                return rows;
+              };
+              assert.deepEqual((await snapshot()).map(r => r.length), [0,0,0]);
+              await db.query(sql);
+              const before = await snapshot();
+              assert.deepEqual(before.map(r => r.length), [4,38,311]);
+              await db.query(sql);
+              assert.deepEqual(await snapshot(), before, 'SQL reapply changed seed IDs or values');
+              const pizza = before[1].find(r => r.code === 'PIZZAS');
+              const alternate = before[0].find(r => r.id !== pizza.group_id);
+              assert.ok(pizza && alternate);
+              await db.query('UPDATE food_image_categories SET group_id=$1 WHERE id=$2', [alternate.id,pizza.id]);
+              const wrong = await snapshot();
+              try {
+                await assert.rejects(db.query(sql), /Existing category parent mismatch/);
+                await db.query('ROLLBACK');
+                assert.deepEqual(await snapshot(), wrong, 'Failed SQL seed partially committed');
+              } finally {
+                await db.query('ROLLBACK');
+                await db.query('UPDATE food_image_categories SET group_id=$1 WHERE id=$2', [pizza.group_id,pizza.id]);
+              }
+              assert.deepEqual(await snapshot(), before);
+              console.log('PASS: offline release seed SQL, stable IDs and atomic parent-mismatch refusal');
+            } finally {
+              await db.end();
+            }
+          })().catch(err => { console.error(err); process.exitCode = 1; });
+          NODE
       - name: Verify taxonomy seed, legacy constraints and read-only migration plan
         env:
           WAYTA_FOOD_TAXONOMY_DEV_APPLY: '1'
@@ -137,6 +192,7 @@ jobs:
         env:
           TABLE_SESSION_IT_DATABASE_URL: postgresql://restaurant_qr_it:library_ci_only@127.0.0.1:5432/restaurant_qr_food_library_test?schema=public
           NODE_OPTIONS: --experimental-vm-modules
+          UPLOAD_LOCAL_DIR: ${{ runner.temp }}/wayta-food-http-uploads
         run: |
           node <<'NODE'
           const { Client } = require('pg');

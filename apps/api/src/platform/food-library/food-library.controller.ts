@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ConflictException,
   Get,
   Header,
   HttpCode,
@@ -30,15 +31,12 @@ import {
   type PlatformRequest,
 } from '../platform-guards';
 import {
-  BulkFoodImageDto,
-  FoodImageIdsDto,
   FoodImageBatchDto,
   FoodImageMetadataDto,
   FoodImageTaxonomyBulkDto,
   FoodImageListQueryDto,
   FoodTagListQueryDto,
   FoodTagSuggestQueryDto,
-  ReviewFoodImageDto,
 } from './food-library.dto';
 import { FoodLibraryService } from './food-library.service';
 import { FoodImageTaxonomyService } from './food-image-taxonomy.service';
@@ -156,86 +154,16 @@ export class PlatformFoodImagesController {
     return { data: result };
   }
 
-  @Post('bulk-apply')
-  @HttpCode(HttpStatus.OK)
-  async bulkApply(
-    @Body() dto: BulkFoodImageDto,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.bulkApply(dto);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_images_bulk_updated',
-      details: { count: result.updated },
-    });
-    return { data: result };
-  }
-
-  @Post('publish')
-  @HttpCode(HttpStatus.OK)
-  async publish(@Body() dto: FoodImageIdsDto, @Req() request: PlatformRequest) {
-    const result = await this.library.publish(dto.ids);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_images_published',
-      details: { count: result.published, imageIds: dto.ids },
-    });
-    return { data: result };
-  }
-
-  @Post(':id/review')
-  @HttpCode(HttpStatus.OK)
-  async review(
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @Body() dto: ReviewFoodImageDto,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.review(
-      id,
-      dto,
-      request.platformAdmin.adminId,
-    );
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_image_reviewed',
-      details: {
-        imageId: id,
-        presentation: dto.presentation,
-        sectors: dto.sectors,
-        tagCount: dto.tagIds.length,
+  // Internal importers can still create legacy draft proposals. HTTP callers
+  // cannot bypass the revision-checked taxonomy lifecycle.
+  @Post(['bulk-apply', 'publish', ':id/review', ':id/archive', ':id/restore'])
+  legacyMutation(): never {
+    throw new ConflictException({
+      error: {
+        code: 'FOOD_IMAGE_TAXONOMY_REQUIRED',
+        message: 'Use the taxonomy editor and approval lifecycle.',
       },
     });
-    return { data: result };
-  }
-
-  @Post(':id/archive')
-  @HttpCode(HttpStatus.OK)
-  async archive(
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.archive(id);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_image_archived',
-      details: { imageId: id },
-    });
-    return { data: result };
-  }
-
-  @Post(':id/restore')
-  @HttpCode(HttpStatus.OK)
-  async restore(
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.restore(id);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_image_restored',
-      details: { imageId: id },
-    });
-    return { data: result };
   }
 }
 

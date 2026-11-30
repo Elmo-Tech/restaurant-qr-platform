@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import type { Prisma } from '../../generated/prisma/client';
+import { ImageStorageService } from '../../storage/image-storage.service';
 import { PlatformAuditService } from '../platform-audit.service';
 import type { PlatformAdminPrincipal } from '../platform-auth.service';
 import type {
@@ -31,6 +32,10 @@ const ROW_SELECT = {
   subcategoryId: true,
   taxonomyManaged: true,
   presentation: true,
+  assetPath: true,
+  mimeType: true,
+  sizeBytes: true,
+  sha256: true,
   tags: { select: { tagId: true } },
 } as const;
 type ImageRow = Prisma.FoodImageAssetGetPayload<{ select: typeof ROW_SELECT }>;
@@ -59,6 +64,7 @@ export class FoodImageTaxonomyService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: PlatformAuditService,
+    private readonly storage: ImageStorageService,
   ) {}
 
   /** Seeder-owned hierarchy. There are deliberately no taxonomy write routes. */
@@ -359,6 +365,15 @@ export class FoodImageTaxonomyService {
           'FOOD_IMAGE_METADATA_REQUIRED',
           'Save and verify the name, category and canonical tags before publishing.',
         );
+      // Verify every file before changing any status. A missing/corrupted
+      // member must not allow a partial batch publication.
+      for (const row of rows) {
+        if (!(await this.storage.verifyImageIntegrity(row)))
+          throw conflict(
+            'FOOD_IMAGE_MEDIA_INVALID',
+            'A selected image file is missing or changed. Check the preview and storage.',
+          );
+      }
       // The database's composite foreign key guarantees child membership.
       const now = new Date();
       for (const row of rows)

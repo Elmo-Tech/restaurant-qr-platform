@@ -39,6 +39,8 @@ export function requestError(error: unknown, t: Translate) {
   if (isNetworkFailure(error)) return t("food.networkError");
   if (error instanceof ApiError) {
     if (error.code === "FOOD_IMAGE_CHANGED") return t("food.changed");
+    if (error.code === "FOOD_IMAGE_MEDIA_INVALID")
+      return t("food.mediaInvalid");
     if (error.status === 401) return t("food.sessionExpired");
     if (error.status === 403) return t("food.accessDenied");
     if (error.code === "FOOD_STATE_TAG_CONFLICT")
@@ -202,8 +204,11 @@ export function TagPicker({
   }, [query, retry, disabled]);
   const selectedIds = new Set(selected.map((tag) => tag.id));
   const add = (tag: FoodTag) => {
-    if (!disabled && !selectedIds.has(tag.id) && selected.length < max)
+    if (!disabled && !selectedIds.has(tag.id) && selected.length < max) {
       onChange([...selected, tag]);
+      setQuery("");
+      setResult(null);
+    }
   };
   const searchItems =
     result?.query === query

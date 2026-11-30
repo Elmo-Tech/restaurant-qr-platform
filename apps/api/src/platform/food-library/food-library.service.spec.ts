@@ -76,23 +76,18 @@ describe('FoodLibraryService platform publishing safety', () => {
     expect(prisma.foodImageAsset.updateMany).not.toHaveBeenCalled();
   });
 
-  it('publishes only a complete manually reviewed batch', async () => {
+  it('refuses even a reviewed legacy batch after taxonomy cutover', async () => {
     const { service, prisma } = setup();
     prisma.foodImageAsset.findMany.mockResolvedValue([
       record({ reviewedAt: new Date() }),
     ]);
-    prisma.foodImageAsset.updateMany.mockResolvedValue({ count: 1 });
-    await expect(service.publish([record().id])).resolves.toEqual({
-      published: 1,
+    await expect(service.publish([record().id])).rejects.toMatchObject({
+      status: 409,
+      response: {
+        error: { code: 'FOOD_IMAGE_TAXONOMY_REQUIRED' },
+      },
     });
-    expect(prisma.foodImageAsset.updateMany).toHaveBeenCalledTimes(1);
-    const calledWith = prisma.foodImageAsset.updateMany.mock.calls[0]?.[0] as {
-      where: { id: { in: string[] } };
-      data: { status: string; publishedAt: Date };
-    };
-    expect(calledWith.where.id.in).toEqual([record().id]);
-    expect(calledWith.data.status).toBe('PUBLISHED');
-    expect(calledWith.data.publishedAt).toBeInstanceOf(Date);
+    expect(prisma.foodImageAsset.updateMany).not.toHaveBeenCalled();
   });
 
   it('never writes files for missing or invalid image uploads', async () => {
