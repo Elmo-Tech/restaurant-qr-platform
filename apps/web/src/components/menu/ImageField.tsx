@@ -1,6 +1,8 @@
 'use client';
 
 import { useRef } from 'react';
+import type { ImageSuggestionsState } from '../../lib/menu/use-image-suggestions';
+import { resolveAssetUrl } from '../../lib/media/asset-url';
 import { useStaffI18n } from '../../lib/i18n/client';
 import { Alert } from '../ui/Alert';
 import { Button } from '../ui/Button';
@@ -20,6 +22,8 @@ export interface ImageFieldProps {
   helperText: string;
   /** `wide` shows a banner-shaped preview (cover images); `square` is the default thumbnail. */
   previewShape?: 'square' | 'wide';
+  suggestions?: ImageSuggestionsState;
+  hasSavedImage?: boolean;
 }
 
 /**
@@ -42,6 +46,8 @@ export function ImageField({
   removeLabel,
   helperText,
   previewShape = 'square',
+  suggestions,
+  hasSavedImage = false,
 }: ImageFieldProps) {
   const { t } = useStaffI18n();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -77,6 +83,17 @@ export function ImageField({
             >
               {isBusy ? t('menu.image.uploading') : selectLabel}
             </Button>
+            {suggestions ? (
+              <Button
+                type="button"
+                variant="secondary"
+                className="px-3 py-1.5 text-xs"
+                disabled={isBusy || suggestions.busy || !suggestions.canSuggest}
+                onClick={() => void suggestions.suggest()}
+              >
+                {suggestions.busy ? t('menu.image.suggesting') : t(imageUrl ? 'menu.image.suggestOther' : 'menu.image.suggest')}
+              </Button>
+            ) : null}
             {onRemove ? (
               <Button
                 type="button"
@@ -92,6 +109,42 @@ export function ImageField({
           <p className="text-xs text-muted-foreground">{helperText}</p>
         </div>
       </div>
+      {suggestions?.current?.error ? <Alert variant="error">{suggestions.current.error}</Alert> : null}
+      {suggestions?.current?.row ? (
+        <div className="flex flex-col gap-2" aria-live="polite">
+          {suggestions.current.row.candidates.length ? (
+            <>
+              <span className="text-xs font-medium text-secondary-foreground">{t('menu.image.suggested')}</span>
+              <div className="flex flex-wrap gap-2">
+                {suggestions.current.row.candidates.map((candidate, index) => {
+                  const active = suggestions.pending?.imageId === candidate.imageId;
+                  return (
+                    <button
+                      key={candidate.imageId}
+                      type="button"
+                      disabled={isBusy}
+                      aria-pressed={active}
+                      aria-label={t('menu.image.choice', { count: index + 1 })}
+                      onClick={() => suggestions.choose(candidate)}
+                      className={`relative h-20 w-20 overflow-hidden rounded-lg border-2 outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? 'border-primary' : 'border-border'}`}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element -- runtime media path */}
+                      <img src={resolveAssetUrl(candidate.assetPath) ?? ''} alt="" className="h-full w-full object-cover" />
+                      {active ? <span aria-hidden="true" className="absolute end-1 top-1 rounded bg-primary px-1 text-xs text-primary-foreground">✓</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : <p className="text-xs text-muted-foreground">{t('menu.image.noMatch')}</p>}
+        </div>
+      ) : null}
+      {suggestions && (suggestions.pending || suggestions.stale) ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" role="status">
+          <span>{t(suggestions.stale ? 'menu.image.selectionStale' : hasSavedImage ? 'menu.image.replaceOnSave' : 'menu.image.applyOnSave')}</span>
+          <Button type="button" variant="secondary" className="px-2 py-1 text-xs" disabled={isBusy} onClick={suggestions.clearChoice}>{t('menu.image.cancelChoice')}</Button>
+        </div>
+      ) : null}
       <input
         ref={inputRef}
         id={`${idPrefix}-image-input`}
