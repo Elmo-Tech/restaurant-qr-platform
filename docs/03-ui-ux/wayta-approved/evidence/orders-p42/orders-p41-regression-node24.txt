@@ -1,0 +1,36 @@
+Orders route compiled in 1s (HTTP 200).
+
+Running 28 tests using 1 worker
+
+(node:50589) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓   1 apps/web/e2e/orders-p41/conflicts.spec.cjs:17:3 › 1 en: concurrent waiter -> invalid transition is explained, re-read, never replayed (2.4s)
+  ✓   2 apps/web/e2e/orders-p41/conflicts.spec.cjs:17:3 › 1 ar: concurrent waiter -> invalid transition is explained, re-read, never replayed (2.4s)
+  ✓   3 apps/web/e2e/orders-p41/conflicts.spec.cjs:57:1 › 2a en: stale expectedStatus -> ORDER_STATUS_CHANGED with the current status, state re-read, no replay (2.4s)
+  ✓   4 apps/web/e2e/orders-p41/conflicts.spec.cjs:91:1 › 2b en: STATUS_CHANGED with an unchanged order -> re-read, notice cleared, action usable again, one PATCH (2.3s)
+  ✓   5 apps/web/e2e/orders-p41/conflicts.spec.cjs:116:1 › 6 en: double tap -> exactly one PATCH (pending and settled) (2.3s)
+  ✓   6 apps/web/e2e/orders-p41/conflicts.spec.cjs:133:1 › 6 en: dblclick on a fresh order -> exactly one PATCH (1.8s)
+  ✓   7 apps/web/e2e/orders-p41/permissions.spec.cjs:14:1 › 11a en: orders.view only -> no action buttons on any order and no PATCH (1.6s)
+  ✓   8 apps/web/e2e/orders-p41/permissions.spec.cjs:24:1 › 11b en: orders.markServed -> type-aware actions only for the allowed type/status (1.6s)
+  ✓   9 apps/web/e2e/orders-p41/refresh-visibility.spec.cjs:13:1 › 10a en: visible again refetches once; quick repeated visibility events are single-flight (3.2s)
+  ✓  10 apps/web/e2e/orders-p41/refresh-visibility.spec.cjs:39:1 › 10b en: poll is paused while hidden and is not duplicated while visible (34.2s)
+  ✓  11 apps/web/e2e/orders-p41/refresh-visibility.spec.cjs:62:3 › pill en 1365: fresh -> stale (last-updated time kept) -> fresh again (1.3s)
+  ✓  12 apps/web/e2e/orders-p41/refresh-visibility.spec.cjs:62:3 › pill ar 1365: fresh -> stale (last-updated time kept) -> fresh again (1.3s)
+  ✓  13 apps/web/e2e/orders-p41/refresh-visibility.spec.cjs:62:3 › pill ar 390: fresh -> stale (last-updated time kept) -> fresh again (1.2s)
+  ✓  14 apps/web/e2e/orders-p41/refresh-visibility.spec.cjs:62:3 › pill en 390: fresh -> stale (last-updated time kept) -> fresh again (1.3s)
+  ✓  15 apps/web/e2e/orders-p41/rtl-phone.spec.cjs:11:3 › 1 ar 390: phone modal shows the conflict, blocks the action, then the latest state (2.2s)
+  ✓  16 apps/web/e2e/orders-p41/rtl-phone.spec.cjs:11:3 › 1 en 390: phone modal shows the conflict, blocks the action, then the latest state (2.8s)
+  ✓  17 apps/web/e2e/orders-p41/selection-branch.spec.cjs:25:1 › 7a en: late (stale) list response after a successful write does not restore the old status (2.3s)
+  ✓  18 apps/web/e2e/orders-p41/selection-branch.spec.cjs:51:1 › 7b en: late detail response for an order already left does not replace the open detail (2.1s)
+  ✓  19 apps/web/e2e/orders-p41/selection-branch.spec.cjs:84:3 › 8 en: selection switch during a pending write › write settles with success -> A shows the new status and no READY action; B untouched (1.6s)
+  ✓  20 apps/web/e2e/orders-p41/selection-branch.spec.cjs:96:3 › 8 en: selection switch during a pending write › write outcome unknown -> A shows checking and recovers authoritatively; B never gets A's notice (17.1s)
+  ✓  21 apps/web/e2e/orders-p41/selection-branch.spec.cjs:129:1 › 9 en: branch switch -> detail closes, late old-branch list dropped, pending check resolves on return, no leakage (18.9s)
+  ✓  22 apps/web/e2e/orders-p41/smoke.spec.cjs:11:1 › orders page renders the READY cards and opens one order detail (1.2s)
+  ✓  23 apps/web/e2e/orders-p41/unknown-outcome.spec.cjs:53:3 › 3 en 1365: write never commits -> checking, still-same, unconfirmed only after the 20s settle window (36.9s)
+  ✓  24 apps/web/e2e/orders-p41/unknown-outcome.spec.cjs:53:3 › 3 ar 390: write never commits -> checking, still-same, unconfirmed only after the 20s settle window (37.2s)
+  ✓  25 apps/web/e2e/orders-p41/unknown-outcome.spec.cjs:92:1 › 3 en: write commits after the client gave up -> next read confirms "applied" (17.0s)
+  ✓  26 apps/web/e2e/orders-p41/unknown-outcome.spec.cjs:108:3 › 4 en: 503 with the write committed -> confirmed applied after the read, one PATCH (2.1s)
+  ✓  27 apps/web/e2e/orders-p41/unknown-outcome.spec.cjs:108:3 › 4 ar: 503 with the write committed -> confirmed applied after the read, one PATCH (2.1s)
+  ✓  28 apps/web/e2e/orders-p41/unknown-outcome.spec.cjs:125:1 › 5 en: reads fail after an unknown outcome -> blocked, Retry, stale pill; Retry recovers (2.1s)
+
+  28 passed (3.4m)

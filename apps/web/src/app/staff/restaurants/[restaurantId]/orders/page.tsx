@@ -8,12 +8,15 @@ import { OrdersWorkspace, type OrdersInitialFilters } from './OrdersWorkspace';
 import { ACTIVE_STATUSES, COMPLETED_STATUSES } from '../../../../../lib/orders/order-views';
 import type { OrderStatus } from '../../../../../lib/orders/types';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
+import { parseHandoffUrl } from '../../../../../lib/orders/handoff-url';
 
 interface OrdersPageProps {
   params: Promise<{ restaurantId: string }>;
   /** `?order=` opens that Order's detail (Dashboard deep link). */
   searchParams: Promise<{
     order?: string | string[];
+    /** `?view=handoff` opens the Handoff mode (Phase 4.2). */
+    view?: string | string[];
     status?: string | string[];
     sort?: string | string[];
   }>;
@@ -58,7 +61,12 @@ function parseInitialFilters(raw: Awaited<OrdersPageProps['searchParams']>): Ord
 export default async function OrdersPage({ params, searchParams }: OrdersPageProps) {
   const { restaurantId } = await params;
   const rawSearch = await searchParams;
-  const initialOrderId = single(rawSearch.order);
+  // Phase 4.2: in Handoff mode (`?view=handoff`) the workspace itself validates and opens `?order=` from the URL,
+  // so the generic deep-link prop stays empty there; every other view keeps the Dashboard deep link as before.
+  const asList = (value: string | string[] | undefined): string[] =>
+    value === undefined ? [] : Array.isArray(value) ? value : [value];
+  const handoffUrl = parseHandoffUrl(asList(rawSearch.view), asList(rawSearch.order));
+  const initialOrderId = handoffUrl.handoff ? null : single(rawSearch.order);
   const initialFilters = parseInitialFilters(rawSearch);
   const { t } = await getStaffI18n();
   const sessionState = await getAuthSessionState();

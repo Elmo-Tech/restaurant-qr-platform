@@ -82,20 +82,26 @@ function pollControlScript(freeze) {
 /**
  * Opens the Orders page for a fresh stub. Returns `{ stub, locale, width, detail, ... }`.
  * @param {{ locale?: 'en'|'ar', width?: number, height?: number, permissions?: string[], seeded?: boolean,
- *   freezePoll?: boolean, restaurant?: object, branches?: object[] }} options
+ *   freezePoll?: boolean, restaurant?: object, branches?: object[], search?: string, awaitCards?: boolean, prepare?: (stub: object) => void }} options
+ *   Phase 4.2: `search`: query string for the page (`?view=handoff`); `awaitCards: false`: do not wait for an order card;
+ *   `prepare(stub)`: runs after seeding and before the page loads (e.g. to hold the first list read or fail it).
  */
 async function openOrders(page, context, options = {}) {
-  const { locale = 'en', width = 1365, height = 900, seeded = true, freezePoll = true, ...stubOptions } = options;
+  const {
+    locale = 'en', width = 1365, height = 900, seeded = true, freezePoll = true, search = '', awaitCards = true, prepare,
+    ...stubOptions
+  } = options;
   const stub = createStub(stubOptions);
   if (seeded) seed(stub);
+  if (prepare) prepare(stub);
   await stub.listen(Number(process.env.K2_API_PORT));
   await page.setViewportSize({ width, height });
   await page.addInitScript(pollControlScript, freezePoll);
   await context.addCookies([{ name: 'staff_ui_locale', value: locale, url: process.env.K2_WEB_ORIGIN }]);
-  await page.goto(PAGE_PATH);
+  await page.goto(`${PAGE_PATH}${search}`);
   await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' });
   await expect(page.locator('html')).toHaveAttribute('dir', locale === 'ar' ? 'rtl' : 'ltr');
-  await expect(page.locator('button[data-order-id]').first()).toBeVisible({ timeout: 30_000 });
+  if (awaitCards) await expect(page.locator('button[data-order-id]').first()).toBeVisible({ timeout: 30_000 });
   return { stub, locale, width, detail: detailOf(page) };
 }
 

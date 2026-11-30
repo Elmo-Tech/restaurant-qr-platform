@@ -1,0 +1,166 @@
+Orders route compiled in 2s (HTTP 200).
+
+Running 4 tests using 1 worker
+
+(node:49271) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  1 apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the other Branch keep order and Branch scope consistent (11.6s)
+(node:49289) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  2 apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the Branch being left keep order and Branch scope consistent (11.3s)
+(node:49307) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  3 apps/web/e2e/orders-p42/history-branch.spec.cjs:64:1 › 2 en: a delayed detail read that lands after the Branch change or after Back never shows the wrong order (11.7s)
+(node:49318) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  4 apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope (11.2s)
+
+
+  1) apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the other Branch keep order and Branch scope consistent
+
+    Error: expect(locator).toHaveValue(expected) failed
+
+    Locator:  getByRole('combobox', { name: 'Branch', exact: true })
+    Expected: "__all__"
+    Received: "22222222-2222-4222-8222-222222222222"
+    Timeout:  10000ms
+
+    Call log:
+      - Expect "toHaveValue" getByRole('combobox', { name: 'Branch', exact: true }) with timeout 10000ms
+      - waiting for getByRole('combobox', { name: 'Branch', exact: true })
+        24 × locator resolved to <select class="min-h-9 rounded-md border border-border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-ring">…</select>
+           - unexpected value "22222222-2222-4222-8222-222222222222"
+
+
+      22 | /** One consistent state: the Branch scope, the selected order (or none) and the queue agree with each other. */
+      23 | async function expectState(page, { branch, order, count }) {
+    > 24 |   await expect(branchSelect(page)).toHaveValue(branch);
+         |                                    ^
+      25 |   await expect(ready(page)).toHaveText(String(count));
+      26 |   if (order === null) {
+      27 |     await expect(emptyPane(page)).toBeVisible();
+        at expectState (/Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/apps/web/e2e/orders-p42/history-branch.spec.cjs:24:36)
+        at /Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/apps/web/e2e/orders-p42/history-branch.spec.cjs:51:11
+
+    Error Context: .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-1-en-Back-F-ddb8b-and-Branch-scope-consistent/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-1-en-Back-F-ddb8b-and-Branch-scope-consistent/trace.zip
+    Usage:
+
+        npx playwright show-trace .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-1-en-Back-F-ddb8b-and-Branch-scope-consistent/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2) apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the Branch being left keep order and Branch scope consistent
+
+    Error: expect(locator).toHaveValue(expected) failed
+
+    Locator:  getByRole('combobox', { name: 'Branch', exact: true })
+    Expected: "__all__"
+    Received: "33333333-3333-4333-8333-333333333333"
+    Timeout:  10000ms
+
+    Call log:
+      - Expect "toHaveValue" getByRole('combobox', { name: 'Branch', exact: true }) with timeout 10000ms
+      - waiting for getByRole('combobox', { name: 'Branch', exact: true })
+        24 × locator resolved to <select class="min-h-9 rounded-md border border-border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-ring">…</select>
+           - unexpected value "33333333-3333-4333-8333-333333333333"
+
+
+      22 | /** One consistent state: the Branch scope, the selected order (or none) and the queue agree with each other. */
+      23 | async function expectState(page, { branch, order, count }) {
+    > 24 |   await expect(branchSelect(page)).toHaveValue(branch);
+         |                                    ^
+      25 |   await expect(ready(page)).toHaveText(String(count));
+      26 |   if (order === null) {
+      27 |     await expect(emptyPane(page)).toBeVisible();
+        at expectState (/Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/apps/web/e2e/orders-p42/history-branch.spec.cjs:24:36)
+        at /Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/apps/web/e2e/orders-p42/history-branch.spec.cjs:51:11
+
+    Error Context: .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-1-en-Back-F-2dc40-and-Branch-scope-consistent/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-1-en-Back-F-2dc40-and-Branch-scope-consistent/trace.zip
+    Usage:
+
+        npx playwright show-trace .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-1-en-Back-F-2dc40-and-Branch-scope-consistent/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  3) apps/web/e2e/orders-p42/history-branch.spec.cjs:64:1 › 2 en: a delayed detail read that lands after the Branch change or after Back never shows the wrong order
+
+    Error: expect(locator).toHaveValue(expected) failed
+
+    Locator:  getByRole('combobox', { name: 'Branch', exact: true })
+    Expected: "__all__"
+    Received: "22222222-2222-4222-8222-222222222222"
+    Timeout:  10000ms
+
+    Call log:
+      - Expect "toHaveValue" getByRole('combobox', { name: 'Branch', exact: true }) with timeout 10000ms
+      - waiting for getByRole('combobox', { name: 'Branch', exact: true })
+        24 × locator resolved to <select class="min-h-9 rounded-md border border-border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-ring">…</select>
+           - unexpected value "22222222-2222-4222-8222-222222222222"
+
+
+      78 |   stub.hold(`detail:${GARDEN_ORDER}`);
+      79 |   await page.goBack(); // back to the entry with the order open: a new read, parked
+    > 80 |   await expect(branchSelect(page)).toHaveValue(ALL);
+         |                                    ^
+      81 |   await expect.poll(() => stub.parkedCount(`detail:${GARDEN_ORDER}`)).toBe(1);
+      82 |   await page.goForward(); // leave again before it lands
+      83 |   await expect(branchSelect(page)).toHaveValue(BRANCH_MAIN.id);
+        at /Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/apps/web/e2e/orders-p42/history-branch.spec.cjs:80:36
+
+    Error Context: .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-2-en-a-dela-8bca4-never-shows-the-wrong-order/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-2-en-a-dela-8bca4-never-shows-the-wrong-order/trace.zip
+    Usage:
+
+        npx playwright show-trace .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-2-en-a-dela-8bca4-never-shows-the-wrong-order/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  4) apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope
+
+    Error: expect(locator).toHaveValue(expected) failed
+
+    Locator:  getByRole('combobox', { name: 'Branch', exact: true })
+    Expected: "__all__"
+    Received: "22222222-2222-4222-8222-222222222222"
+    Timeout:  10000ms
+
+    Call log:
+      - Expect "toHaveValue" getByRole('combobox', { name: 'Branch', exact: true }) with timeout 10000ms
+      - waiting for getByRole('combobox', { name: 'Branch', exact: true })
+        24 × locator resolved to <select class="min-h-9 rounded-md border border-border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-ring">…</select>
+           - unexpected value "22222222-2222-4222-8222-222222222222"
+
+
+      22 | /** One consistent state: the Branch scope, the selected order (or none) and the queue agree with each other. */
+      23 | async function expectState(page, { branch, order, count }) {
+    > 24 |   await expect(branchSelect(page)).toHaveValue(branch);
+         |                                    ^
+      25 |   await expect(ready(page)).toHaveText(String(count));
+      26 |   if (order === null) {
+      27 |     await expect(emptyPane(page)).toBeVisible();
+        at expectState (/Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/apps/web/e2e/orders-p42/history-branch.spec.cjs:24:36)
+        at /Users/mahmoudsaber/Coding/Elmo Tech/restaurant-qr-platform/.agents/worktrees/feat-orders-p4-2-handoff-queue/apps/web/e2e/orders-p42/history-branch.spec.cjs:104:9
+
+    Error Context: .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-3-en-a-deep-2c691-der-outside-the-shown-scope/error-context.md
+
+    attachment #2: trace (application/zip) ─────────────────────────────────────────────────────────
+    .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-3-en-a-deep-2c691-der-outside-the-shown-scope/trace.zip
+    Usage:
+
+        npx playwright show-trace .tmp/k2-kitchen/run.ZRBioP/test-results/history-branch-3-en-a-deep-2c691-der-outside-the-shown-scope/trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  4 failed
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the other Branch keep order and Branch scope consistent
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the Branch being left keep order and Branch scope consistent
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:64:1 › 2 en: a delayed detail read that lands after the Branch change or after Back never shows the wrong order
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope

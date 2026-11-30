@@ -1,5 +1,6 @@
 'use client';
 
+import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import { localizedName } from '../../../../../lib/i18n/localized-name';
@@ -22,6 +23,12 @@ import {
   type ReadObservation,
 } from '../../../../../lib/orders/handoff-recovery';
 import { canShowSplit } from '../../../../../lib/orders/split-layout';
+import { buildHandoffQueue } from '../../../../../lib/orders/handoff-queue';
+import {
+  handoffSearch,
+  parseHandoffSearchParams,
+  resolveHandoffBranch,
+} from '../../../../../lib/orders/handoff-url';
 import {
   countByStatus,
   countByType,
@@ -48,6 +55,7 @@ import { LoadingState } from '../../../../../components/ui/LoadingState';
 import { PageHeader } from '../../../../../components/ui/PageHeader';
 import type { OrderDetailSync } from './OrderDetailContent';
 import { OrderDetailDialog, type OrderDetailDialogProps } from './OrderDetailDialog';
+import { HandoffQueue } from './HandoffQueue';
 import { OrderDetailPane } from './OrderDetailPane';
 import { ALL_BRANCHES, OrdersFilterBar } from './OrdersFilterBar';
 import { orderTypeLabel } from './OrderTypeBadge';
@@ -55,6 +63,8 @@ import { OrdersQueue } from './OrdersQueue';
 
 const POLL_INTERVAL_MS = 10_000;
 const VIEWS: readonly OrdersView[] = ['active', 'completed', 'all'];
+/** The tabs: the three Orders views plus the Phase 4.2 Handoff mode (`?view=handoff`). */
+type OrdersTab = OrdersView | 'handoff';
 
 /** Why a list read was requested: only a `reconcile` read is never dropped in favour of one already in flight. */
 type ListReadReason = 'initial' | 'poll' | 'visible' | 'manual' | 'reconcile';
@@ -127,7 +137,18 @@ export function OrdersWorkspace({
       ? { ...order, branch: { ...order.branch, name: localizedName(known, locale) } }
       : order;
   }
-  const [branchFilter, setBranchFilter] = useState<string>(ALL_BRANCHES);
+  // Phase 4.2: Handoff mode and (only there) the Branch scope and the open order live in the URL
+  // (`?view=handoff&branch=<id>&order=<id>`), so a deep link and the browser's Back / Forward restore
+  // the scope together with the order that was open in it. Every value is validated
+  // (`parseHandoffSearchParams`; a Branch must also be one of this Membership's own).
+  // The Active / Completed / All views keep their local state exactly as before.
+  const searchParams = useSearchParams();
+  const urlState = parseHandoffSearchParams(searchParams);
+  const handoff = urlState.handoff;
+  const urlOrderId = urlState.orderId;
+  const [branchFilter, setBranchFilter] = useState<string>(() =>
+    urlState.handoff ? (resolveHandoffBranch(urlState.branchId, branches) ?? ALL_BRANCHES) : ALL_BRANCHES,
+  );
   const [orders, setOrders] = useState<OrderListItem[] | null>(null);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -172,7 +193,7 @@ export function OrdersWorkspace({
   const mountedRef = useRef(false);
   // Bumped on a Branch change and on unmount: an older list read is discarded.
   const generationRef = useRef(0);
-  const branchRef = useRef<string>(ALL_BRANCHES);
+  const branchRef = useRef<string>(branchFilter);
   // Every read (list or detail) gets a number; a pending check needs a read numbered after it.
   const readSeqRef = useRef(0);
   const listInFlightRef = useRef<{ seq: number; promise: Promise<ReadResult> } | null>(null);
@@ -351,6 +372,61 @@ export function OrdersWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOrderId, restaurantId]);
 
+  // Phase 4.2: the URL decides which order Handoff mode shows. A user action
+  // opens / closes the order itself and then pushes the URL, so by the time this
+  // runs the selection already matches; it only does work for history
+  // navigation (Back / Forward) and for a deep link on load. It reads the real
+  // `window.location`, not the router hook: two quick history steps can leave
+  // the hook's value unchanged between two renders, but the location is always
+  // what the browser is showing. `popstate` covers exactly those steps.
+  const wasHandoffRef = useRef(handoff);
+  const syncSelectionRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    syncSelectionRef.current = () => {
+      const state = parseHandoffSearchParams(new URLSearchParams(window.location.search));
+      const wasHandoff = wasHandoffRef.current;
+      wasHandoffRef.current = state.handoff;
+      if (!state.handoff) {
+        // Left Handoff mode (tab or Back): its selection goes with it.
+        if (wasHandoff && selectedIdRef.current !== null) closeDetail();
+        return;
+      }
+      // The entry's Branch scope first (this closes an open order of another Branch), then its order.
+      const wantedBranch = resolveHandoffBranch(state.branchId, branches) ?? ALL_BRANCHES;
+      if (wantedBranch !== branchRef.current) selectBranch(wantedBranch);
+      if (state.orderId === null) {
+        if (selectedIdRef.current !== null) closeDetail();
+      } else if (selectedIdRef.current !== state.orderId) {
+        detailTriggerRef.current = null;
+        void openOrder(state.orderId);
+      }
+    };
+  });
+  useEffect(() => {
+    queueMicrotask(() => syncSelectionRef.current());
+  }, [handoff, urlOrderId, urlState.branchId]);
+  useEffect(() => {
+    const onPopState = () => syncSelectionRef.current();
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  function pushHandoffUrl(target: { handoff: boolean; orderId: string | null; branchId?: string | null }) {
+    const scope = branchRef.current === ALL_BRANCHES ? null : branchRef.current;
+    const next = handoffSearch(window.location.search, {
+      ...target,
+      branchId: target.branchId !== undefined ? target.branchId : scope,
+    });
+    if (next === window.location.search) return;
+    window.history.pushState(null, '', next === '' ? window.location.pathname : next);
+  }
+
+  /** The user closed the open order (or it had to close): in Handoff mode the URL follows. */
+  function closeSelected() {
+    closeDetail();
+    if (handoff && urlOrderId !== null) pushHandoffUrl({ handoff: true, orderId: null });
+  }
+
   /**
    * A new Branch scope starts clean and synchronously: a response for the
    * previous scope can never land in this one. A pending check for an order of
@@ -377,6 +453,17 @@ export function OrdersWorkspace({
     setBranchFilter(next);
   }
 
+  /**
+   * A Branch change made by the user. In Handoff mode it is a history entry of its own that carries the scope and
+   * the order still open in it (an order of another Branch was just closed), so Back restores both together.
+   */
+  function changeBranch(next: string) {
+    selectBranch(next);
+    if (handoff) {
+      pushHandoffUrl({ handoff: true, orderId: selectedIdRef.current, branchId: next === ALL_BRANCHES ? null : next });
+    }
+  }
+
   async function openOrder(orderId: string) {
     if (pendingDetailReadRef.current === orderId) return;
     pendingDetailReadRef.current = orderId;
@@ -396,6 +483,7 @@ export function OrdersWorkspace({
       if (detailRequestRef.current !== requestId) return;
       commitDetail(detail);
       observeDetail(detail, seq, startedAt);
+      widenScopeForHandoffOrder(detail);
     } catch (error) {
       if (detailRequestRef.current !== requestId) return;
       if (isUnauthenticatedError(error)) {
@@ -410,6 +498,24 @@ export function OrdersWorkspace({
         detailReadRef.current = null;
       }
     }
+  }
+
+  /**
+   * Handoff only: an order the URL names that lies outside the Branch scope the URL names (a hand-edited link; our
+   * own history entries always pair them) would be open beside a queue that does not list it. The scope widens to
+   * all of the member's branches and the entry is rewritten, so the order and the queue agree.
+   */
+  function widenScopeForHandoffOrder(detail: OrderDetail) {
+    const scope = branchRef.current;
+    if (scope === ALL_BRANCHES || detail.branch.id === scope) return;
+    const url = parseHandoffSearchParams(new URLSearchParams(window.location.search));
+    if (!url.handoff || url.orderId !== detail.id) return;
+    selectBranch(ALL_BRANCHES);
+    window.history.replaceState(
+      null,
+      '',
+      handoffSearch(window.location.search, { handoff: true, orderId: detail.id, branchId: null }),
+    );
   }
 
   /** A detail read answers only the order it read. */
@@ -624,6 +730,15 @@ export function OrdersWorkspace({
     }
   }
 
+  function changeTab(next: OrdersTab) {
+    if (next === 'handoff') {
+      pushHandoffUrl({ handoff: true, orderId: null });
+      return;
+    }
+    if (handoff) pushHandoffUrl({ handoff: false, orderId: null });
+    changeView(next);
+  }
+
   function clearFilters() {
     setTypeFilter(null);
     setStatusFilter(null);
@@ -658,6 +773,9 @@ export function OrdersWorkspace({
       }),
     [orders, view, typeFilter, statusFilter, search, appliedSort],
   );
+  const handoffQueue = useMemo(() => (orders === null ? null : buildHandoffQueue(orders)), [orders]);
+  const canChangeHandoff = permissions.includes('orders.markServed');
+  const uncertainIds = useMemo(() => new Set(Object.keys(pendingChecks)), [pendingChecks]);
   const span = useMemo(() => {
     if (visibleOrders.length === 0) return null;
     let first = visibleOrders[0].createdAt;
@@ -669,14 +787,51 @@ export function OrdersWorkspace({
     return { first, last };
   }, [visibleOrders]);
 
-  const viewChipOptions: ChipOption<OrdersView>[] = VIEWS.map((option) => ({
-    value: option,
-    label: t(`orders.view.${option}` as const),
-    count: orders !== null ? counts[option] : undefined,
-  }));
+  const viewChipOptions: ChipOption<OrdersTab>[] = [
+    ...VIEWS.map((option) => ({
+      value: option,
+      label: t(`orders.view.${option}` as const),
+      count: orders !== null ? counts[option] : undefined,
+    })),
+    {
+      value: 'handoff' as const,
+      label: t('orders.view.handoff'),
+      count: handoffQueue !== null ? handoffQueue.total : undefined,
+    },
+  ];
 
   // The list side: identical in both layouts, only the card arrangement differs.
-  const queueContent = (
+  const queueContent = handoff ? (
+    <HandoffQueue
+      queue={
+        handoffQueue === null
+          ? null
+          : {
+              ...handoffQueue,
+              groups: [
+                { ...handoffQueue.groups[0], orders: handoffQueue.groups[0].orders.map(withBranchLabel) },
+                { ...handoffQueue.groups[1], orders: handoffQueue.groups[1].orders.map(withBranchLabel) },
+              ],
+            }
+      }
+      stale={ordersError !== null}
+      loadedAt={loadedAt}
+      permissions={permissions}
+      readOnly={!canChangeHandoff}
+      invalidOrderLink={urlState.invalidOrder}
+      uncertainIds={uncertainIds}
+      layout={isSplit ? 'column' : 'grid'}
+      selectedOrderId={selectedOrderId}
+      branches={branches}
+      branchId={branchFilter}
+      onBranchChange={changeBranch}
+      onOpen={(order, trigger) => {
+        detailTriggerRef.current = trigger;
+        void openOrder(order.id);
+        pushHandoffUrl({ handoff: true, orderId: order.id });
+      }}
+    />
+  ) : (
     <>
       {orders === null && !ordersError ? <LoadingState label={t('orders.loading')} /> : null}
 
@@ -792,7 +947,7 @@ export function OrdersWorkspace({
       if (orderDetail) void reconcileSelectedOrder(orderDetail.id);
     },
     onTransition: (to) => void handleTransition(to),
-    onClose: closeDetail,
+    onClose: closeSelected,
   };
 
   const viewTabs = (
@@ -801,8 +956,8 @@ export function OrdersWorkspace({
       size={isSplit ? 'md' : 'lg'}
       ariaLabel={t('orders.viewsLabel')}
       options={viewChipOptions}
-      value={view}
-      onChange={changeView}
+      value={handoff ? 'handoff' : view}
+      onChange={changeTab}
     />
   );
 
@@ -874,28 +1029,30 @@ export function OrdersWorkspace({
 
       {isSplit ? null : viewTabs}
 
-      <OrdersFilterBar
-        compact={isSplit}
-        type={typeFilter}
-        status={statusFilter}
-        statusOptions={statusesForView(view)}
-        typeCounts={typeCounts}
-        statusCounts={statusCounts}
-        search={search}
-        sort={appliedSort}
-        defaultSort={effectiveSort(view, null)}
-        sortOptions={sortsForView(view)}
-        branchId={branchFilter}
-        branches={branches}
-        hasActiveFilters={hasActiveFilters}
-        onTypeChange={setTypeFilter}
-        onStatusChange={setStatusFilter}
-        onSearchChange={setSearch}
-        onSortChange={setSort}
-        onBranchChange={selectBranch}
-        onClear={clearFilters}
-        onSortReset={() => setSort(null)}
-      />
+      {handoff ? null : (
+        <OrdersFilterBar
+          compact={isSplit}
+          type={typeFilter}
+          status={statusFilter}
+          statusOptions={statusesForView(view)}
+          typeCounts={typeCounts}
+          statusCounts={statusCounts}
+          search={search}
+          sort={appliedSort}
+          defaultSort={effectiveSort(view, null)}
+          sortOptions={sortsForView(view)}
+          branchId={branchFilter}
+          branches={branches}
+          hasActiveFilters={hasActiveFilters}
+          onTypeChange={setTypeFilter}
+          onStatusChange={setStatusFilter}
+          onSearchChange={setSearch}
+          onSortChange={setSort}
+          onBranchChange={selectBranch}
+          onClear={clearFilters}
+          onSortReset={() => setSort(null)}
+        />
+      )}
 
       {ordersError ? (
         // Initial failure (nothing loaded) vs. a failed refresh: the
