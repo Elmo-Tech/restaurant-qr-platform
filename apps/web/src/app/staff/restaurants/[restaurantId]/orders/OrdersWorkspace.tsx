@@ -23,7 +23,20 @@ import {
   type ReadObservation,
 } from '../../../../../lib/orders/handoff-recovery';
 import { canShowSplit } from '../../../../../lib/orders/split-layout';
-import { buildHandoffQueue } from '../../../../../lib/orders/handoff-queue';
+import { buildHandoffQueue, isHandoffStatus } from '../../../../../lib/orders/handoff-queue';
+import {
+  FOCUS_SETTLE_MS,
+  NO_GUARD,
+  acknowledgeGuard,
+  actionHold,
+  focusNeighbours,
+  guardForStatusChange,
+  handoffSequenceIds,
+  releaseSettled,
+  settlingGuard,
+  type HandoffActionGuard,
+  type HandoffFocusNotice,
+} from '../../../../../lib/orders/handoff-focus';
 import {
   handoffSearch,
   parseHandoffSearchParams,
@@ -56,6 +69,7 @@ import { PageHeader } from '../../../../../components/ui/PageHeader';
 import type { OrderDetailSync } from './OrderDetailContent';
 import { OrderDetailDialog, type OrderDetailDialogProps } from './OrderDetailDialog';
 import { HandoffQueue } from './HandoffQueue';
+import { HandoffFocusBar } from './HandoffFocusBar';
 import { OrderDetailPane } from './OrderDetailPane';
 import { ALL_BRANCHES, OrdersFilterBar } from './OrdersFilterBar';
 import { orderTypeLabel } from './OrderTypeBadge';
@@ -223,6 +237,24 @@ export function OrdersWorkspace({
   // Measured before paint so a deep-linked Order never flashes as a dialog.
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [isSplit, setIsSplit] = useState(false);
+
+  // Phase 4.3 One-task Focus: Handoff mode below the split width shows ONE order, its queue position and
+  // Previous / Next. The selection, the detail reads and the one guarded write are the same ones the split
+  // uses; this only adds (a) a pause on the focused order's action after a step or a status change, (b) the
+  // explanation when someone else changed the order, and (c) a tap-time check that a late gesture cannot reach
+  // an order other than the one it was drawn for. Desktop split behaviour is untouched (`focusModeRef`).
+  const focusModeRef = useRef(false);
+  const [focusGuard, setFocusGuard] = useState<HandoffActionGuard>(NO_GUARD);
+  const [focusNotice, setFocusNotice] = useState<HandoffFocusNotice | null>(null);
+  const [focusSequence, setFocusSequence] = useState<readonly string[]>([]);
+  const focusGuardRef = useRef<HandoffActionGuard>(NO_GUARD);
+  const focusGenerationRef = useRef(0);
+  const focusTimerRef = useRef<number | null>(null);
+  // Orders whose status THIS person's own successful write just changed: tells "I did it" from "someone else did".
+  const ownMovesRef = useRef<Map<string, OrderStatus>>(new Map());
+  useEffect(() => {
+    focusModeRef.current = handoff && !isSplit;
+  });
   useLayoutEffect(() => {
     const element = workspaceRef.current;
     if (!element || typeof ResizeObserver === 'undefined') return;
@@ -234,8 +266,53 @@ export function OrdersWorkspace({
   }, []);
 
   function commitDetail(next: OrderDetail | null) {
+    const previous = detailRef.current;
     detailRef.current = next;
     setOrderDetail(next);
+    // The focused order's status changed while it was in focus (not a different order being loaded).
+    if (focusModeRef.current && previous && next && previous.id === next.id && previous.status !== next.status) {
+      noteFocusedStatusChange(previous, next);
+    }
+  }
+  function commitFocusGuard(next: HandoffActionGuard) {
+    focusGuardRef.current = next;
+    setFocusGuard(next);
+  }
+  function clearFocusTimer() {
+    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = null;
+  }
+  /** A short pause on the order's action (and on Previous / Next); it lifts itself. */
+  function beginSettling(orderId: string) {
+    clearFocusTimer();
+    commitFocusGuard(settlingGuard(orderId, Date.now()));
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = null;
+      if (mountedRef.current) commitFocusGuard(releaseSettled(focusGuardRef.current, Date.now()));
+    }, FOCUS_SETTLE_MS + 25);
+  }
+  function resetFocusFeedback() {
+    clearFocusTimer();
+    commitFocusGuard(NO_GUARD);
+    setFocusNotice(null);
+  }
+  function noteFocusedStatusChange(previous: OrderDetail, next: OrderDetail) {
+    const own = ownMovesRef.current.get(next.id) === next.status;
+    ownMovesRef.current.delete(next.id);
+    const generation = ++focusGenerationRef.current;
+    const { guard, notice } = guardForStatusChange({
+      orderId: next.id,
+      own,
+      hasAction: getAvailableTransitions(next.status, permissions, next.type).length > 0,
+      generation,
+      now: Date.now(),
+    });
+    if (guard.kind === 'settling') beginSettling(next.id);
+    else {
+      clearFocusTimer();
+      commitFocusGuard(guard);
+    }
+    setFocusNotice(notice ? { orderId: next.id, from: previous.status, to: next.status, generation } : null);
   }
   function commitSync(next: OrderDetailSync) {
     syncRef.current = next;
@@ -337,6 +414,7 @@ export function OrdersWorkspace({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
       generationRef.current += 1;
       listInFlightRef.current = null;
       listQueuedRef.current = null;
@@ -466,6 +544,11 @@ export function OrdersWorkspace({
 
   async function openOrder(orderId: string) {
     if (pendingDetailReadRef.current === orderId) return;
+    // One-task Focus: a different order in focus starts with a pause on its action (a tap aimed at the previous one).
+    if (focusModeRef.current && selectedIdRef.current !== orderId) {
+      setFocusNotice(null);
+      beginSettling(orderId);
+    }
     pendingDetailReadRef.current = orderId;
     const requestId = ++detailRequestRef.current;
     selectedIdRef.current = orderId;
@@ -598,6 +681,7 @@ export function OrdersWorkspace({
    */
   function closeDetail() {
     invalidateDetailReads();
+    resetFocusFeedback();
     const closing = selectedIdRef.current;
     if (selectedOrderId !== null) {
       focusReturnRef.current = { trigger: detailTriggerRef.current, orderId: selectedOrderId };
@@ -643,10 +727,14 @@ export function OrdersWorkspace({
    * Everything here is keyed by order id, so closing the detail or opening another
    * order while the write is pending changes nothing about what happens to it.
    */
-  async function handleTransition(to: OrderStatus) {
+  async function handleTransition(to: OrderStatus, shown?: { orderId: string; status: OrderStatus }) {
     const detail = detailRef.current;
     if (!detail || detail.id !== selectedIdRef.current) return;
     const orderId = detail.id;
+    // One-task Focus: the tap is for the order AND the status the button was drawn for, and not for a screen that
+    // is still pausing or waiting for "Continue". A late gesture is dropped, never re-aimed at another order.
+    if (shown && (shown.orderId !== orderId || shown.status !== detail.status)) return;
+    if (focusModeRef.current && actionHold(focusGuardRef.current, orderId, Date.now()) !== null) return;
     if (locksRef.current.has(orderId) || pendingRef.current[orderId] || syncRef.current !== 'current') return;
     if (!getAvailableTransitions(detail.status, permissions, detail.type).some((option) => option.to === to)) return;
 
@@ -710,6 +798,7 @@ export function OrdersWorkspace({
       // a detail read that started before it settled can no longer overwrite it.
       if (selectedIdRef.current === orderId) {
         invalidateDetailReads();
+        ownMovesRef.current.set(orderId, updated.status);
         commitDetail(updated);
         setDetailError(null);
         commitSync('current');
@@ -718,6 +807,7 @@ export function OrdersWorkspace({
       void requestListRead('reconcile');
     } finally {
       locksRef.current.delete(orderId);
+      ownMovesRef.current.delete(orderId);
       if (mountedRef.current) setBusyIds((current) => without(current, orderId));
     }
   }
@@ -950,6 +1040,101 @@ export function OrdersWorkspace({
     onClose: closeSelected,
   };
 
+  // ---- Phase 4.3 One-task Focus (Handoff mode, below the split width) ----
+  const focusMode = handoff && !isSplit;
+  const sequenceIds = useMemo(
+    () => (handoffQueue === null ? [] : handoffSequenceIds(handoffQueue)),
+    [handoffQueue],
+  );
+  const neighbours = focusMode && selectedOrderId !== null ? focusNeighbours(focusSequence, selectedOrderId, sequenceIds) : null;
+  // Remember the queue as it was while the focused order was in it: where a departed order used to stand.
+  useEffect(() => {
+    if (neighbours !== null && neighbours.position !== null && neighbours.sequence !== focusSequence) {
+      queueMicrotask(() => setFocusSequence(neighbours.sequence));
+    }
+  });
+
+  function replaceHandoffUrlOrder(orderId: string) {
+    const scope = branchRef.current === ALL_BRANCHES ? null : branchRef.current;
+    const next = handoffSearch(window.location.search, { handoff: true, orderId, branchId: scope });
+    if (next !== window.location.search) window.history.replaceState(null, '', next);
+  }
+  /**
+   * Previous / Next. The URL entry is REPLACED, not pushed: Back from a focused order goes to the queue, not
+   * through every order that was stepped past. A step during the pause after another step is dropped, so a
+   * double tap is one step and never skips an order.
+   */
+  function stepFocus(orderId: string | null) {
+    if (orderId === null || !focusModeRef.current) return;
+    if (actionHold(focusGuardRef.current, orderId, Date.now()) === 'settling') return;
+    void openOrder(orderId);
+    replaceHandoffUrlOrder(orderId);
+  }
+  function continueFocus() {
+    const guard = focusGuardRef.current;
+    if (guard.kind !== 'confirm') return;
+    commitFocusGuard(acknowledgeGuard(guard, { orderId: guard.orderId, generation: guard.generation }));
+    setFocusNotice(null);
+  }
+
+  const guardHeld =
+    focusMode &&
+    selectedOrderId !== null &&
+    (focusGuard.kind === 'settling' || (focusGuard.kind === 'confirm' && focusGuard.orderId === selectedOrderId));
+  const confirming =
+    focusNotice !== null &&
+    focusGuard.kind === 'confirm' &&
+    focusGuard.orderId === focusNotice.orderId &&
+    focusGuard.generation === focusNotice.generation;
+  const focusNoticeView =
+    focusMode && focusNotice !== null && focusNotice.orderId === selectedOrderId
+      ? {
+          text: t(
+            !isHandoffStatus(focusNotice.to)
+              ? 'orders.focus.changedDone'
+              : confirming
+                ? 'orders.focus.changedAction'
+                : 'orders.focus.changed',
+            { status: statusLabel(focusNotice.to, orderDetail?.type) },
+          ),
+          showContinue: confirming,
+        }
+      : null;
+  const focusedStatus = selectedOrderId !== null ? orders?.find((order) => order.id === selectedOrderId)?.status : undefined;
+  const focusProps: OrderDetailDialogProps | null =
+    focusMode && neighbours !== null
+      ? {
+          ...detailProps,
+          isTransitioning: detailProps.isTransitioning || guardHeld,
+          // The tap carries the order and status its button was drawn for (see handleTransition).
+          onTransition: (to) =>
+            void handleTransition(to, orderDetail ? { orderId: orderDetail.id, status: orderDetail.status } : undefined),
+          largePrimaryAction: true,
+          focus: {
+            closeLabel: t('orders.focus.back'),
+            bar: (
+              <HandoffFocusBar
+                position={neighbours.position}
+                total={neighbours.total}
+                groupLabel={
+                  neighbours.position !== null && focusedStatus !== undefined && isHandoffStatus(focusedStatus)
+                    ? t(`orders.handoff.group.${focusedStatus}` as const)
+                    : null
+                }
+                hasPrevious={neighbours.previousId !== null}
+                hasNext={neighbours.nextId !== null}
+                navPaused={focusGuard.kind === 'settling'}
+                notice={focusNoticeView}
+                onBack={closeSelected}
+                onPrevious={() => stepFocus(neighbours.previousId)}
+                onNext={() => stepFocus(neighbours.nextId)}
+                onContinue={continueFocus}
+              />
+            ),
+          },
+        }
+      : null;
+
   const viewTabs = (
     <ChipGroup
       variant="segmented"
@@ -1081,7 +1266,7 @@ export function OrdersWorkspace({
         queueContent
       )}
 
-      {!isSplit && selectedOrderId ? <OrderDetailDialog {...detailProps} /> : null}
+      {!isSplit && selectedOrderId ? <OrderDetailDialog {...(focusProps ?? detailProps)} /> : null}
     </div>
   );
 }

@@ -89,9 +89,10 @@ function makeOrder({
   id, status, type = 'DINE_IN', minutesAgo = 10, branch = BRANCH_MAIN, table = null, customer = null, delivery = null,
   items = DEFAULT_ITEMS, deliveryFeeCents = 0, history = null,
 }) {
-  const lines = items.map(([name, unitCents, quantity], index) => ({
+  // `items`: [name, unitCents, quantity, modifiers?] -- `modifiers` are the snapshotted {groupName, optionName, priceAdjustment}.
+  const lines = items.map(([name, unitCents, quantity, modifiers = []], index) => ({
     productId: `product-${index + 1}`, productNameSnapshot: name, variantName: null, unitPrice: money(unitCents), quantity,
-    discountAmount: '0.00', lineTotal: money(unitCents * quantity), modifiers: [],
+    discountAmount: '0.00', lineTotal: money(unitCents * quantity), modifiers,
   }));
   const subtotal = items.reduce((sum, [, unitCents, quantity]) => sum + unitCents * quantity, 0);
   const steps = pathTo(status, type);

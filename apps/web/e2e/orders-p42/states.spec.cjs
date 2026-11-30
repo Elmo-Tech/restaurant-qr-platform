@@ -102,7 +102,7 @@ test('7 en: without orders.view, or without the ordering entitlement, Handoff mo
 });
 
 for (const locale of ['ar', 'en']) {
-  test(`8 ${locale} 390: phone falls back to the focused dialog (one-task focus is 4.3); URL, close and Back work`, async ({ page, context }) => {
+  test(`8 ${locale} 390: phone shows the order in one-task focus (4.3 adds its behaviour); URL, back to queue and Back work`, async ({ page, context }) => {
     ({ stub } = await openHandoff(page, context, { locale, width: 390, height: 844 }));
     await expect(page.locator('html')).toHaveAttribute('dir', locale === 'ar' ? 'rtl' : 'ltr');
     await expect(page.getByTestId('handoff-count-READY')).toHaveText('6');
@@ -113,7 +113,7 @@ for (const locale of ['ar', 'en']) {
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page).toHaveURL(/view=handoff&order=order-ready-delivery-1$/);
     await shot(page, 'dialog', locale, 390);
-    await page.getByRole('dialog').getByRole('button', { name: msg(locale, 'common.close'), exact: true }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name: msg(locale, 'orders.focus.back'), exact: true }).first().click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page).toHaveURL(/view=handoff$/);
     await page.goBack();

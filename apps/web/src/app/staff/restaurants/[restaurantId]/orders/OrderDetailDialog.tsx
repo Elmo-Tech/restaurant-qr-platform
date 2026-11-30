@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import type { OrderDetail } from '../../../../../lib/orders/types';
 import { OrderDetailContent, type OrderDetailContentProps } from './OrderDetailContent';
@@ -28,6 +28,11 @@ export type OrderDetailDialogProps = Omit<
   /** Re-runs the failed detail READ; never a status change. */
   onRetryRead: () => void;
   onClose: () => void;
+  /**
+   * Phase 4.3 One-task Focus: the Handoff focus header rendered above the detail (loading, error and loaded),
+   * and the accessible name of the header's close control ("Back to queue"). Everything else is the same dialog.
+   */
+  focus?: { bar: ReactNode; closeLabel: string };
 };
 
 /**
@@ -59,6 +64,7 @@ export function OrderDetailDialog({
   detailError,
   onRetryRead,
   onClose,
+  focus,
   ...contentProps
 }: OrderDetailDialogProps) {
   const { t } = useStaffI18n();
@@ -149,7 +155,7 @@ export function OrderDetailDialog({
   });
 
   const closeButton = (
-    <OrderDetailCloseButton label={t('common.close')} onClose={onClose} initialFocus />
+    <OrderDetailCloseButton label={focus?.closeLabel ?? t('common.close')} onClose={onClose} initialFocus />
   );
 
   return (
@@ -168,6 +174,7 @@ export function OrderDetailDialog({
           tabIndex={-1}
           className="pointer-events-auto flex h-full w-full flex-col overflow-hidden bg-card pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-xl focus:outline-none sm:h-auto sm:max-h-[calc(100vh-64px)] sm:max-w-[520px] sm:rounded-lg sm:pt-0 sm:pb-0"
         >
+          {focus?.bar ?? null}
           {order ? (
             <OrderDetailContent
               {...contentProps}

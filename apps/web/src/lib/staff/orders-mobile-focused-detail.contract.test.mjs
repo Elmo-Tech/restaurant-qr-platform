@@ -70,7 +70,8 @@ test('phones: next action full-width and last; split pane and tablet footer unch
   assert.match(content, /flex flex-shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-4 max-sm:/);
   // ...and phones only add max-sm: variants.
   assert.match(content, /max-sm:flex-col max-sm:flex-nowrap max-sm:items-stretch/);
-  assert.match(content, /className="px-6 py-2\.5 text-base max-sm:h-12 max-sm:w-full"/);
+  // Phase 4.3 adds an opt-in `largePrimaryAction` (One-task Focus); the default classes are unchanged.
+  assert.match(content, /className=\{`px-6 py-2\.5 text-base max-sm:h-12 max-sm:w-full \$\{largePrimaryAction \? 'min-h-12 w-full' : ''\}`\}/);
   // Destructive actions stay in the separate secondary group, never the primary one.
   const forwardStart = content.indexOf('{forwardTransitions.length > 0 ? (');
   assert.ok(content.indexOf('destructiveTransitions.map') < forwardStart);
@@ -84,7 +85,8 @@ test('closing invalidates an outstanding read; duplicate reads are joined', () =
   assert.match(invalidate, /detailRequestRef\.current \+= 1;/);
   assert.match(invalidate, /pendingDetailReadRef\.current = null;/);
   const open = block(workspace, /async function openOrder/);
-  assert.match(open, /if \(pendingDetailReadRef\.current === orderId\) return;\s*pendingDetailReadRef\.current = orderId;/);
+  // Phase 4.3: One-task Focus starts its pause between the duplicate-read guard and the read itself.
+  assert.match(open, /if \(pendingDetailReadRef\.current === orderId\) return;[\s\S]*?beginSettling\(orderId\);[\s\S]*?pendingDetailReadRef\.current = orderId;/);
   assert.match(open, /if \(detailRequestRef\.current === requestId\) \{\s*pendingDetailReadRef\.current = null;/);
   // Still a READ only: never a status write from open / Retry.
   assert.doesNotMatch(open, /updateOrderStatus/);
@@ -118,7 +120,7 @@ test('switching narrow <-> split keeps one selection, one detail state, one writ
   assert.match(workspace, /const detailProps: OrderDetailDialogProps = \{/);
   assert.match(workspace, /onTransition: \(to\) => void handleTransition\(to\),/);
   assert.match(workspace, /<OrderDetailPane selectedOrderId=\{selectedOrderId\} \{\.\.\.detailProps\} \/>/);
-  assert.match(workspace, /\{!isSplit && selectedOrderId \? <OrderDetailDialog \{\.\.\.detailProps\} \/> : null\}/);
+  assert.match(workspace, /\{!isSplit && selectedOrderId \? <OrderDetailDialog \{\.\.\.\(focusProps \?\? detailProps\)\} \/> : null\}/);
   // The layout switch never touches selection or detail state.
   const measure = workspace.slice(workspace.indexOf('const workspaceRef'), workspace.indexOf('function commitDetail'));
   assert.doesNotMatch(measure, /setSelectedOrderId|setOrderDetail|setDetailSync|commitDetail|commitSync/);

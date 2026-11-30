@@ -39,6 +39,8 @@ export interface OrderDetailContentProps {
   sync?: OrderDetailSync;
   /** Re-READS the Order (never a write) when its latest state is unverified. */
   onReloadDetail?: () => void;
+  /** Phase 4.3 One-task Focus: the forward action is full-width and at least 48px tall at every width. */
+  largePrimaryAction?: boolean;
 }
 
 /**
@@ -66,6 +68,7 @@ export function OrderDetailContent({
   headerAction = null,
   sync = 'current',
   onReloadDetail,
+  largePrimaryAction = false,
 }: OrderDetailContentProps) {
   const { t, formatDateTime, formatTime, formatDayMonth } = useStaffI18n();
 
@@ -402,7 +405,8 @@ export function OrderDetailContent({
                   key={transition.to}
                   type="button"
                   variant="primary"
-                  className="px-6 py-2.5 text-base max-sm:h-12 max-sm:w-full"
+                  className={`px-6 py-2.5 text-base max-sm:h-12 max-sm:w-full ${largePrimaryAction ? 'min-h-12 w-full' : ''}`}
+                  data-testid="order-primary-action"
                   disabled={isTransitioning}
                   onClick={() => onTransition(transition.to)}
                 >
