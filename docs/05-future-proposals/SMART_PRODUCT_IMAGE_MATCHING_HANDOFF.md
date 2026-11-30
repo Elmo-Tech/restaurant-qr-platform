@@ -1,11 +1,11 @@
 # WAYTA — Smart Product Image Matching: owner-approved discovery handoff
 
-**Date:** 2026-11-30  
-**Repository:** `Elmo-Tech/restaurant-qr-platform`  
-**Feature branch:** `feat/smart-product-image-matching`  
-**Branch base at creation:** `f73b8517aaa8c00764549c80197408a99bf13330` (latest main verified immediately before branch creation)  
-**Status:** Owner authorized feature-branch implementation after UX review. The scope amendment at the end supersedes automatic matching and expands to Categories. No production database writes, merge to main or deployment authorized.  
-**Next conversation:** Read this entire handoff and the relevant live repository sources, discuss the technical plan, and wait for explicit owner approval before implementation. Do not restart the functional discovery.
+**Date:** 2026-11-30
+**Repository:** `Elmo-Tech/restaurant-qr-platform`
+**Feature branch:** `feat/smart-product-image-matching`
+**Branch base at creation:** `f73b8517aaa8c00764549c80197408a99bf13330` (latest main verified immediately before branch creation)
+**Status:** Initial implementation delivered on the feature branch; draft PR #111, QA and owner acceptance pending. The scope amendment below supersedes automatic matching and expands to Categories. No production database writes, merge to main or deployment authorized.
+**Next conversation:** Read this handoff, especially the latest implementation checkpoint, and inspect the live branch, PR #111, and current CI results. Sections 1–9 preserve historical discovery; the subsequent approved scope amendment and implementation checkpoint take precedence. Do not restart functional discovery.
 
 ## 1. Goal and boundaries
 
@@ -117,7 +117,7 @@ PR #106 merged at `ed3acc7884f14dc5c974d019d318a39bb3703853`. All 14 PR checks p
 
 The feature branch was created from latest main `f73b8517aaa8c00764549c80197408a99bf13330`, not from the production deployment SHA or old library branch. Other work may continue on main; recheck branch divergence, exact base/head and CI before coding/merging. Never merge FOLIO draft PR #8 as part of this task. Do not reuse old CI results as evidence for new code.
 
-## 8. What the new chat must do BEFORE implementation
+## 8. Historical pre-implementation gates and continuing acceptance criteria
 
 Read this handoff, AGENTS.md and relevant domain/technical/UI specs plus the actual latest code. Compare feature branch and main, report material changes/conflicts. Present a detailed technical design for discussion, NOT implementation: matching algorithm and strict eligibility, narrow shared-media fence/ownership and concurrency design, API request/response shapes and permissions, import selection storage and approval consistency, editor and import UX/async states, migration compatibility, observability and rollback. Clearly distinguish approved behavior above from proposed engineering decisions. Do not silently add a new product relation, column, automatic mutation, external provider, entitlement or workflow. Propose acceptance criteria and test plan; agree outstanding engineering trade-offs with owner first. Record explicit decision/spec amendment once approved. No code until explicit owner instruction. When authorized, work in small reviewed checkpoints on this branch, isolated dev DB for migrations, test actual PG, never deploy or merge without separate instruction.
 
@@ -125,7 +125,7 @@ Minimum future acceptance coverage (not executed tests): multilingual strict mat
 
 ## 9. ERP and handoff record
 
-Title: Prepare Smart Product Image Matching Discovery Handoff  
+Title: Prepare Smart Product Image Matching Discovery Handoff
 Description: Record the owner-approved product-image suggestion experience for Product Editor and Menu Import, shared-file reference lifecycle, strict multilingual matching boundaries, unchanged restaurant product model, repository findings and remaining technical design/QA gates; establish a dedicated branch from current main without implementation.
 
 Future ERP feature breakdown is to be agreed with the technical plan, not represented as completed work. This file is the living functional handoff. Update it and the approved decision/spec records when the next design decisions are made. The only authorized change in this checkpoint is this Markdown document on the dedicated branch.
@@ -141,3 +141,12 @@ The owner has explicitly authorized implementation on `feat/smart-product-image-
 - Technical delivery: conservative deterministic matching against live multilingual reviewed names, taxonomy and canonical aliases/tags; full identity, no broad fallback, no related-tag inference. Prefer no match to an inaccurate suggestion. Stage safety foundation, staff API and UI, import transaction/selection handling and real PostgreSQL/regression/browser verification. Exact-name/canonical-alias matching is an initial conservative slice; contextual ingredient-only matching and broader coverage require explicit safe evidence and tests. No accuracy or production inventory claims. No merge/deployment or production database change authorized.
 
 Implementation status: this amendment records owner-approved behavior; feature not yet release-ready. The original discovery and previously applied migrations remain historical records.
+
+## Implementation checkpoint — 2026-11-30
+
+- Draft PR [#111](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/111), `feat/smart-product-image-matching`, application revision `0cc2dbe49a7d46da50de6aef5e9e5a3c971222d5`; main at `6a092a862da9a4b8bd503212d0d3da15b401a35b` (zero commits behind at verification). No merge or deployment.
+- Implemented manual suggestion actions for Product/Category create and edit, staging the selected photo until explicit Save; existing upload and remove actions remain. Replacement is deliberate through selection and Save, with explanatory UI text, not an additional confirmation dialog. Optional image-assignment failure is distinct from product creation success. Menu Import preserves its existing review and no-image approval path; included new Categories and Products participate in inline choices, photo-only selection, bulk controls, alternatives, and combined assignment count. Existing reused categories keep their images. Selections use browser sessionStorage for same-tab reload/retry, not server-side draft persistence or cross-device synchronization.
+- Common deterministic matching uses reviewed published taxonomy-managed intact photos, multilingual exact and canonical aliases, explicit compatible context and decisive ingredients, rejecting ambiguous or conflicting identities. Initial technical caps: 1,000 eligible catalog assets (larger catalogs fail closed), 5,000 aliases, 880 request rows, three candidates per row, four parallel integrity checks. These are unbenchmarked engineering bounds, not measured capacity guarantees. No external or paid API.
+- Forward migration `20261201130000_shared_food_image_assignment` permits authorized canonical Product/Category assignments only, preserves other shared-path fences, protects library-owned and reserved paths from generic unlink, and preserves archived references and guarded permanent deletion receipts. No new Product/Category fields. Approval revalidates fresh draft row/context/revision/eligibility and runs in its existing transaction.
+- Verified before this documentation-only follow-up: matcher Jest 6/6 and import selection Node tests 2/2 using exact application source blobs; GitHub API, Web and Platform typechecks passed; schema validation and migration-chain rehearsal passed in disposable PostgreSQL; the food-library HTTP lifecycle suite, including the new cross-tenant shared-image and atomic-import case, passed. Promotions and onboarding PostgreSQL regression, combined integration, size add-ons and WhatsApp UX workflows passed. The VERDE release candidate workflow passed its functional checks but failed its final whitespace check on this handoff; this follow-up removes trailing whitespace. Other workflows were still running. Recheck all checks on the latest PR head rather than carrying forward prior statuses as a release approval.
+- Remaining release gates: actual mobile/desktop browser acceptance of all three new Staff flows (RTL/LTR, keyboard/focus, sticky footer, partial success and retry), production read-only eligible inventory/coverage check, performance measurement at realistic catalog sizes, and explicit owner approval. Dedicated concurrent assignment versus archive/delete and replacement/clear coverage remains to be confirmed; do not infer that coverage solely from the existing library lifecycle suite. Do not apply the migration to any shared development or production database without isolation/approval. Production backfill/publication status remains unverified. Keep the PR draft until these gates are satisfied.
