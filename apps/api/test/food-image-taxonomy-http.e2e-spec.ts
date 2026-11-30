@@ -588,7 +588,12 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, { ...picked, expectedRevision: 999 }).expect(409);
 
       const filesBefore = (await readdir(uploadDir)).sort();
-      await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked).expect(200);
+      // Competing approvals of the same empty target: exactly one wins.
+      const competing = await Promise.all([
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+      ]);
+      expect(competing.map((response) => response.status).sort()).toEqual([200, 409]);
       const secondResult = await staffPost(path(second.restaurant.id), second.cookie,
         { ...query, categoryId: second.category.id }).expect(200);
       await staffPut(path(second.restaurant.id, '/PRODUCT/' + second.product.id), second.cookie, choice(secondResult.body.data as Suggestion)).expect(200);
@@ -638,7 +643,45 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
 
       await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + first.product.id + '/image', first.cookie).expect(204);
       await access(join(uploadDir, image.assetPath.slice('/media/'.length)));
-      await post('/bulk-archive', { images: [ref(image.id, 2)] }).expect(200);
+      // Upload/remove concurrently on both entity types. The shared file
+      // must survive, and whichever private upload loses must be reclaimed.
+      for (const target of [
+        { collection: 'products', entityId: first.product.id },
+        { collection: 'categories', entityId: first.category.id },
+      ]) {
+        const imageRoute = '/api/v1/restaurants/' + first.restaurant.id + '/' + target.collection + '/' + target.entityId + '/image';
+        const localFile = await fixtureFile();
+        const beforeRace = new Set(await readdir(uploadDir));
+        const [uploaded, removed] = await Promise.all([
+          request(app.getHttpServer()).post(imageRoute).set('Origin', originStaff).set('Cookie', first.cookie)
+            .attach('image', localFile.buffer, { filename: localFile.originalname, contentType: localFile.mimetype }),
+          staffDelete(imageRoute, first.cookie),
+        ]);
+        expect(uploaded.status).toBe(200);
+        expect(removed.status).toBe(204);
+        const currentPath = target.collection === 'products'
+          ? (await prisma.product.findUniqueOrThrow({ where: { id: target.entityId } })).primaryImageAssetPath
+          : (await prisma.category.findUniqueOrThrow({ where: { id: target.entityId } })).imageAssetPath;
+        const newFiles = (await readdir(uploadDir)).filter((filename) => !beforeRace.has(filename));
+        expect(newFiles.sort()).toEqual(currentPath ? [currentPath.slice('/media/'.length)] : []);
+        await staffDelete(imageRoute, first.cookie).expect(204);
+        expect((await readdir(uploadDir)).filter((filename) => !beforeRace.has(filename))).toEqual([]);
+        await access(join(uploadDir, image.assetPath.slice('/media/'.length)));
+      }
+      // Assignment and archive may serialize in either order, but a stale
+      // selection must never create a reference to an already archived image.
+      const [racingAssignment, racingArchive] = await Promise.all([
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+        post('/bulk-archive', { images: [ref(image.id, 2)] }),
+      ]);
+      expect([200, 409]).toContain(racingAssignment.status);
+      expect([200, 409]).toContain(racingArchive.status);
+      if (racingArchive.status === 409) {
+        await post('/bulk-archive', { images: [ref(image.id, 2)] }).expect(200);
+      }
+      const racedProduct = await prisma.product.findUniqueOrThrow({ where: { id: first.product.id } });
+      expect(racedProduct.primaryImageAssetPath).toBe(racingAssignment.status === 200 ? image.assetPath : null);
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + first.product.id + '/image', first.cookie).expect(204);
       const archived = await staffPost(path(first.restaurant.id), first.cookie, query).expect(200);
       expect((archived.body.data as Suggestion).candidates.some((candidate) => candidate.imageId === image.id)).toBe(false);
       await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked).expect(409);
@@ -650,7 +693,13 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/categories/' + first.category.id + '/image', first.cookie).expect(204);
       await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/categories/' + importedCategoryId + '/image', first.cookie).expect(204);
       await access(join(uploadDir, image.assetPath.slice('/media/'.length)));
-      await post('/' + image.id + '/permanent-delete', { expectedRevision: 3, confirmation: 'DELETE' }).expect(200);
+      const [deleteResult, lateAssignment] = await Promise.all([
+        post('/' + image.id + '/permanent-delete', { expectedRevision: 3, confirmation: 'DELETE' }),
+        staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked),
+      ]);
+      expect(deleteResult.status).toBe(200);
+      expect(lateAssignment.status).toBe(409);
+      expect((await prisma.product.findUniqueOrThrow({ where: { id: first.product.id } })).primaryImageAssetPath).toBeNull();
       await expect(access(join(uploadDir, image.assetPath.slice('/media/'.length)))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       for (const restaurantId of restaurantIds) {
