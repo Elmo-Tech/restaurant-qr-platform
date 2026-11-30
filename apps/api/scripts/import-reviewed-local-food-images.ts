@@ -176,12 +176,13 @@ async function main(): Promise<void> {
                       : 'INDEPENDENT_REVIEW',
                     ownerDecisionRef:
                       item.ownerAttestation?.decisionRef ?? null,
-                    ownerAcceptedAt:
-                      item.ownerAttestation?.acceptedAt ?? null,
+                    ownerAcceptedAt: item.ownerAttestation?.acceptedAt ?? null,
                     ownerAcceptsQualityWithoutScores:
-                      item.ownerAttestation?.acceptsQualityWithoutScores ?? false,
+                      item.ownerAttestation?.acceptsQualityWithoutScores ??
+                      false,
                     ownerAcceptsUsageRightsResponsibility:
-                      item.ownerAttestation?.acceptsUsageRightsResponsibility ?? false,
+                      item.ownerAttestation?.acceptsUsageRightsResponsibility ??
+                      false,
                     tagCodes: item.tagCodes,
                     sectors: item.sectors,
                     presentation: item.presentation,
