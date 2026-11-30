@@ -272,9 +272,11 @@ test("network failure is retryable and stale approval is refused", async ({
     { times: 1 },
   );
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "Could not reach the API",
-  );
+  // Next.js also renders a route-announcer with role="alert".
+  // Assert the specific, visible library error rather than every page alert.
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Could not reach the API. Try again." }),
+  ).toBeVisible();
   await expect(page.locator("article")).toHaveCount(0);
   await page.getByRole("button", { name: "Try again", exact: true }).click();
   await expect(page.locator("article")).toHaveCount(4);
