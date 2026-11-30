@@ -25,6 +25,7 @@ export function RoundActions({
   busy,
   disabled,
   error,
+  notice,
   onTransition,
 }: {
   round: SessionRound;
@@ -34,6 +35,8 @@ export function RoundActions({
   /** Some order in the panel is being changed: no second request until it settles. */
   disabled: boolean;
   error: string | null;
+  /** Recovery state of an order whose last change is unsettled or just settled (never an action). */
+  notice?: { text: string; variant: 'info' | 'success' | 'warning' } | null;
   onTransition: (to: OrderStatus) => void;
 }) {
   const { t } = useStaffI18n();
@@ -41,11 +44,12 @@ export function RoundActions({
   const forward = options.filter((option) => !isDestructiveTransition(option.to));
   const destructive = options.filter((option) => isDestructiveTransition(option.to));
 
-  if (options.length === 0 && !error) return null;
+  if (options.length === 0 && !error && !notice) return null;
 
   return (
     <div className="mt-3 flex flex-col gap-2">
       {error ? <Alert variant="error">{error}</Alert> : null}
+      {notice ? <Alert variant={notice.variant}>{notice.text}</Alert> : null}
       {options.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           {forward.map((option) => (

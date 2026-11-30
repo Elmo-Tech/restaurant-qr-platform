@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { Alert } from '../../../../../components/ui/Alert';
 import { Button } from '../../../../../components/ui/Button';
@@ -17,6 +17,12 @@ import * as sessionsApi from '../../../../../lib/table-sessions/api';
 import * as ordersApi from '../../../../../lib/orders/api';
 import type { OrderStatus } from '../../../../../lib/orders/types';
 import { getAvailableTransitions } from '../../../../../lib/orders/transitions';
+import {
+  ORDERS_ACTION_TIMEOUT_MS,
+  classifyOrderActionError,
+  type OrderFeedback,
+} from '../../../../../lib/orders/handoff-recovery';
+import type { SessionOrderRecovery } from '../../../../../lib/table-sessions/order-recovery';
 import { RoundActions } from './RoundActions';
 import type { SessionCapabilities } from '../../../../../lib/table-sessions/capabilities';
 import type { SessionDetail, SessionRound } from '../../../../../lib/table-sessions/types';
@@ -63,6 +69,7 @@ export function SessionDrawer({
   isBoardFresh,
   onMutationStart,
   onMutationEnd,
+  orderRecovery,
   permissions,
   canViewOrders,
   intent,
@@ -78,6 +85,11 @@ export function SessionDrawer({
   isBoardFresh: () => boolean;
   onMutationStart: () => boolean;
   onMutationEnd: (drawerIsCurrent: boolean) => void;
+  /**
+   * Unsettled order transitions (unknown outcome / conflict). Owned by the Tables workspace, NOT by this
+   * drawer, so a pending recovery survives switching sessions and closing and reopening the panel.
+   */
+  orderRecovery: SessionOrderRecovery;
   /** The Membership's permission keys: only the order actions they allow are offered (the Backend enforces). */
   permissions: string[];
   canViewOrders: boolean;
@@ -108,6 +120,7 @@ export function SessionDrawer({
   // Order control: one action at a time, with its error shown on the order it concerns.
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<{ orderId: string; message: string } | null>(null);
+  const recovery = useSyncExternalStore(orderRecovery.subscribe, orderRecovery.getSnapshot, orderRecovery.getSnapshot);
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -136,6 +149,8 @@ export function SessionDrawer({
   const runRead = useCallback(
     (background: boolean): ReadPromise => {
       const request = ++requestRef.current;
+      // Numbered when it STARTS: only a read that started after a failed write may answer for that write.
+      const orderRead = orderRecovery.startRead();
       // Any read, background included, withdraws the "known fresh" claim: a click spanning a read is refused.
       freshRef.current = false;
       let slowTimer: number | null = null;
@@ -162,6 +177,11 @@ export function SessionDrawer({
           setLastReadAt(new Date());
           setReadState('fresh');
           setLoadError(null);
+          orderRecovery.applyRead(
+            sessionId,
+            orderRead,
+            new Map(fresh.rounds.map((item) => [item.order.id, item.order.status])),
+          );
           onDetailLoadedRef.current?.(fresh);
           return fresh;
         } catch (error) {
@@ -182,7 +202,7 @@ export function SessionDrawer({
       inFlightRef.current = { seq: request, promise };
       return promise;
     },
-    [restaurantId, sessionId],
+    [restaurantId, sessionId, orderRecovery],
   );
 
   /**
@@ -228,8 +248,10 @@ export function SessionDrawer({
       requestRef.current += 1;
       inFlightRef.current = null;
       queuedRef.current = null;
+      // A notice about a settled order has served its purpose; an unresolved one stays for the next time this session opens.
+      orderRecovery.dismissSettled();
     };
-  }, [requestRead]);
+  }, [requestRead, orderRecovery]);
 
   // Keep the open session current: poll while the tab is visible, and read again when it becomes visible.
   useEffect(() => {
@@ -349,14 +371,23 @@ export function SessionDrawer({
   }
 
   /**
-   * The same action the Orders page performs: PATCH the order status with the
-   * status we saw (`expectedStatus`), then re-read the session so every total,
-   * badge and the board reflect what the Backend now says. A stale order is
-   * reported the same way the Orders page reports it.
+   * The same action, with the same safeguards, as the Orders page: PATCH the order
+   * status with the status we saw (`expectedStatus`), at most once and bounded by a
+   * client timeout, then re-read the session. The write is never replayed.
+   * A conflict (`ORDER_STATUS_CHANGED`, `ORDER_INVALID_TRANSITION`, a vanished
+   * order) or NO answer (timeout, network failure, 408, 5xx) is recorded in the
+   * workspace-owned `orderRecovery`: that order stays blocked until a read that
+   * STARTED afterwards reports its real state. For an unknown outcome an unchanged
+   * status is not proof the write failed -- the server may still commit it -- so
+   * only the settle window (a heuristic, never proof) ever releases it, and even
+   * then as "unconfirmed". Recording happens even if the Staff member has already
+   * switched sessions or closed the panel; the store outlives this drawer.
    */
   async function handleOrderTransition(round: SessionRound, to: OrderStatus) {
     if (!canViewOrders || !boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current) return;
-    const current = detailRef.current?.rounds.find((item) => item.order.id === round.order.id);
+    const orderId = round.order.id;
+    if (orderRecovery.getSnapshot().checks[orderId]) return;
+    const current = detailRef.current?.rounds.find((item) => item.order.id === orderId);
     if (!current || current.order.status !== round.order.status ||
         !getAvailableTransitions(current.order.status, permissions, current.order.type).some((item) => item.to === to)) return;
     if (!onMutationStart()) return;
@@ -365,32 +396,40 @@ export function SessionDrawer({
     const generation = generationRef.current;
     const isCurrent = () => mountedRef.current && generationRef.current === generation;
     freshRef.current = false;
-    const orderId = round.order.id;
+    const sessionIdAtStart = sessionId;
     setBusyOrderId(orderId);
     setOrderError(null);
     try {
-      await ordersApi.updateOrderStatus(restaurantId, orderId, {
-        expectedStatus: round.order.status,
-        status: to,
-      });
+      await ordersApi.updateOrderStatus(
+        restaurantId,
+        orderId,
+        { expectedStatus: round.order.status, status: to },
+        { signal: AbortSignal.timeout(ORDERS_ACTION_TIMEOUT_MS) },
+      );
       if (!isCurrent()) return;
       await load();
     } catch (error) {
-      if (!isCurrent()) return;
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
+      const failure = classifyOrderActionError(error);
+      if (failure === 'unauthenticated') {
+        if (isCurrent()) redirectToLogin();
         return;
       }
-      // Never retry a write whose outcome is unknown; first reconcile via a read.
-      setOrderError({
-        orderId,
-        message:
-          !(error instanceof ApiError) || error.status === 408 || error.status >= 500
-            ? t('sessions.detail.unknownOutcome')
-            : error.code === 'ORDER_STATUS_CHANGED'
-              ? t('orders.transitionStale')
-              : describeError(error),
-      });
+      if (failure === 'conflict' || failure === 'unknown') {
+        // Never retry a write whose outcome is unknown or stale; the order stays blocked until a later read answers.
+        orderRecovery.record({
+          orderId,
+          sessionId: sessionIdAtStart,
+          branchId: boardBranchId,
+          from: round.order.status,
+          to,
+          kind: failure,
+        });
+      }
+      if (!isCurrent()) return;
+      if (failure === 'denied' || failure === 'rejected') {
+        // Definitely not applied; the order stays actionable once the re-read confirms the state.
+        setOrderError({ orderId, message: describeError(error) });
+      }
       await load();
     } finally {
       onMutationEnd(isCurrent());
@@ -410,6 +449,44 @@ export function SessionDrawer({
       t('sessions.notice.closed'),
       ['SESSION_HAS_PENDING_ORDERS'],
     );
+  }
+
+  /** The status as Staff see it: a delivered order reads "Delivered", not "Served" (as on the Orders page). */
+  function recoveryNotice(round: SessionRound): { text: string; variant: 'info' | 'success' | 'warning' } | null {
+    const item: OrderFeedback | undefined = recovery.feedback[round.order.id];
+    if (!item) return null;
+    const status = t(
+      round.order.type === 'DELIVERY' && item.status === 'SERVED'
+        ? 'orders.status.DELIVERED'
+        : (`orders.status.${item.status}` as const),
+    );
+    switch (item.kind) {
+      case 'conflict':
+        return { text: t('orders.recovery.conflict'), variant: 'warning' };
+      case 'conflictResolved':
+        return { text: t('orders.transitionStale'), variant: 'warning' };
+      case 'checking':
+        // The drawer's long-standing wording for "the write may or may not have happened".
+        return { text: t('sessions.detail.unknownOutcome'), variant: 'warning' };
+      case 'stillSame':
+        return {
+          text:
+            item.observedAt === undefined
+              ? t('sessions.detail.unknownOutcome')
+              : t('orders.recovery.stillSame', { status, time: formatTime(new Date(item.observedAt)) }),
+          variant: 'warning',
+        };
+      case 'applied':
+        return { text: t('orders.recovery.applied', { status }), variant: 'success' };
+      case 'changedElsewhere':
+        return { text: t('orders.recovery.changedElsewhere', { status }), variant: 'warning' };
+      case 'unconfirmed':
+        return { text: t('orders.recovery.unconfirmed', { status }), variant: 'warning' };
+      case 'gone':
+        return { text: t('orders.recovery.gone'), variant: 'info' };
+      default:
+        return null;
+    }
   }
 
   const branchMatchesBoard = !!boardBranchId && detail?.branch.id === boardBranchId;
@@ -634,8 +711,9 @@ export function SessionDrawer({
                         round={round}
                         permissions={canViewOrders ? permissions : []}
                         busy={busyOrderId === round.order.id}
-                        disabled={!branchMatchesBoard || busyOrderId !== null || isSubmitting || readState !== 'fresh' || !boardFresh}
+                        disabled={!branchMatchesBoard || busyOrderId !== null || isSubmitting || readState !== 'fresh' || !boardFresh || !!recovery.checks[round.order.id]}
                         error={orderError?.orderId === round.order.id ? orderError.message : null}
+                        notice={recoveryNotice(round)}
                         onTransition={(to) => void handleOrderTransition(round, to)}
                       />
                     </article>

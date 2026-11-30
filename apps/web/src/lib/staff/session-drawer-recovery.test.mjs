@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
+import { ApiError as RealApiError } from '../api/errors.ts';
+import * as handoffRecovery from '../orders/handoff-recovery.ts';
+import { createSessionOrderRecovery } from '../table-sessions/order-recovery.ts';
 
 // Exercise the actual SessionDrawer handlers with controlled asynchronous API responses.
 // This is a small hook renderer, not a browser: it does not test DOM, focus or layout.
@@ -32,7 +35,7 @@ const detail = (status = 'PENDING') => ({
   rounds: [{ roundNumber: 1, order: { id: 'order-a', status, type: 'DINE_IN', createdAt: '2026-01-01T00:00:00Z', billable: false, currencyCode: 'EGP', totalAmount: '10.00', items: [] } }],
 });
 
-function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canClose = true }) {
+function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canClose = true, orderRecovery = createSessionOrderRecovery(), sessionId = 'session-a' }) {
   const slots = [];
   let cursor = 0;
   let first = true;
@@ -63,8 +66,10 @@ function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canC
     useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial }; },
     useCallback(fn) { cursor++; return fn; },
     useEffect(fn, deps) { cursor++; if (first || deps === undefined) effects.push(fn); },
+    // The store snapshot is immutable and replaced on change, so reading it per render is what the real hook does.
+    useSyncExternalStore(_subscribe, getSnapshot) { cursor++; return getSnapshot(); },
   };
-  class ApiError extends Error { constructor(code) { super(code); this.code = code; } }
+  const ApiError = RealApiError;
   const sessionsApi = {
     async getSession(...args) {
       const current = reads[calls.read++];
@@ -85,6 +90,7 @@ function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canC
     if (name.endsWith('/orders/api')) return ordersApi;
     if (name.endsWith('/orders/transitions')) return transitionsModule.exports;
     if (name.endsWith('/api/errors')) return { ApiError };
+    if (name.endsWith('/orders/handoff-recovery')) return handoffRecovery;
     if (name.endsWith('/menu/error-message')) return { describeError: (e) => e.message, isUnauthenticatedError: () => false, redirectToLogin: () => {} };
     if (name.endsWith('/i18n/client')) return { useStaffI18n: () => ({ t: (key, params) => (params ? `${key}|${Object.values(params).join(',')}` : key), tp: (key) => key, formatDateTime: String, formatTime: () => '14:02' }) };
     if (name.endsWith('/table-sessions/use-now')) return { useNow: () => 0, minutesBetween: () => 0 };
@@ -93,7 +99,7 @@ function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canC
   };
   const module = { exports: {} };
   vm.runInNewContext(compiled, { exports: module.exports, module, require: fakeRequire, queueMicrotask, document: doc, window: win, AbortSignal, HTMLElement: class {} });
-  const props = { restaurantId: 'restaurant-a', sessionId: 'session-a', boardBranchId: 'branch-a', boardFresh: true, isBoardFresh: () => props.boardFresh, onMutationStart: () => true, onMutationEnd: () => {}, caps: { canView: true, canClose, canOpen: false, canRejectOrders: false }, permissions, canViewOrders: true, onClose() {} };
+  const props = { restaurantId: 'restaurant-a', sessionId, orderRecovery, boardBranchId: 'branch-a', boardFresh: true, isBoardFresh: () => props.boardFresh, onMutationStart: () => true, onMutationEnd: () => {}, caps: { canView: true, canClose, canOpen: false, canRejectOrders: false }, permissions, canViewOrders: true, onClose() {} };
   function render() {
     cursor = 0;
     const tree = module.exports.SessionDrawer(props);
@@ -107,7 +113,7 @@ function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canC
     return [...(predicate(tree) ? [tree] : []), ...find(tree.props?.children, predicate)];
   }
   return {
-    calls, render, find, props, ApiError,
+    calls, render, find, props, ApiError, orderRecovery,
     /** Fires the poll interval exactly as the timer would. */
     poll() { for (const { fn } of [...intervals.values()]) fn(); },
     pollIntervals: () => [...intervals.values()].map((item) => item.ms),
@@ -530,4 +536,202 @@ test('a refresh that lands after the drawer unmounted is discarded', async () =>
   slow.resolve(detail('READY')); await tick();
   assert.deepEqual(loaded, ['PENDING'], 'the late poll response must not be applied');
   assert.equal(app.find(app.render(), (n) => n.type === 'RoundActions')[0].props.round.order.status, 'PENDING');
+});
+
+// ---- Order transitions from the drawer: the same bounded write and unknown-outcome recovery as the Orders page.
+const roundOf = (app) => app.find(app.render(), (node) => node.type === 'RoundActions')[0];
+const apiError = (status, code) => new RealApiError(status, { error: { code, message: code } });
+const clockedStore = () => { const clock = { t: 1_000_000 }; return { clock, store: createSessionOrderRecovery(() => clock.t) }; };
+
+test('the order write is bounded by the Orders action timeout and sent with expectedStatus', async () => {
+  let submitted;
+  const app = mount({ reads: [Promise.resolve(detail()), Promise.resolve(detail('ACCEPTED'))], write: async (...args) => { submitted = args; } });
+  app.render(); await tick();
+  roundOf(app).props.onTransition('ACCEPTED'); await tick();
+  assert.ok(submitted[3].signal, 'the write must carry an abort signal');
+  assert.equal(submitted[2].expectedStatus, 'PENDING');
+  assert.equal(handoffRecovery.ORDERS_ACTION_TIMEOUT_MS, 15_000);
+});
+
+for (const outcome of ['network failure', '503', '408', 'timeout']) {
+  test(`unknown outcome (${outcome}): unchanged early reads never release the order; only the settle window does, as unconfirmed`, async () => {
+    const { clock, store } = clockedStore();
+    const failure = {
+      'network failure': () => new TypeError('Failed to fetch'),
+      '503': () => apiError(503, 'SERVICE_UNAVAILABLE'),
+      '408': () => apiError(408, 'REQUEST_TIMEOUT'),
+      timeout: () => new DOMException('The operation timed out.', 'TimeoutError'),
+    }[outcome]();
+    const app = mount({
+      orderRecovery: store,
+      reads: [Promise.resolve(detail()), Promise.resolve(detail()), Promise.resolve(detail()), Promise.resolve(detail()), Promise.resolve(detail())],
+      write: async () => { throw failure; },
+    });
+    app.render(); await tick();
+    roundOf(app).props.onTransition('ACCEPTED'); await tick(); await tick();
+    // The immediate re-read says PENDING: that is NOT proof the write failed.
+    let round = roundOf(app);
+    assert.equal(round.props.disabled, true, 'an immediate unchanged read must not release the order');
+    assert.match(round.props.notice.text, /orders\.recovery\.stillSame/);
+    round.props.onTransition('ACCEPTED'); await tick();
+    assert.equal(app.calls.write, 1, 'never replayed');
+    // Further unchanged reads inside the 20s heuristic window keep it blocked.
+    clock.t += handoffRecovery.UNKNOWN_OUTCOME_SETTLE_MS - 1;
+    app.poll(); await tick(); await tick();
+    round = roundOf(app);
+    assert.equal(round.props.disabled, true);
+    assert.match(round.props.notice.text, /orders\.recovery\.stillSame/);
+    // A read that STARTED after the window releases it -- but never claims the write failed.
+    clock.t += 1;
+    app.poll(); await tick(); await tick();
+    round = roundOf(app);
+    assert.equal(round.props.disabled, false);
+    assert.match(round.props.notice.text, /orders\.recovery\.unconfirmed/);
+    assert.equal(app.calls.write, 1);
+  });
+}
+
+test('an unknown write that commits late is confirmed by the next read, and the next status is actionable', async () => {
+  const { clock, store } = clockedStore();
+  const app = mount({
+    orderRecovery: store,
+    reads: [Promise.resolve(detail()), Promise.resolve(detail()), Promise.resolve(detail('ACCEPTED'))],
+    write: async () => { throw apiError(503, 'SERVICE_UNAVAILABLE'); },
+  });
+  app.render(); await tick();
+  roundOf(app).props.onTransition('ACCEPTED'); await tick(); await tick();
+  assert.equal(roundOf(app).props.disabled, true);
+  clock.t += 3_000; // inside the window: the server committed in the meantime
+  app.poll(); await tick(); await tick();
+  const round = roundOf(app);
+  assert.match(round.props.notice.text, /orders\.recovery\.applied/);
+  assert.equal(round.props.round.order.status, 'ACCEPTED');
+  assert.equal(round.props.disabled, false);
+  assert.equal(app.calls.write, 1);
+});
+
+test('an unknown write whose order ended up elsewhere is reported as changed elsewhere', async () => {
+  const { clock, store } = clockedStore();
+  const app = mount({
+    orderRecovery: store,
+    reads: [Promise.resolve(detail()), Promise.resolve(detail()), Promise.resolve(detail('PREPARING'))],
+    write: async () => { throw apiError(502, 'BAD_GATEWAY'); },
+  });
+  app.render(); await tick();
+  roundOf(app).props.onTransition('ACCEPTED'); await tick(); await tick();
+  clock.t += 1_000;
+  app.poll(); await tick(); await tick();
+  assert.match(roundOf(app).props.notice.text, /orders\.recovery\.changedElsewhere/);
+});
+
+test('pending recovery survives a session switch while the write is still in flight, and a reopen', async () => {
+  const { clock, store } = clockedStore();
+  const write = deferred();
+  const first = mount({ orderRecovery: store, reads: [Promise.resolve(detail())], write: () => write.promise });
+  first.render(); await tick();
+  const transition = roundOf(first).props.onTransition('ACCEPTED');
+  await tick();
+  // Staff switch to another session (the drawer unmounts) while the write is pending, then it fails with no answer.
+  first.unmount();
+  write.reject(apiError(504, 'GATEWAY_TIMEOUT'));
+  await transition; await tick();
+  assert.ok(store.getSnapshot().checks['order-a'], 'the unresolved write is remembered by the workspace-owned store');
+
+  // Back to the session: a fresh drawer, a fresh read that still shows PENDING. The order stays blocked.
+  const reopened = mount({ orderRecovery: store, reads: [Promise.resolve(detail()), Promise.resolve(detail())], write: async () => { throw Error('must not write'); } });
+  reopened.render(); await tick(); await tick();
+  let round = roundOf(reopened);
+  assert.equal(round.props.disabled, true, 'reopening must not release an uncertain order');
+  round.props.onTransition('ACCEPTED'); await tick();
+  assert.equal(reopened.calls.write, 0);
+
+  // Close and reopen once more: still blocked until the settle window passes.
+  reopened.unmount();
+  const again = mount({ orderRecovery: store, reads: [Promise.resolve(detail()), Promise.resolve(detail())], write: async () => { throw Error('must not write'); } });
+  again.render(); await tick(); await tick();
+  assert.equal(roundOf(again).props.disabled, true);
+  clock.t += handoffRecovery.UNKNOWN_OUTCOME_SETTLE_MS;
+  again.poll(); await tick(); await tick();
+  round = roundOf(again);
+  assert.equal(round.props.disabled, false);
+  assert.match(round.props.notice.text, /orders\.recovery\.unconfirmed/);
+});
+
+test('a read numbered before the failure cannot answer for it, even when it lands afterwards', () => {
+  const { clock, store } = clockedStore();
+  const early = store.startRead(); // e.g. a read still in flight when the write fails
+  store.record({ orderId: 'order-a', sessionId: 'session-a', branchId: 'branch-a', from: 'PENDING', to: 'ACCEPTED', kind: 'unknown' });
+  clock.t += handoffRecovery.UNKNOWN_OUTCOME_SETTLE_MS * 2;
+  store.applyRead('session-a', early, new Map([['order-a', 'ACCEPTED']]));
+  assert.ok(store.getSnapshot().checks['order-a'], 'an older read must not even confirm the write');
+  store.applyRead('session-a', store.startRead(), new Map([['order-a', 'ACCEPTED']]));
+  assert.equal(store.getSnapshot().checks['order-a'], undefined);
+});
+
+test('another session\'s reads never answer for a pending order', async () => {
+  const { store } = clockedStore();
+  store.record({ orderId: 'order-a', sessionId: 'session-a', branchId: 'branch-a', from: 'PENDING', to: 'ACCEPTED', kind: 'unknown' });
+  const other = detail('ACCEPTED');
+  other.id = 'session-b';
+  other.rounds[0].order.id = 'order-b';
+  const app = mount({ orderRecovery: store, sessionId: 'session-b', reads: [Promise.resolve(other)], write: async () => {} });
+  app.render(); await tick();
+  assert.ok(store.getSnapshot().checks['order-a']);
+});
+
+for (const code of ['ORDER_STATUS_CHANGED', 'ORDER_INVALID_TRANSITION']) {
+  test(`conflict ${code}: one write, re-read, never replayed; a changed order explains itself, an unchanged one is simply refreshed`, async () => {
+    // Changed elsewhere: the re-read shows another status.
+    let app = mount({
+      reads: [Promise.resolve(detail()), Promise.resolve(detail('PREPARING'))],
+      write: async () => { throw apiError(409, code); },
+    });
+    app.render(); await tick();
+    roundOf(app).props.onTransition('ACCEPTED'); await tick(); await tick();
+    let round = roundOf(app);
+    assert.equal(app.calls.write, 1);
+    assert.equal(round.props.round.order.status, 'PREPARING');
+    assert.match(round.props.notice.text, /orders\.transitionStale/);
+    assert.equal(round.props.error, null);
+    assert.equal(round.props.disabled, false);
+
+    // Unchanged: the state moved and came back; nothing is left blocking and no stale warning remains.
+    app = mount({
+      reads: [Promise.resolve(detail()), Promise.resolve(detail())],
+      write: async () => { throw apiError(409, code); },
+    });
+    app.render(); await tick();
+    roundOf(app).props.onTransition('ACCEPTED'); await tick(); await tick();
+    round = roundOf(app);
+    assert.equal(round.props.notice, null);
+    assert.equal(round.props.disabled, false);
+    assert.equal(app.calls.write, 1);
+  });
+}
+
+test('a conflict whose re-read fails keeps the order blocked until a read answers', async () => {
+  const app = mount({
+    reads: [Promise.resolve(detail()), failing('read failed'), Promise.resolve(detail('PREPARING'))],
+    write: async () => { throw apiError(409, 'ORDER_INVALID_TRANSITION'); },
+  });
+  app.render(); await tick();
+  roundOf(app).props.onTransition('ACCEPTED'); await tick(); await tick();
+  assert.equal(roundOf(app).props.disabled, true);
+  const retry = app.find(app.render(), (node) => node.type === 'Button' && node.props.children === 'common.retry')[0];
+  retry.props.onClick(); await tick(); await tick();
+  assert.equal(roundOf(app).props.round.order.status, 'PREPARING');
+  assert.equal(roundOf(app).props.disabled, false);
+});
+
+test('a definite refusal shows its own message, applies nothing and leaves the order actionable', async () => {
+  const app = mount({
+    reads: [Promise.resolve(detail()), Promise.resolve(detail())],
+    write: async () => { throw apiError(403, 'PERMISSION_DENIED'); },
+  });
+  app.render(); await tick();
+  roundOf(app).props.onTransition('ACCEPTED'); await tick(); await tick();
+  const round = roundOf(app);
+  assert.equal(round.props.error, 'PERMISSION_DENIED');
+  assert.equal(round.props.disabled, false);
+  assert.equal(app.props.orderRecovery.getSnapshot().checks['order-a'], undefined);
 });

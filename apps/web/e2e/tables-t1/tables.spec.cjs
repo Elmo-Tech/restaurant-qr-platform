@@ -124,7 +124,10 @@ test.describe('stale data disables mutations, a read restores them', () => {
     const detailReads = stub.reads(/\/table-sessions\/session-main$/).length;
     await panel.getByRole('button', { name: 'Retry' }).click();
     await expect(panel.getByText(STALE_DETAIL)).toHaveCount(0);
-    await expect(panel.getByRole('button', { name: 'Start preparing' })).toBeEnabled();
+    // Orders P4.1 recovery: the successful read still shows the old status, which is NOT proof the write failed
+    // (the server may still commit it), so the uncertain order stays paused; the rest of the session is usable.
+    await expect(panel.getByText(/Still Accepted at .*the earlier request may still be applied/)).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Start preparing' })).toBeDisabled();
     await expect(panel.getByRole('button', { name: 'Close session' })).toBeEnabled();
     expect(stub.reads(/\/table-sessions\/session-main$/).length).toBe(detailReads + 1);
     expect(writes(/\/status$/)).toHaveLength(1);

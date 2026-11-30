@@ -151,7 +151,7 @@ export function pruneOrderFeedback(
 }
 
 /** Applies one read to every pending check it can answer. Pure: returns the new maps. */
-export interface ReadObservation {
+export interface ReadObservation<C extends OrderPendingCheck = OrderPendingCheck> {
   seq: number;
   startedAt: number;
   /** Statuses of the orders this read returned. */
@@ -161,22 +161,22 @@ export interface ReadObservation {
    * Branch (all Branches, or exactly one); a detail read covers that one order.
    * A check the read did not cover is left untouched -- absence is no answer.
    */
-  covers: (check: OrderPendingCheck) => boolean;
+  covers: (check: C) => boolean;
 }
 
-export interface ChecksUpdate {
-  pending: Record<string, OrderPendingCheck>;
+export interface ChecksUpdate<C extends OrderPendingCheck = OrderPendingCheck> {
+  pending: Record<string, C>;
   /** Feedback to set (replaces that order's current notice). */
   feedback: Record<string, OrderFeedback>;
   /** Orders whose waiting / conflict notice is now moot and must be removed. */
   clear: string[];
 }
 
-export function applyReadToChecks(
-  pending: Readonly<Record<string, OrderPendingCheck>>,
-  read: ReadObservation,
-): ChecksUpdate {
-  const next: ChecksUpdate = { pending: {}, feedback: {}, clear: [] };
+export function applyReadToChecks<C extends OrderPendingCheck = OrderPendingCheck>(
+  pending: Readonly<Record<string, C>>,
+  read: ReadObservation<C>,
+): ChecksUpdate<C> {
+  const next: ChecksUpdate<C> = { pending: {}, feedback: {}, clear: [] };
   for (const check of Object.values(pending)) {
     if (!read.covers(check)) {
       next.pending[check.orderId] = check;
