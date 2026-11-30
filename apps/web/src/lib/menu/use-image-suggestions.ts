@@ -52,6 +52,10 @@ export function useImageSuggestions({
       const row = await suggestFoodImages(restaurantId, query, controller.signal);
       if (controller.signal.aborted) return;
       setResult({ key, row, error: null });
+      setSelected((previous) => previous?.key === key &&
+        row.candidates.some((candidate) =>
+          candidate.imageId === previous.image.imageId &&
+          candidate.expectedRevision === previous.image.expectedRevision) ? previous : null);
     } catch (error) {
       if (controller.signal.aborted) return;
       if (isUnauthenticatedError(error)) { redirectToLogin(); return; }

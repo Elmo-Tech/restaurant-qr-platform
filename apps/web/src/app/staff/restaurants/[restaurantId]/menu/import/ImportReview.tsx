@@ -1,9 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as importApi from '../../../../../../lib/menu-import/api';
+import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
+import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
+import { Dialog } from '../../../../../../components/ui/Dialog';
 import type {
   ApproveResult,
   DraftCategory,
@@ -58,6 +61,12 @@ export function ImportReview({
   const [busy, setBusy] = useState(false);
   const [productStatus, setProductStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [imageReview, setImageReview] = useState<DraftImageReview>({});
+  const [matchingBusy, setMatchingBusy] = useState(false);
+  const [savingEdits, setSavingEdits] = useState(0);
+  const [alternative, setAlternative] = useState<{ rowId: string; imageId: string } | null>(null);
+  const editQueue = useRef<Promise<boolean>>(Promise.resolve(true));
+  const storageKey = `wayta:import-images:v1:${restaurantId}:${publicId}`;
 
   const fail = useCallback((caught: unknown) => {
     if (isUnauthenticatedError(caught)) {
@@ -80,7 +89,12 @@ export function ImportReview({
     importApi
       .getDraft(restaurantId, publicId)
       .then((loaded) => {
-        if (!cancelled) setDraft(loaded);
+        if (!cancelled) {
+          const saved = restoreReview(storageKey);
+          setImageReview(saved?.images ?? {});
+          setProductStatus(saved?.productStatus ?? 'ACTIVE');
+          setDraft(loaded);
+        }
       })
       .catch((caught: unknown) => {
         if (!cancelled) fail(caught);
@@ -88,25 +102,86 @@ export function ImportReview({
     return () => {
       cancelled = true;
     };
-  }, [restaurantId, publicId, fail]);
+  }, [restaurantId, publicId, fail, storageKey]);
+
+  useEffect(() => {
+    if (draft?.job.publicId !== publicId) return;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify({ images: imageReview, productStatus }));
+    } catch { /* Optional browser persistence must not block import. */ }
+  }, [draft, publicId, imageReview, productStatus, storageKey]);
+
+  function clearReviewStorage() {
+    try { sessionStorage.removeItem(storageKey); } catch { /* Storage may be unavailable. */ }
+  }
 
   /** Saves one edit, then reloads the Draft. */
   async function save(action: () => Promise<void>) {
+    setSavingEdits((count) => count + 1);
+    // Finish blur edits in order before taking the matching/approval snapshot.
+    const task = editQueue.current.then(async () => {
+      setError(null);
+      try {
+        await action();
+        await reload();
+        return true;
+      } catch (caught) {
+        fail(caught);
+        await reload();
+        return false;
+      }
+    });
+    editQueue.current = task;
+    try { await task; } finally { setSavingEdits((count) => count - 1); }
+  }
+
+  async function suggest() {
+    if (matchingBusy || busy) return;
+    setMatchingBusy(true);
     setError(null);
     try {
-      await action();
-      await reload();
+      if (!(await editQueue.current)) {
+        setError(t('error.network'));
+        editQueue.current = Promise.resolve(true);
+        return;
+      }
+      const snapshot = await importApi.getDraft(restaurantId, publicId);
+      const contexts = importImageContexts(snapshot);
+      const rows = await importApi.suggestImportImages(restaurantId, publicId);
+      const fresh = await importApi.getDraft(restaurantId, publicId);
+      setDraft(fresh);
+      const freshContexts = importImageContexts(fresh);
+      const changed = rows.some((row) => contexts[row.rowId]?.key !== freshContexts[row.rowId]?.key);
+      setImageReview((previous) => mergeImageReview(previous, rows, contexts));
+      if (changed) setError(t('import.images.changed'));
     } catch (caught) {
       fail(caught);
-      await reload();
+    } finally {
+      setMatchingBusy(false);
     }
   }
 
-  async function approve() {
+  async function approve(withImages: boolean) {
+    if (busy || matchingBusy) return;
     setBusy(true);
     setError(null);
     try {
-      onApproved(await importApi.approveImport(restaurantId, publicId, productStatus));
+      if (!(await editQueue.current)) {
+        setError(t('error.network'));
+        editQueue.current = Promise.resolve(true);
+        return;
+      }
+      const selections = withImages
+        ? reviewSelections(imageReview, importImageContexts(await importApi.getDraft(restaurantId, publicId)))
+        : null;
+      if (selections && (selections.staleCount || !selections.selections.length)) {
+        setError(t('import.images.staleSummary'));
+        await reload();
+        return;
+      }
+      const result = await importApi.approveImport(restaurantId, publicId, productStatus, selections?.selections);
+      clearReviewStorage();
+      onApproved(result);
     } catch (caught) {
       fail(caught);
       await reload();
@@ -118,7 +193,9 @@ export function ImportReview({
   async function discard() {
     setBusy(true);
     try {
+      await editQueue.current;
       await importApi.discardImport(restaurantId, publicId);
+      clearReviewStorage();
       onDiscarded();
     } catch (caught) {
       setConfirmDiscard(false);
@@ -139,6 +216,34 @@ export function ImportReview({
   const categoriesWithItems = draft.categories.filter(
     (c) => c.included && c.products.some((p) => p.included),
   ).length;
+
+  const contexts = importImageContexts(draft);
+  const selection = reviewSelections(imageReview, contexts);
+  const hasReview = Object.keys(imageReview).length > 0;
+  const actionsDisabled = busy || matchingBusy || savingEdits > 0 || draft.blockerCount > 0 || toAdd === 0;
+
+  function chooseImage(rowId: string, imageId: string | null) {
+    setImageReview((previous) => {
+      const row = previous[rowId];
+      if (!row) return previous;
+      if (imageId !== null && (row.context !== contexts[rowId]?.key || !row.candidates.some((candidate) => candidate.imageId === imageId))) return previous;
+      return { ...previous, [rowId]: { ...row, selectedId: imageId, needsReview: false } };
+    });
+  }
+
+  function photoForRow(rowId: string) {
+    const choice = imageReview[rowId];
+    const context = contexts[rowId];
+    if (!choice || !context) return null;
+    return <ImportPhoto choice={choice} context={context}
+      onSelect={(imageId) => chooseImage(rowId, imageId)}
+      onAlternatives={(imageId) => setAlternative({ rowId, imageId })}
+      disabled={busy || matchingBusy}
+    />;
+  }
+
+  const alternateRow = alternative ? imageReview[alternative.rowId] : undefined;
+  const alternateContext = alternative ? contexts[alternative.rowId] : undefined;
 
   return (
     <div className="flex flex-col gap-5">
@@ -171,6 +276,9 @@ export function ImportReview({
         <Alert variant="success">{t('import.review.ready')}</Alert>
       )}
 
+      {selection.staleCount ? <Alert variant="warning">{t('import.images.staleSummary')}</Alert> : null}
+      {hasReview && !selection.candidateCount && !selection.staleCount ? <Alert variant="info">{t('import.images.none')}</Alert> : null}
+      <fieldset disabled={busy || matchingBusy} className="flex min-w-0 flex-col gap-5 border-0 p-0">
       {draft.categories.map((category) => (
         <CategoryCard
           key={category.id}
@@ -179,6 +287,7 @@ export function ImportReview({
           defaultLocale={draft.defaultLocale}
           currencyCode={currencyCode}
           uiLocale={locale}
+          photoForRow={photoForRow}
           onCategory={(input) =>
             save(() => importApi.updateDraftCategory(restaurantId, publicId, category.id, input))
           }
@@ -187,8 +296,18 @@ export function ImportReview({
           }
         />
       ))}
+      </fieldset>
 
       <Card className="sticky bottom-3 z-10">
+        {hasReview ? (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+            <span className="text-sm font-medium text-foreground" aria-live="polite">{t('import.images.selected', { count: selection.selections.length })}</span>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="ghost" size="sm" disabled={busy || matchingBusy || selection.candidateCount === 0} onClick={() => setImageReview((previous) => setAllImageChoices(previous, contexts, true))}>{t('import.images.selectAll')}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy || matchingBusy} onClick={() => setImageReview((previous) => setAllImageChoices(previous, contexts, false))}>{t('import.images.deselectAll')}</Button>
+            </div>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor="import-status" className="text-sm font-medium text-secondary-foreground">
@@ -205,16 +324,53 @@ export function ImportReview({
             </Select>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={() => setConfirmDiscard(true)} disabled={busy}>
+            <Button variant="secondary" onClick={() => setConfirmDiscard(true)} disabled={busy || matchingBusy || savingEdits > 0}>
               {t('import.discard')}
             </Button>
-            <Button onClick={() => void approve()} disabled={busy || draft.blockerCount > 0 || toAdd === 0}>
-              {busy ? t('import.approve.submitting') : t('import.approve.submit')}
+            <Button variant="secondary" onClick={() => void approve(false)} disabled={actionsDisabled}>
+              {busy ? t('import.approve.submitting') : t('import.images.without')}
             </Button>
+            <Button variant={hasReview ? 'secondary' : 'primary'} onClick={() => void suggest()} disabled={actionsDisabled}>
+              {matchingBusy ? t('import.images.suggesting') : t('import.images.suggest')}
+            </Button>
+            {hasReview ? <Button onClick={() => void approve(true)} disabled={actionsDisabled || selection.staleCount > 0 || selection.selections.length === 0}>
+              {t('import.images.with', { count: selection.selections.length })}
+            </Button> : null}
           </div>
         </div>
       </Card>
 
+      <Dialog
+        open={Boolean(alternative && alternateRow && alternateContext && alternateRow.context === alternateContext.key)}
+        title={alternateContext?.name ?? t('import.images.alternatives')}
+        mobileSheet
+        isSubmitting={false}
+        submitDisabled={!alternative || !alternateRow?.candidates.some((candidate) => candidate.imageId === alternative.imageId)}
+        submitLabel={t('import.images.use')}
+        onClose={() => setAlternative(null)}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (alternative) chooseImage(alternative.rowId, alternative.imageId);
+          setAlternative(null);
+        }}
+      >
+        <div className="grid grid-cols-3 gap-3">
+          {alternateRow?.candidates.map((candidate, index) => {
+            const selected = alternative?.imageId === candidate.imageId;
+            return <button
+              type="button" key={candidate.imageId}
+              aria-label={t('menu.image.choice', { count: index + 1 })}
+              aria-pressed={selected}
+              onClick={() => setAlternative((previous) => previous ? { ...previous, imageId: candidate.imageId } : null)}
+              className={`relative aspect-square overflow-hidden rounded-lg border-2 outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? 'border-primary' : 'border-border'}`}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element -- runtime media path */}
+              <img src={resolveAssetUrl(candidate.assetPath) ?? ''} alt="" className="h-full w-full object-cover" />
+              {selected ? <span aria-hidden="true" className="absolute end-1 top-1 rounded bg-primary px-1 text-xs text-primary-foreground">✓</span> : null}
+            </button>;
+          })}
+        </div>
+      </Dialog>
       <ConfirmDialog
         open={confirmDiscard}
         title={t('import.discard.title')}
@@ -240,6 +396,7 @@ interface CategoryCardProps {
   defaultLocale: string;
   currencyCode: string;
   uiLocale: string;
+  photoForRow: (rowId: string) => ReactNode;
   onCategory: (input: {
     included?: boolean;
     useExisting?: boolean;
@@ -262,6 +419,7 @@ function CategoryCard({
   defaultLocale,
   currencyCode,
   uiLocale,
+  photoForRow,
   onCategory,
   onProduct,
 }: CategoryCardProps) {
@@ -282,7 +440,9 @@ function CategoryCard({
           {t('import.category.include')}
         </label>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="flex items-start gap-3">
+          {photoForRow(category.id)}
+          <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
           {locales.map((code) => (
             <div key={code} className="flex flex-col gap-1">
               <label className="text-xs font-medium text-muted-foreground" htmlFor={`c-${category.id}-${code}`}>
@@ -301,6 +461,7 @@ function CategoryCard({
               />
             </div>
           ))}
+          </div>
         </div>
 
         {category.matchedCategoryId ? (
@@ -328,6 +489,7 @@ function CategoryCard({
             defaultLocale={defaultLocale}
             currencyCode={currencyCode}
             uiLocale={uiLocale}
+            photo={photoForRow(product.id)}
             onChange={(input) => onProduct(product.id, input)}
           />
         ))}
@@ -342,6 +504,7 @@ function ProductRow({
   defaultLocale,
   currencyCode,
   uiLocale,
+  photo,
   onChange,
 }: {
   product: DraftProduct;
@@ -349,6 +512,7 @@ function ProductRow({
   defaultLocale: string;
   currencyCode: string;
   uiLocale: string;
+  photo: ReactNode;
   onChange: (input: {
     included?: boolean;
     price?: string | null;
@@ -384,7 +548,9 @@ function ProductRow({
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-[1fr_1fr_140px]">
+      <div className="flex items-start gap-3">
+        {photo}
+        <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_140px]">
         {locales.map((code) => (
           <div key={code} className="flex flex-col gap-1">
             <label className="text-xs font-medium text-muted-foreground" htmlFor={`p-${product.id}-${code}`}>
@@ -424,6 +590,7 @@ function ProductRow({
             />
           </div>
         )}
+        </div>
       </div>
 
       {hasDescription || addingDescription ? (
@@ -474,4 +641,74 @@ function ProductRow({
       ) : null}
     </li>
   );
+}
+
+
+function ImportPhoto({ choice, context, onSelect, onAlternatives, disabled }: {
+  choice: DraftImageChoice;
+  context: DraftImageContext;
+  onSelect: (imageId: string | null) => void;
+  onAlternatives: (imageId: string) => void;
+  disabled: boolean;
+}) {
+  const { t } = useStaffI18n();
+  const stale = isStaleChoice(choice, context);
+  const sameContext = choice.context === context.key;
+  const candidate = sameContext
+    ? choice.candidates.find((image) => image.imageId === choice.selectedId) ?? choice.candidates[0]
+    : undefined;
+  if (!candidate && !stale && !sameContext) return null;
+  const checked = Boolean(candidate && !stale && choice.selectedId === candidate.imageId);
+  return (
+    <div className="flex w-20 shrink-0 flex-col gap-1.5">
+      {candidate ? (
+        <>
+          <label className={`relative block h-20 w-20 cursor-pointer overflow-hidden rounded-lg border-2 ${checked ? 'border-primary' : 'border-border'}`}>
+            {/* eslint-disable-next-line @next/next/no-img-element -- runtime media path */}
+            <img src={resolveAssetUrl(candidate.assetPath) ?? ''} alt="" className={`h-full w-full object-cover ${checked ? '' : 'opacity-60'}`} />
+            <input
+              type="checkbox"
+              aria-label={t('import.images.include', { name: context.name })}
+              className="absolute end-1 top-1 h-4 w-4 accent-primary focus-visible:ring-2 focus-visible:ring-ring"
+              checked={checked}
+              disabled={disabled}
+              onChange={(event) => onSelect(event.target.checked ? candidate.imageId : null)}
+            />
+          </label>
+          {choice.candidates.length > 1 ? (
+            <button type="button" disabled={disabled} onClick={() => onAlternatives(candidate.imageId)} className="rounded text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+              {t('import.images.alternatives')}
+            </button>
+          ) : null}
+        </>
+      ) : !stale ? <span className="text-xs text-muted-foreground">{t('import.images.noMatch')}</span> : null}
+      {stale ? (
+        <div className="text-xs text-muted-foreground">
+          <p>{t('import.images.stale')}</p>
+          <button type="button" disabled={disabled} onClick={() => onSelect(null)} className="rounded font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring">{t('import.images.skip')}</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function restoreReview(key: string): { images: DraftImageReview; productStatus: 'ACTIVE' | 'INACTIVE' } | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as { images?: DraftImageReview; productStatus?: string };
+    if (!saved.images || typeof saved.images !== 'object' || Array.isArray(saved.images)) return null;
+    const uuid = /^[0-9a-f-]{36}$/i;
+    const valid = Object.entries(saved.images).every(([id, row]) =>
+      uuid.test(id) && row && typeof row.context === 'string' &&
+      /^[a-f0-9]{64}$/.test(row.contextKey) && typeof row.needsReview === 'boolean' &&
+      (row.selectedId === null || typeof row.selectedId === 'string') &&
+      Array.isArray(row.candidates) && row.candidates.length <= 3 &&
+      row.candidates.every((candidate) => candidate && uuid.test(candidate.imageId) &&
+        Number.isInteger(candidate.expectedRevision) && candidate.expectedRevision >= 0 &&
+        /^\/media\/[0-9a-f-]{36}\.(jpg|png|webp)$/.test(candidate.assetPath)),
+    );
+    if (!valid || Object.keys(saved.images).length > 880) return null;
+    return { images: saved.images, productStatus: saved.productStatus === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE' };
+  } catch { return null; }
 }
