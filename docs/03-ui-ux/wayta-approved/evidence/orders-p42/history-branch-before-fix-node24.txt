@@ -16,7 +16,7 @@ Running 4 tests using 1 worker
   ✘  4 apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope (11.2s)
 
 
-  1) apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the other Branch keep order and Branch scope consistent 
+  1) apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the other Branch keep order and Branch scope consistent
 
     Error: expect(locator).toHaveValue(expected) failed
 
@@ -52,7 +52,7 @@ Running 4 tests using 1 worker
 
     ────────────────────────────────────────────────────────────────────────────────────────────────
 
-  2) apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the Branch being left keep order and Branch scope consistent 
+  2) apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the Branch being left keep order and Branch scope consistent
 
     Error: expect(locator).toHaveValue(expected) failed
 
@@ -88,7 +88,7 @@ Running 4 tests using 1 worker
 
     ────────────────────────────────────────────────────────────────────────────────────────────────
 
-  3) apps/web/e2e/orders-p42/history-branch.spec.cjs:64:1 › 2 en: a delayed detail read that lands after the Branch change or after Back never shows the wrong order 
+  3) apps/web/e2e/orders-p42/history-branch.spec.cjs:64:1 › 2 en: a delayed detail read that lands after the Branch change or after Back never shows the wrong order
 
     Error: expect(locator).toHaveValue(expected) failed
 
@@ -123,7 +123,7 @@ Running 4 tests using 1 worker
 
     ────────────────────────────────────────────────────────────────────────────────────────────────
 
-  4) apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope 
+  4) apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope
 
     Error: expect(locator).toHaveValue(expected) failed
 
@@ -160,7 +160,7 @@ Running 4 tests using 1 worker
     ────────────────────────────────────────────────────────────────────────────────────────────────
 
   4 failed
-    apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the other Branch keep order and Branch scope consistent 
-    apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the Branch being left keep order and Branch scope consistent 
-    apps/web/e2e/orders-p42/history-branch.spec.cjs:64:1 › 2 en: a delayed detail read that lands after the Branch change or after Back never shows the wrong order 
-    apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope 
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the other Branch keep order and Branch scope consistent
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:41:3 › 1 en: Back / Forward across a Branch change with an order of the Branch being left keep order and Branch scope consistent
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:64:1 › 2 en: a delayed detail read that lands after the Branch change or after Back never shows the wrong order
+    apps/web/e2e/orders-p42/history-branch.spec.cjs:98:1 › 3 en: a deep link to an order, then a Branch change and Back, never leaves an order outside the shown scope
