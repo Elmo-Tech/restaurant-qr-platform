@@ -3154,6 +3154,54 @@ model FoodTagRelation {
   @@map("food_tag_relations")
 }
 
+// Seed-managed global taxonomy. No Restaurant/Menu ownership.
+model FoodImageGroup {
+  id        String @id @default(uuid()) @db.Uuid
+  code      String @unique @db.VarChar(80)
+  nameAr    String @map("name_ar") @db.VarChar(120)
+  nameEn    String @map("name_en") @db.VarChar(120)
+  nameIt    String @map("name_it") @db.VarChar(120)
+  sortOrder Int    @default(0) @map("sort_order")
+
+  categories FoodImageCategory[]
+
+  @@map("food_image_groups")
+}
+
+model FoodImageCategory {
+  id        String @id @default(uuid()) @db.Uuid
+  groupId   String @map("group_id") @db.Uuid
+  code      String @unique @db.VarChar(80)
+  nameAr    String @map("name_ar") @db.VarChar(120)
+  nameEn    String @map("name_en") @db.VarChar(120)
+  nameIt    String @map("name_it") @db.VarChar(120)
+  sortOrder Int    @default(0) @map("sort_order")
+
+  group         FoodImageGroup         @relation(fields: [groupId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  subcategories FoodImageSubcategory[]
+  images        FoodImageAsset[]
+
+  @@index([groupId, sortOrder])
+  @@map("food_image_categories")
+}
+
+model FoodImageSubcategory {
+  id         String @id @default(uuid()) @db.Uuid
+  categoryId String @map("category_id") @db.Uuid
+  code       String @unique @db.VarChar(80)
+  nameAr     String @map("name_ar") @db.VarChar(120)
+  nameEn     String @map("name_en") @db.VarChar(120)
+  nameIt     String @map("name_it") @db.VarChar(120)
+  sortOrder  Int    @default(0) @map("sort_order")
+
+  category FoodImageCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  images   FoodImageAsset[]
+
+  @@unique([categoryId, id])
+  @@index([categoryId, sortOrder])
+  @@map("food_image_subcategories")
+}
+
 model FoodImageAsset {
   id                String           @id @default(uuid()) @db.Uuid
   name              String           @db.VarChar(160)
@@ -3171,11 +3219,44 @@ model FoodImageAsset {
   createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz
 
-  tags FoodImageTag[]
+  // Optional human-entered translations. Never infer these from the original name.
+  nameAr String? @map("name_ar") @db.VarChar(160)
+  nameEn String? @map("name_en") @db.VarChar(160)
+  nameIt String? @map("name_it") @db.VarChar(160)
+  // Revision covers every metadata/lifecycle write, including legacy importers.
+  revision Int @default(0)
+  taxonomyManaged Boolean @default(false) @map("taxonomy_managed")
+
+  // Nullable while legacy images are being classified. The composite FK
+  // guarantees that a selected subcategory belongs to the selected category.
+  categoryId    String? @map("category_id") @db.Uuid
+  subcategoryId String? @map("subcategory_id") @db.Uuid
+
+  category    FoodImageCategory?    @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  subcategory FoodImageSubcategory? @relation(fields: [categoryId, subcategoryId], references: [categoryId, id], onDelete: Restrict, onUpdate: Restrict)
+  tags        FoodImageTag[]
 
   @@index([status, createdAt])
   @@index([presentation, status])
+  @@index([categoryId, status])
+  @@index([subcategoryId, status])
   @@map("food_image_assets")
+}
+
+// Durable deletion receipt / path reservation. Not a recoverable image.
+model FoodImageDeletion {
+  imageId          String    @id @map("image_id") @db.Uuid
+  assetPath        String    @unique @map("asset_path")
+  name             String    @db.VarChar(160)
+  mimeType         String    @map("mime_type") @db.VarChar(40)
+  sizeBytes        Int       @map("size_bytes")
+  sha256           String    @db.VarChar(64)
+  expectedRevision Int       @map("expected_revision")
+  requestedAt      DateTime  @default(now()) @map("requested_at") @db.Timestamptz
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz
+
+  @@index([completedAt, requestedAt])
+  @@map("food_image_deletions")
 }
 
 model FoodImageTag {

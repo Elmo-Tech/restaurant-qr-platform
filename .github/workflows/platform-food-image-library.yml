@@ -6,7 +6,15 @@ on:
     paths:
       - 'apps/api/prisma/**'
       - 'apps/api/src/platform/**'
+      - 'apps/api/src/storage/**'
       - 'apps/api/scripts/seed-food-tags.ts'
+      - 'apps/api/scripts/seed-food-taxonomy.ts'
+      - 'apps/api/scripts/migrate-food-taxonomy.ts'
+      - 'apps/api/scripts/release-food-taxonomy.ts'
+      - 'scripts/check-food-taxonomy-release-ci.cjs'
+      - 'scripts/check-food-taxonomy-backfill-ci.cjs'
+      - 'apps/api/test/food-image-taxonomy-http.e2e-spec.ts'
+      - 'scripts/check-food-taxonomy-ci.cjs'
       - 'apps/api/scripts/import-food-images.ts'
       - 'apps/api/scripts/prepare-owner-approved-food-images.ts'
       - 'apps/api/scripts/import-reviewed-local-food-images.ts'
@@ -32,18 +40,18 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_USER: wayta_library_ci
+          POSTGRES_USER: restaurant_qr_it
           POSTGRES_PASSWORD: library_ci_only
-          POSTGRES_DB: wayta_library_scratch
+          POSTGRES_DB: restaurant_qr_food_library_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U wayta_library_ci -d wayta_library_scratch"
+          --health-cmd "pg_isready -U restaurant_qr_it -d restaurant_qr_food_library_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
     env:
       NODE_ENV: test
-      DATABASE_URL: postgresql://wayta_library_ci:library_ci_only@127.0.0.1:5432/wayta_library_scratch?schema=public
+      DATABASE_URL: postgresql://restaurant_qr_it:library_ci_only@127.0.0.1:5432/restaurant_qr_food_library_test?schema=public
       CORS_ORIGIN: http://localhost:3000
       PLATFORM_ORIGIN: http://localhost:3001
       NEXT_PUBLIC_API_URL: http://localhost:3001
@@ -57,7 +65,17 @@ jobs:
       - run: npm ci
       - run: npm run db:validate
       - run: npm run db:generate
-      - name: Apply forward-only migration chain to disposable PostgreSQL 18
+      - name: Apply legacy migrations and create pre-taxonomy fixtures
+        shell: bash
+        run: |
+          migrations=apps/api/prisma/migrations
+          temporary="$(mktemp -d)"
+          trap 'mv "$temporary"/* "$migrations/"; rmdir "$temporary"' EXIT
+          mv "$migrations/20261201100000_food_image_taxonomy_foundation" "$migrations/20261201110000_food_image_taxonomy_lifecycle" "$migrations/20261201120000_food_image_safe_deletion" "$temporary/"
+          npm exec --workspace=apps/api -- prisma migrate deploy
+          npm run seed:food-tags --workspace=apps/api -- --apply
+          node scripts/check-food-taxonomy-ci.cjs legacy
+      - name: Apply forward-only taxonomy migration to disposable PostgreSQL 18
         run: npm exec --workspace=apps/api -- prisma migrate deploy
       - name: Validate large trilingual seed without writing
         run: npm run seed:food-tags --workspace=apps/api
@@ -108,8 +126,101 @@ jobs:
             await db.end();
           })().catch(e => { console.error(e); process.exitCode = 1; });
           NODE
-      - name: Unit tests for matching, multi-sector safety, review and publication
-        run: npm exec --workspace=apps/api -- jest --runInBand food-tag-matcher.spec.ts food-library.service.spec.ts food-tag-dictionary.service.spec.ts
+      - name: Rehearse offline release seed SQL in isolated PostgreSQL
+        run: |
+          npm run --silent seed:food-taxonomy --workspace=apps/api -- --emit-seed-sql > "$RUNNER_TEMP/wayta-taxonomy-seed.sql"
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { Client } = require('pg');
+          (async () => {
+            assert.equal(process.env.GITHUB_ACTIONS, 'true');
+            assert.equal(process.env.NODE_ENV, 'test');
+            const url = new URL(process.env.DATABASE_URL);
+            assert.equal(url.hostname, '127.0.0.1');
+            assert.equal(url.pathname, '/restaurant_qr_food_library_test');
+            assert.equal(url.username, 'restaurant_qr_it');
+            const sql = fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'wayta-taxonomy-seed.sql'), 'utf8');
+            assert.ok(sql.startsWith('-- Reviewed seed artifact.'));
+            const db = new Client({ connectionString: process.env.DATABASE_URL });
+            await db.connect();
+            try {
+              const identity = (await db.query("SELECT current_database() AS db, current_user AS usr")).rows[0];
+              assert.deepEqual(identity, {db: 'restaurant_qr_food_library_test', usr: 'restaurant_qr_it'});
+              const tables = ['food_image_groups','food_image_categories','food_image_subcategories'];
+              const snapshot = async () => {
+                const rows = [];
+                for (const table of tables) rows.push((await db.query('SELECT * FROM public.' + table + ' ORDER BY code')).rows);
+                return rows;
+              };
+              assert.deepEqual((await snapshot()).map(r => r.length), [0,0,0]);
+              await db.query(sql);
+              const before = await snapshot();
+              assert.deepEqual(before.map(r => r.length), [4,38,311]);
+              await db.query(sql);
+              assert.deepEqual(await snapshot(), before, 'SQL reapply changed seed IDs or values');
+              const pizza = before[1].find(r => r.code === 'PIZZAS');
+              const alternate = before[0].find(r => r.id !== pizza.group_id);
+              assert.ok(pizza && alternate);
+              await db.query('UPDATE food_image_categories SET group_id=$1 WHERE id=$2', [alternate.id,pizza.id]);
+              const wrong = await snapshot();
+              try {
+                await assert.rejects(db.query(sql), /Existing category parent mismatch/);
+                await db.query('ROLLBACK');
+                assert.deepEqual(await snapshot(), wrong, 'Failed SQL seed partially committed');
+              } finally {
+                await db.query('ROLLBACK');
+                await db.query('UPDATE food_image_categories SET group_id=$1 WHERE id=$2', [pizza.group_id,pizza.id]);
+              }
+              assert.deepEqual(await snapshot(), before);
+              console.log('PASS: offline release seed SQL, stable IDs and atomic parent-mismatch refusal');
+            } finally {
+              await db.end();
+            }
+          })().catch(err => { console.error(err); process.exitCode = 1; });
+          NODE
+      - name: Verify taxonomy seed, legacy constraints and read-only migration plan
+        env:
+          WAYTA_FOOD_TAXONOMY_DEV_APPLY: '1'
+        run: |
+          npm run seed:food-taxonomy --workspace=apps/api
+          npm run seed:food-taxonomy --workspace=apps/api -- --apply-seed --expected-database-name restaurant_qr_food_library_test
+          node scripts/check-food-taxonomy-ci.cjs seeded
+          npm run seed:food-taxonomy --workspace=apps/api -- --apply-seed --expected-database-name restaurant_qr_food_library_test
+          npm run --silent seed:food-taxonomy --workspace=apps/api -- --plan-existing --expected-database-name restaurant_qr_food_library_test > "$RUNNER_TEMP/wayta-food-plan.json"
+          node scripts/check-food-taxonomy-ci.cjs verify
+      - name: Real Platform HTTP lifecycle and concurrency on marked sandbox
+        env:
+          TABLE_SESSION_IT_DATABASE_URL: postgresql://restaurant_qr_it:library_ci_only@127.0.0.1:5432/restaurant_qr_food_library_test?schema=public
+          NODE_OPTIONS: --experimental-vm-modules
+          UPLOAD_LOCAL_DIR: ${{ runner.temp }}/wayta-food-http-uploads
+        run: |
+          node <<'NODE'
+          const { Client } = require('pg');
+          (async () => {
+            const db = new Client({ connectionString: process.env.DATABASE_URL });
+            await db.connect();
+            try {
+              const {rows} = await db.query("SELECT current_database() AS db, current_user AS usr");
+              if (rows[0].db !== 'restaurant_qr_food_library_test' || rows[0].usr !== 'restaurant_qr_it') throw new Error('Unexpected sandbox identity');
+              await db.query("COMMENT ON DATABASE restaurant_qr_food_library_test IS 'restaurant-qr-integration-sandbox'");
+            } finally { await db.end(); }
+          })().catch(e => { console.error(e); process.exitCode = 1; });
+          NODE
+          npm exec --workspace=apps/api -- jest --config ./test/jest-e2e.json --runInBand food-image-taxonomy-http.e2e-spec.ts
+      - name: Rehearse reviewed food taxonomy backfill with guarded CLI and legacy fixtures
+        env:
+          WAYTA_FOOD_TAXONOMY_MIGRATION_DATABASE_URL: postgresql://restaurant_qr_it:library_ci_only@127.0.0.1:5432/restaurant_qr_food_library_test?schema=public
+          WAYTA_FOOD_TAXONOMY_BACKFILL_APPLY: '1'
+        run: node scripts/check-food-taxonomy-backfill-ci.cjs
+      - name: Exercise production release gates on a disposable synthetic database
+        run: |
+          echo '127.0.0.1 postgres' | sudo tee -a /etc/hosts >/dev/null
+          sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /var/lib/restaurant-qr/uploads
+          node scripts/check-food-taxonomy-release-ci.cjs
+      - name: Unit tests for taxonomy, matching, multi-sector safety, review and publication
+        run: npm exec --workspace=apps/api -- jest --runInBand food-taxonomy-catalog.spec.ts food-tag-matcher.spec.ts food-library.service.spec.ts food-tag-dictionary.service.spec.ts
       - name: Validate Food Image Importer offline DRY RUN
         run: npm run import:food-images --workspace=apps/api -- --manifest docs/01-domain/food-image-import.example.json
       - name: ISO Republic Latte pilot manifest offline DRY RUN (unapproved)
@@ -129,10 +240,46 @@ jobs:
       - name: Build Platform Console for production
         env:
           NODE_ENV: production
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:4009
         run: npm run build --workspace=apps/platform
+      - name: Install isolated Playwright browser tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/wayta-food-browser-tools" --no-audit --no-fund --no-save @playwright/test@1.65.1
+          node "$RUNNER_TEMP/wayta-food-browser-tools/node_modules/@playwright/test/cli.js" install --with-deps chromium --only-shell
+      - name: Food library browser QA — actual Next app, synthetic API fixture
+        shell: bash
+        env:
+          NODE_ENV: production
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:4009
+          API_INTERNAL_URL: http://127.0.0.1:4009
+          WAYTA_FOOD_BROWSER_FIXTURE: '1'
+        run: |
+          export WAYTA_FOOD_BROWSER_ARTIFACTS="$RUNNER_TEMP/wayta-food-browser"
+          export NODE_PATH="$RUNNER_TEMP/wayta-food-browser-tools/node_modules"
+          mkdir -p "$WAYTA_FOOD_BROWSER_ARTIFACTS"
+          node apps/platform/e2e/food-library/fixture-api.cjs > "$WAYTA_FOOD_BROWSER_ARTIFACTS/fixture.log" 2>&1 &
+          fixture_pid=$!
+          npm run start --workspace=apps/platform -- --hostname 127.0.0.1 > "$WAYTA_FOOD_BROWSER_ARTIFACTS/next.log" 2>&1 &
+          next_pid=$!
+          trap 'kill "$fixture_pid" "$next_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4009/__qa/health >/dev/null && curl -fsS http://127.0.0.1:3001/food-library >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4009/__qa/health >/dev/null
+          curl -fsS http://127.0.0.1:3001/food-library >/dev/null
+          node "$NODE_PATH/@playwright/test/cli.js" test --config apps/platform/e2e/food-library/playwright.config.cjs
+      - name: Upload food library browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: food-library-browser
+          path: ${{ runner.temp }}/wayta-food-browser
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Lint Platform Console
         run: npm run lint --workspace=apps/platform
       - name: Lint new Backend module
         run: npm exec --workspace=apps/api -- eslint 'src/platform/food-library/**/*.ts'
       - name: Lint reviewed photo preparation scripts
-        run: npm exec --workspace=apps/api -- eslint scripts/prepare-owner-approved-food-images.ts scripts/import-reviewed-local-food-images.ts
+        run: npm exec --workspace=apps/api -- eslint scripts/prepare-owner-approved-food-images.ts scripts/import-reviewed-local-food-images.ts scripts/migrate-food-taxonomy.ts scripts/release-food-taxonomy.ts

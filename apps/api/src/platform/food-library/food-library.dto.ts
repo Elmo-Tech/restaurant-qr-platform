@@ -1,7 +1,9 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
+  IsDefined,
   IsArray,
   IsIn,
   IsInt,
@@ -12,6 +14,8 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 
 export const FOOD_SECTORS = [
@@ -36,7 +40,27 @@ export class FoodImageListQueryDto {
   @IsIn(FOOD_PRESENTATIONS)
   presentation?: (typeof FOOD_PRESENTATIONS)[number];
   @IsOptional() @IsIn(FOOD_SECTORS) sector?: (typeof FOOD_SECTORS)[number];
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
+  @IsOptional() @IsUUID('4') groupId?: string;
+  @IsOptional() @IsUUID('4') categoryId?: string;
+  @IsOptional() @IsUUID('4') subcategoryId?: string;
+  @IsOptional() @IsIn(['CLASSIFIED', 'UNCLASSIFIED']) classification?:
+    'CLASSIFIED' | 'UNCLASSIFIED';
+  // Comma-separated canonical UUIDs, AND semantics, bounded on the server.
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.split(',') : value,
+  )
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  tagIds?: string[];
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000000)
+  page?: number;
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -97,4 +121,63 @@ export class FoodImageIdsDto {
   @ArrayMaxSize(100)
   @IsUUID('4', { each: true })
   ids!: string[];
+}
+
+/** New taxonomy contract. Drafts can be incomplete; approval cannot. */
+export class FoodImageMetadataDto {
+  @IsInt() @Min(0) @Max(2147483646) expectedRevision!: number;
+  @IsString() @MinLength(2) @MaxLength(160) name!: string;
+  @IsOptional() @IsString() @MaxLength(160) nameAr?: string | null;
+  @IsOptional() @IsString() @MaxLength(160) nameEn?: string | null;
+  @IsOptional() @IsString() @MaxLength(160) nameIt?: string | null;
+  // Explicit null clears a classification; missing values are not silently accepted.
+  @ValidateIf((_object: unknown, value: unknown) => value !== null)
+  @IsUUID('4')
+  categoryId!: string | null;
+  @ValidateIf((_object: unknown, value: unknown) => value !== null)
+  @IsUUID('4')
+  subcategoryId!: string | null;
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  tagIds!: string[];
+}
+
+export class FoodImageRevisionDto {
+  @IsUUID('4') id!: string;
+  @IsInt() @Min(0) @Max(2147483646) expectedRevision!: number;
+}
+
+export class FoodImagePermanentDeleteDto {
+  @IsInt() @Min(0) @Max(2147483647) expectedRevision!: number;
+  @IsIn(['DELETE']) confirmation!: 'DELETE';
+}
+
+export class FoodImageBatchDto {
+  @IsDefined()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @ArrayUnique((item: FoodImageRevisionDto) => item?.id)
+  @ValidateNested({ each: true })
+  @Type(() => FoodImageRevisionDto)
+  images!: FoodImageRevisionDto[];
+}
+
+export class FoodImageTaxonomyBulkDto extends FoodImageBatchDto {
+  @IsOptional() @IsUUID('4') categoryId?: string | null;
+  @IsOptional() @IsUUID('4') subcategoryId?: string | null;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  addTagIds?: string[];
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  removeTagIds?: string[];
 }

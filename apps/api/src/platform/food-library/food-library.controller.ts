@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ConflictException,
   Get,
   Header,
   HttpCode,
@@ -30,14 +31,17 @@ import {
   type PlatformRequest,
 } from '../platform-guards';
 import {
-  BulkFoodImageDto,
-  FoodImageIdsDto,
+  FoodImageBatchDto,
+  FoodImagePermanentDeleteDto,
+  FoodImageMetadataDto,
+  FoodImageTaxonomyBulkDto,
   FoodImageListQueryDto,
   FoodTagListQueryDto,
   FoodTagSuggestQueryDto,
-  ReviewFoodImageDto,
 } from './food-library.dto';
 import { FoodLibraryService } from './food-library.service';
+import { FoodImageTaxonomyService } from './food-image-taxonomy.service';
+import { FoodImageDeletionService } from './food-image-deletion.service';
 import { FoodTagDictionaryService } from './food-tag-dictionary.service';
 import {
   FoodTagCatalogQueryDto,
@@ -50,6 +54,8 @@ import {
 export class PlatformFoodImagesController {
   constructor(
     private readonly library: FoodLibraryService,
+    private readonly taxonomy: FoodImageTaxonomyService,
+    private readonly deletion: FoodImageDeletionService,
     private readonly storage: ImageStorageService,
     private readonly audit: PlatformAuditService,
   ) {}
@@ -57,6 +63,86 @@ export class PlatformFoodImagesController {
   @Get()
   async list(@Query() query: FoodImageListQueryDto) {
     return { data: await this.library.list(query) };
+  }
+
+  @Get('taxonomy')
+  async taxonomyCatalog() {
+    return { data: await this.taxonomy.taxonomy() };
+  }
+
+  @Patch(':id/metadata')
+  async saveMetadata(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: FoodImageMetadataDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return {
+      data: await this.taxonomy.saveMetadata(id, dto, request.platformAdmin),
+    };
+  }
+
+  @Post('taxonomy-bulk-apply')
+  @HttpCode(HttpStatus.OK)
+  async taxonomyBulkApply(
+    @Body() dto: FoodImageTaxonomyBulkDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.taxonomy.bulkApply(dto, request.platformAdmin) };
+  }
+
+  @Post('approve-and-publish')
+  @HttpCode(HttpStatus.OK)
+  async approveAndPublish(
+    @Body() dto: FoodImageBatchDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return {
+      data: await this.taxonomy.approveAndPublish(dto, request.platformAdmin),
+    };
+  }
+
+  @Post('bulk-archive')
+  @HttpCode(HttpStatus.OK)
+  async bulkArchive(
+    @Body() dto: FoodImageBatchDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.taxonomy.archive(dto, request.platformAdmin) };
+  }
+
+  @Post('bulk-restore')
+  @HttpCode(HttpStatus.OK)
+  async bulkRestore(
+    @Body() dto: FoodImageBatchDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.taxonomy.restore(dto, request.platformAdmin) };
+  }
+
+  @Get('pending-deletions')
+  async pendingDeletions() {
+    return { data: await this.deletion.pending() };
+  }
+
+  @Post(':id/permanent-delete')
+  @HttpCode(HttpStatus.OK)
+  async permanentlyDelete(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: FoodImagePermanentDeleteDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return {
+      data: await this.deletion.remove(id, dto, request.platformAdmin),
+    };
+  }
+
+  @Post(':id/retry-delete-cleanup')
+  @HttpCode(HttpStatus.OK)
+  async retryDeleteCleanup(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.deletion.retry(id, request.platformAdmin) };
   }
 
   @Get(':id/preview')
@@ -97,86 +183,16 @@ export class PlatformFoodImagesController {
     return { data: result };
   }
 
-  @Post('bulk-apply')
-  @HttpCode(HttpStatus.OK)
-  async bulkApply(
-    @Body() dto: BulkFoodImageDto,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.bulkApply(dto);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_images_bulk_updated',
-      details: { count: result.updated },
-    });
-    return { data: result };
-  }
-
-  @Post('publish')
-  @HttpCode(HttpStatus.OK)
-  async publish(@Body() dto: FoodImageIdsDto, @Req() request: PlatformRequest) {
-    const result = await this.library.publish(dto.ids);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_images_published',
-      details: { count: result.published, imageIds: dto.ids },
-    });
-    return { data: result };
-  }
-
-  @Post(':id/review')
-  @HttpCode(HttpStatus.OK)
-  async review(
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @Body() dto: ReviewFoodImageDto,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.review(
-      id,
-      dto,
-      request.platformAdmin.adminId,
-    );
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_image_reviewed',
-      details: {
-        imageId: id,
-        presentation: dto.presentation,
-        sectors: dto.sectors,
-        tagCount: dto.tagIds.length,
+  // Internal importers can still create legacy draft proposals. HTTP callers
+  // cannot bypass the revision-checked taxonomy lifecycle.
+  @Post(['bulk-apply', 'publish', ':id/review', ':id/archive', ':id/restore'])
+  legacyMutation(): never {
+    throw new ConflictException({
+      error: {
+        code: 'FOOD_IMAGE_TAXONOMY_REQUIRED',
+        message: 'Use the taxonomy editor and approval lifecycle.',
       },
     });
-    return { data: result };
-  }
-
-  @Post(':id/archive')
-  @HttpCode(HttpStatus.OK)
-  async archive(
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.archive(id);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_image_archived',
-      details: { imageId: id },
-    });
-    return { data: result };
-  }
-
-  @Post(':id/restore')
-  @HttpCode(HttpStatus.OK)
-  async restore(
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @Req() request: PlatformRequest,
-  ) {
-    const result = await this.library.restore(id);
-    await this.audit.record({
-      admin: request.platformAdmin,
-      action: 'platform.food_image_restored',
-      details: { imageId: id },
-    });
-    return { data: result };
   }
 }
 
