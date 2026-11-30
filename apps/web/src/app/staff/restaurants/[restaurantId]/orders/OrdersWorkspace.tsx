@@ -24,7 +24,11 @@ import {
 } from '../../../../../lib/orders/handoff-recovery';
 import { canShowSplit } from '../../../../../lib/orders/split-layout';
 import { buildHandoffQueue } from '../../../../../lib/orders/handoff-queue';
-import { handoffSearch, parseHandoffSearchParams } from '../../../../../lib/orders/handoff-url';
+import {
+  handoffSearch,
+  parseHandoffSearchParams,
+  resolveHandoffBranch,
+} from '../../../../../lib/orders/handoff-url';
 import {
   countByStatus,
   countByType,
@@ -133,7 +137,18 @@ export function OrdersWorkspace({
       ? { ...order, branch: { ...order.branch, name: localizedName(known, locale) } }
       : order;
   }
-  const [branchFilter, setBranchFilter] = useState<string>(ALL_BRANCHES);
+  // Phase 4.2: Handoff mode and (only there) the Branch scope and the open order live in the URL
+  // (`?view=handoff&branch=<id>&order=<id>`), so a deep link and the browser's Back / Forward restore
+  // the scope together with the order that was open in it. Every value is validated
+  // (`parseHandoffSearchParams`; a Branch must also be one of this Membership's own).
+  // The Active / Completed / All views keep their local state exactly as before.
+  const searchParams = useSearchParams();
+  const urlState = parseHandoffSearchParams(searchParams);
+  const handoff = urlState.handoff;
+  const urlOrderId = urlState.orderId;
+  const [branchFilter, setBranchFilter] = useState<string>(() =>
+    urlState.handoff ? (resolveHandoffBranch(urlState.branchId, branches) ?? ALL_BRANCHES) : ALL_BRANCHES,
+  );
   const [orders, setOrders] = useState<OrderListItem[] | null>(null);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -151,15 +166,6 @@ export function OrdersWorkspace({
   // link wins wherever the view offers it -- see `effectiveSort`.
   const [sort, setSort] = useState<OrdersSort | null>(initialFilters.sort ?? null);
   const appliedSort = effectiveSort(view, sort);
-
-  // Phase 4.2: Handoff mode and (only there) the open order live in the URL
-  // (`?view=handoff&order=<id>`), so a deep link and the browser's Back / Forward
-  // behave as expected. Every value is validated (`parseHandoffSearchParams`).
-  // The Active / Completed / All views keep their local state exactly as before.
-  const searchParams = useSearchParams();
-  const urlState = parseHandoffSearchParams(searchParams);
-  const handoff = urlState.handoff;
-  const urlOrderId = urlState.orderId;
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [orderDetail, setOrderDetail] = useState<OrderDetail | null>(null);
@@ -187,7 +193,7 @@ export function OrdersWorkspace({
   const mountedRef = useRef(false);
   // Bumped on a Branch change and on unmount: an older list read is discarded.
   const generationRef = useRef(0);
-  const branchRef = useRef<string>(ALL_BRANCHES);
+  const branchRef = useRef<string>(branchFilter);
   // Every read (list or detail) gets a number; a pending check needs a read numbered after it.
   const readSeqRef = useRef(0);
   const listInFlightRef = useRef<{ seq: number; promise: Promise<ReadResult> } | null>(null);
@@ -375,33 +381,42 @@ export function OrdersWorkspace({
   // what the browser is showing. `popstate` covers exactly those steps.
   const wasHandoffRef = useRef(handoff);
   const syncSelectionRef = useRef<() => void>(() => {});
-  syncSelectionRef.current = () => {
-    const state = parseHandoffSearchParams(new URLSearchParams(window.location.search));
-    const wasHandoff = wasHandoffRef.current;
-    wasHandoffRef.current = state.handoff;
-    if (!state.handoff) {
-      // Left Handoff mode (tab or Back): its selection goes with it.
-      if (wasHandoff && selectedIdRef.current !== null) closeDetail();
-      return;
-    }
-    if (state.orderId === null) {
-      if (selectedIdRef.current !== null) closeDetail();
-    } else if (selectedIdRef.current !== state.orderId) {
-      detailTriggerRef.current = null;
-      void openOrder(state.orderId);
-    }
-  };
+  useEffect(() => {
+    syncSelectionRef.current = () => {
+      const state = parseHandoffSearchParams(new URLSearchParams(window.location.search));
+      const wasHandoff = wasHandoffRef.current;
+      wasHandoffRef.current = state.handoff;
+      if (!state.handoff) {
+        // Left Handoff mode (tab or Back): its selection goes with it.
+        if (wasHandoff && selectedIdRef.current !== null) closeDetail();
+        return;
+      }
+      // The entry's Branch scope first (this closes an open order of another Branch), then its order.
+      const wantedBranch = resolveHandoffBranch(state.branchId, branches) ?? ALL_BRANCHES;
+      if (wantedBranch !== branchRef.current) selectBranch(wantedBranch);
+      if (state.orderId === null) {
+        if (selectedIdRef.current !== null) closeDetail();
+      } else if (selectedIdRef.current !== state.orderId) {
+        detailTriggerRef.current = null;
+        void openOrder(state.orderId);
+      }
+    };
+  });
   useEffect(() => {
     queueMicrotask(() => syncSelectionRef.current());
-  }, [handoff, urlOrderId]);
+  }, [handoff, urlOrderId, urlState.branchId]);
   useEffect(() => {
     const onPopState = () => syncSelectionRef.current();
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  function pushHandoffUrl(target: { handoff: boolean; orderId: string | null }) {
-    const next = handoffSearch(window.location.search, target);
+  function pushHandoffUrl(target: { handoff: boolean; orderId: string | null; branchId?: string | null }) {
+    const scope = branchRef.current === ALL_BRANCHES ? null : branchRef.current;
+    const next = handoffSearch(window.location.search, {
+      ...target,
+      branchId: target.branchId !== undefined ? target.branchId : scope,
+    });
     if (next === window.location.search) return;
     window.history.pushState(null, '', next === '' ? window.location.pathname : next);
   }
@@ -428,7 +443,7 @@ export function OrdersWorkspace({
     if (selected !== null && next !== ALL_BRANCHES) {
       const branchOfSelected =
         detailRef.current?.branch.id ?? ordersRef.current?.find((order) => order.id === selected)?.branch.id;
-      if (branchOfSelected && branchOfSelected !== next) closeSelected();
+      if (branchOfSelected && branchOfSelected !== next) closeDetail();
     }
     ordersRef.current = null;
     setOrders(null);
@@ -436,6 +451,17 @@ export function OrdersWorkspace({
     setLoadedAt(null);
     setIsRefreshing(false);
     setBranchFilter(next);
+  }
+
+  /**
+   * A Branch change made by the user. In Handoff mode it is a history entry of its own that carries the scope and
+   * the order still open in it (an order of another Branch was just closed), so Back restores both together.
+   */
+  function changeBranch(next: string) {
+    selectBranch(next);
+    if (handoff) {
+      pushHandoffUrl({ handoff: true, orderId: selectedIdRef.current, branchId: next === ALL_BRANCHES ? null : next });
+    }
   }
 
   async function openOrder(orderId: string) {
@@ -457,6 +483,7 @@ export function OrdersWorkspace({
       if (detailRequestRef.current !== requestId) return;
       commitDetail(detail);
       observeDetail(detail, seq, startedAt);
+      widenScopeForHandoffOrder(detail);
     } catch (error) {
       if (detailRequestRef.current !== requestId) return;
       if (isUnauthenticatedError(error)) {
@@ -471,6 +498,24 @@ export function OrdersWorkspace({
         detailReadRef.current = null;
       }
     }
+  }
+
+  /**
+   * Handoff only: an order the URL names that lies outside the Branch scope the URL names (a hand-edited link; our
+   * own history entries always pair them) would be open beside a queue that does not list it. The scope widens to
+   * all of the member's branches and the entry is rewritten, so the order and the queue agree.
+   */
+  function widenScopeForHandoffOrder(detail: OrderDetail) {
+    const scope = branchRef.current;
+    if (scope === ALL_BRANCHES || detail.branch.id === scope) return;
+    const url = parseHandoffSearchParams(new URLSearchParams(window.location.search));
+    if (!url.handoff || url.orderId !== detail.id) return;
+    selectBranch(ALL_BRANCHES);
+    window.history.replaceState(
+      null,
+      '',
+      handoffSearch(window.location.search, { handoff: true, orderId: detail.id, branchId: null }),
+    );
   }
 
   /** A detail read answers only the order it read. */
@@ -779,7 +824,7 @@ export function OrdersWorkspace({
       selectedOrderId={selectedOrderId}
       branches={branches}
       branchId={branchFilter}
-      onBranchChange={selectBranch}
+      onBranchChange={changeBranch}
       onOpen={(order, trigger) => {
         detailTriggerRef.current = trigger;
         void openOrder(order.id);

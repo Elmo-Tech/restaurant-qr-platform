@@ -13,6 +13,7 @@ bash apps/web/e2e/orders-p42/run.sh url.spec.cjs
 - `queue.spec.cjs` grouping, `createdAt` ordering, exact counts, identity / context, order-age wording, no lateness, existing views.
 - `flow.spec.cjs` DINE_IN / PICKUP `READY -> SERVED`, DELIVERY `READY -> OUT_FOR_DELIVERY -> SERVED`, conflict and unknown-outcome recovery, double tap.
 - `url.spec.cjs` validated `?view=handoff&order=` deep links, invalid ids, browser Back / Forward, Branch change.
+- `history-branch.spec.cjs` Back / Forward across Branch changes: order and Branch scope stay consistent, incl. delayed detail responses and `branch=` links.
 - `states.spec.cjs` loading, empty, failed, stale, read-only, permission / entitlement gates, 390 px phone, Arabic RTL.
 
 Same runner requirements as P4.1: an env-free checkout (it refuses `.env`, `apps/web/.env*`), isolated Playwright 1.65.1,

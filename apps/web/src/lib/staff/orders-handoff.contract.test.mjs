@@ -34,6 +34,14 @@ test('Handoff is a tab inside Orders, driven by a validated URL; no new route or
   }
 });
 
+test('the Branch scope is URL state in Handoff mode: validated, applied before the order, user changes push history', () => {
+  assert.match(workspace, /resolveHandoffBranch\(urlState\.branchId, branches\)/);
+  assert.match(workspace, /function changeBranch\(next: string\)[\s\S]*?pushHandoffUrl\(/);
+  assert.match(workspace, /onBranchChange=\{changeBranch\}/);
+  // The scope is applied before the order is opened, so an order never opens inside another Branch's scope.
+  assert.match(workspace, /selectBranch\(wantedBranch\);[\s\S]*?void openOrder\(state\.orderId\)/);
+});
+
 test('the age on a card is labelled as order age and the queue explains it', () => {
   assert.match(handoff, /orders\.handoff\.age'/);
   assert.match(handoff, /orders\.handoff\.ageNote/);

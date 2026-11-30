@@ -131,7 +131,7 @@ test('8 en: switching Branch closes an order of the other Branch and the URL fol
   ({ stub } = await openHandoff(page, context, { search: '?view=handoff&order=order-ready-delivery-2' }));
   await selected(page, 'order-ready-delivery-2');
   await page.getByRole('combobox', { name: msg('en', 'orders.filter.branch'), exact: true }).selectOption(BRANCH_MAIN.id);
-  await expect(page).toHaveURL(/\/orders\?view=handoff$/);
+  await expect(page).toHaveURL(new RegExp(`/orders\\?view=handoff&branch=${BRANCH_MAIN.id}$`));
   await expect(emptyPane(page)).toBeVisible();
   await expect(card(page, 'order-ready-delivery-2')).toHaveCount(0);
   await expect(card(page, 'order-ready-1')).toBeVisible();
