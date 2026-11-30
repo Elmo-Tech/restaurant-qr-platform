@@ -443,10 +443,11 @@ export function FoodLibraryView() {
 
   useEffect(() => {
     const request = ++generation.current;
+    let active = true;
     const timer = setTimeout(() => {
       void listFoodImages({ ...filters, page, pageSize: PAGE_SIZE }).then(
         (result) => {
-          if (request !== generation.current) return;
+          if (!active || request !== generation.current) return;
           if (page > 1 && result.items.length === 0 && result.total > 0) {
             setPage(Math.max(1, Math.ceil(result.total / PAGE_SIZE)));
             return;
@@ -457,7 +458,7 @@ export function FoodLibraryView() {
           setLoading(false);
         },
         (error: unknown) => {
-          if (request !== generation.current) return;
+          if (!active || request !== generation.current) return;
           setImages([]);
           setTotal(0);
           setLoadError(error);
@@ -467,8 +468,8 @@ export function FoodLibraryView() {
       );
     }, 220);
     return () => {
+      active = false;
       clearTimeout(timer);
-      if (request === generation.current) generation.current++;
     };
   }, [filters, page, reload]);
 

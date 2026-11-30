@@ -1,6 +1,6 @@
 # Food image taxonomy — Phase 3 console UX
 
-Status: implementation checkpoint on draft PR #106; browser QA and current-head CI pending. Phase 2 passed 7 workflows / 14 checks at 7c4320e4ae013ba6d9068c3b5be1ac47c2ba766a. No merge, deploy, production migration, live image edit or image matching.
+Status: implemented on draft PR #106. The locator-only correction at febebddd91c99b1af4fa214733c5fb52568e6756 passed all seven workflows, fourteen checks and all three Playwright scenarios. Owner visual QA remains pending. Phase 2 passed 7 workflows / 14 checks at 7c4320e4ae013ba6d9068c3b5be1ac47c2ba766a. No merge, deploy, production migration, live image edit or image matching.
 
 ## Interface
 

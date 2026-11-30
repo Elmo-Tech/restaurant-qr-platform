@@ -19,6 +19,8 @@ Milestone 2 implements the Platform-only taxonomy API, revision-checked metadata
 
 Milestone 3 replaces the old Platform gallery/editor controls with the taxonomy hierarchy, multi-tag filters, optional trilingual image names, explicit draft saving, and a single approve-and-publish action. Bulk edit/archive/restore uses revision-checked batches. No separate review action or sector/presentation controls remain in the new UI. The old state can be retained as a canonical tag during a deliberate metadata edit; no automatic production migration is performed. See `FOOD_IMAGE_TAXONOMY_PHASE3.md` for UI acceptance and browser QA.
 
+Milestone 4 adds a reviewed, hash-bound backfill manifest and a separately guarded, sandbox-only rehearsal command. Every entry defaults to DEFER. Only explicitly approved classifications can be applied, atomically, with a verified active reviewer, exact source fingerprint/revision, seeded taxonomy parent checks, and the canonical legacy-state tag if unambiguous. Status, historical reviewer/publication timestamps, asset identifiers/paths/hashes and original tag links remain unchanged; revisions and updatedAt advance for migrated rows. Conflicts or missing historical review are deferred rather than repaired by guessing. The real inventory review and any live application still require separately authorized data access and release approval. See `FOOD_IMAGE_TAXONOMY_PHASE4.md`.
+
 ## Storage and database
 Image bytes live in the existing Docker uploads volume; PostgreSQL stores an opaque /media path, hash, file metadata, review and publication status. The isolated, additive models are FoodTag, FoodTagAlias, FoodTagRelation, FoodImageAsset and FoodImageTag.
 
