@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment -- supertest JSON envelope */
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
@@ -117,11 +117,13 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       imports: [AppModule],
     })
       .overrideProvider(ImageStorageService)
-      .useValue(
-        new ImageStorageService(
+      .useFactory({
+        factory: (db: PrismaService) => new ImageStorageService(
           new ConfigService<EnvConfig, true>({ UPLOAD_LOCAL_DIR: uploadDir }),
+          db,
         ),
-      )
+        inject: [PrismaService],
+      })
       .compile();
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('api/v1');
@@ -368,7 +370,8 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
     const body = { images: [ref(a.id, 1), ref(b.id, 1)] };
     const mismatch = await post('/approve-and-publish', body).expect(409);
     expect(mismatch.body.error.code).toBe('FOOD_IMAGE_MEDIA_INVALID');
-    await storage.deleteImage(b.assetPath);
+    // Fault injection in this isolated temporary uploads directory only.
+    await unlink(join(uploadDir, b.assetPath.slice('/media/'.length)));
     const missing = await post('/approve-and-publish', body).expect(409);
     expect(missing.body.error.code).toBe('FOOD_IMAGE_MEDIA_INVALID');
     const rows = await prisma.foodImageAsset.findMany({
@@ -480,6 +483,22 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       'platform.food_image_deleted',
       'platform.food_image_storage_cleanup_completed',
     ]);
+  });
+
+  it('ordinary media cleanup retains a library file in every lifecycle state', async () => {
+    const a = await fixture();
+    const filename = join(uploadDir, a.assetPath.slice('/media/'.length));
+    await storage.deleteImage(a.assetPath);
+    await access(filename);
+    await patch(a.id, metadata()).expect(200);
+    await post('/approve-and-publish', { images: [ref(a.id, 1)] }).expect(200);
+    await storage.deleteImage(a.assetPath);
+    await access(filename);
+    await post('/bulk-archive', { images: [ref(a.id, 2)] }).expect(200);
+    await storage.deleteImage(a.assetPath);
+    await access(filename);
+    await post('/' + a.id + '/permanent-delete', { expectedRevision: 3, confirmation: 'DELETE' }).expect(200);
+    await expect(access(filename)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('blocks legacy product and template references, and prevents newly shared library paths', async () => {
