@@ -10,6 +10,7 @@ import { DatabaseModule } from '../database/database.module';
 import { StorageModule } from '../storage/storage.module';
 import { FoodLibraryService } from './food-library/food-library.service';
 import { FoodImageTaxonomyService } from './food-library/food-image-taxonomy.service';
+import { FoodImageDeletionService } from './food-library/food-image-deletion.service';
 import { FoodTagDictionaryService } from './food-library/food-tag-dictionary.service';
 import {
   PlatformFoodImagesController,
@@ -74,6 +75,7 @@ import { PlatformController } from './platform.controller';
     PlatformAuditService,
     FoodLibraryService,
     FoodImageTaxonomyService,
+    FoodImageDeletionService,
     FoodTagDictionaryService,
     PlatformAdminsService,
     PlatformRestaurantsService,

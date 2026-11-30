@@ -199,6 +199,39 @@ export const bulkRestoreFoodImages = async (images: FoodImageRevision[]) =>
     )
   ).data;
 
+export interface PendingFoodImageDeletion {
+  imageId: string;
+  name: string;
+  requestedAt: string;
+}
+interface FoodImageDeletionResult {
+  id: string;
+  cleanupPending: boolean;
+}
+export const listPendingFoodImageDeletions = async () =>
+  (
+    await platformFetch<{ data: PendingFoodImageDeletion[] }>(
+      "/food-images/pending-deletions",
+    )
+  ).data;
+export const permanentlyDeleteFoodImage = async (image: FoodImageRevision) =>
+  (
+    await platformFetch<{ data: FoodImageDeletionResult }>(
+      "/food-images/" + encodeURIComponent(image.id) + "/permanent-delete",
+      {
+        method: "POST",
+        body: { expectedRevision: image.expectedRevision, confirmation: "DELETE" },
+      },
+    )
+  ).data;
+export const retryFoodImageCleanup = async (id: string) =>
+  (
+    await platformFetch<{ data: FoodImageDeletionResult }>(
+      "/food-images/" + encodeURIComponent(id) + "/retry-delete-cleanup",
+      { method: "POST", body: {} },
+    )
+  ).data;
+
 export const FOOD_TAG_GROUPS = [
   "PROTEIN",
   "CUT",

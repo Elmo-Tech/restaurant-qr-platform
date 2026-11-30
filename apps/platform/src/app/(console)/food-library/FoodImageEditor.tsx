@@ -9,6 +9,7 @@ import {
   bulkRestoreFoodImages,
   getFoodImage,
   listFoodTags,
+  permanentlyDeleteFoodImage,
   saveFoodImageMetadata,
   suggestFoodTags,
   type FoodImageAsset,
@@ -74,11 +75,13 @@ export function FoodImageEditor({
   initial,
   groups,
   onChanged,
+  onDeleted,
   onClose,
 }: {
   initial: FoodImageAsset;
   groups: FoodTaxonomyGroup[];
   onChanged: () => void;
+  onDeleted: (cleanupPending: boolean) => void;
   onClose: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -206,6 +209,16 @@ export function FoodImageEditor({
     });
   }
 
+  async function deletePermanently() {
+    if (!archived || busyRef.current) return;
+    if (!window.confirm(t("food.deleteConfirm"))) return;
+    await run(async () => {
+      const result = await permanentlyDeleteFoodImage(imageRef(image));
+      onDeleted(result.cleanupPending);
+      onClose();
+    });
+  }
+
   async function reload() {
     if (dirty && !window.confirm(t("food.discardChanges"))) return;
     await run(async () => {
@@ -235,6 +248,16 @@ export function FoodImageEditor({
             {t(archived ? "food.restore" : "food.archive")}
           </Button>
           <div className="ms-auto flex flex-wrap justify-end gap-2">
+            {archived && (
+              <Button
+                type="button"
+                variant="danger"
+                disabled={busy}
+                onClick={() => void deletePermanently()}
+              >
+                {t("food.deletePermanent")}
+              </Button>
+            )}
             {!archived && (
               <>
                 <Button

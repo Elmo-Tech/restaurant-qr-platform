@@ -149,6 +149,11 @@ export class FoodImageRevisionDto {
   @IsInt() @Min(0) @Max(2147483646) expectedRevision!: number;
 }
 
+export class FoodImagePermanentDeleteDto {
+  @IsInt() @Min(0) @Max(2147483647) expectedRevision!: number;
+  @IsIn(['DELETE']) confirmation!: 'DELETE';
+}
+
 export class FoodImageBatchDto {
   @IsDefined()
   @IsArray()

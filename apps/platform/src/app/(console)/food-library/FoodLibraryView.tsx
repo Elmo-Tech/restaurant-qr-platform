@@ -29,6 +29,7 @@ import {
   type ImageFilters,
 } from "@/lib/api/food-library";
 import { FoodImageEditor } from "./FoodImageEditor";
+import { PendingDeletionPanel } from "./PendingDeletionPanel";
 import {
   canApprove,
   canEdit,
@@ -629,6 +630,7 @@ export function FoodLibraryView() {
           </Button>
         </div>
       ) : null}
+      <PendingDeletionPanel refreshKey={reload} />
       <Card className="min-w-0 overflow-hidden">
         <div className="space-y-3 border-b border-border p-3 sm:p-4">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(130px,180px)_minmax(130px,180px)]">
@@ -896,6 +898,13 @@ export function FoodLibraryView() {
           groups={groups}
           onClose={() => setDetail(null)}
           onChanged={refresh}
+          onDeleted={(pending) => {
+            setFeedback({
+              tone: pending ? "warning" : "success",
+              text: t(pending ? "food.deletePending" : "food.deleteDone"),
+            });
+            refresh();
+          }}
         />
       )}
       {bulk && (

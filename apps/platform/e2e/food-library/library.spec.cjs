@@ -333,3 +333,28 @@ for (const width of [390, 430]) {
     await snapshot(page, "mobile-ar-filters-" + width);
   });
 }
+
+test("archived-only permanent deletion, explicit confirmation and pending cleanup retry", async ({ page, request }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Edit image: Margherita draft", exact: true }).click();
+  let editor = page.getByRole("dialog", { name: "Image details" });
+  await expect(editor.getByRole("button", { name: "Delete permanently" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Edit image: Archived smoothie", exact: true }).click();
+  editor = page.getByRole("dialog", { name: "Image details" });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await editor.getByRole("button", { name: "Delete permanently", exact: true }).click();
+  await expect(editor).toBeVisible();
+  expect((await state(request)).rows).toHaveLength(4);
+  await request.post(BASE + "/__qa/fail-cleanup");
+  page.once("dialog", (dialog) => dialog.accept());
+  await editor.getByRole("button", { name: "Delete permanently", exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  await expect(page.locator("article")).toHaveCount(3);
+  await expect(page.getByText("Pending file cleanup", { exact: true })).toBeVisible();
+  const deletion = (await state(request)).calls.find((call) => call.path.endsWith("/permanent-delete"));
+  expect(deletion.body).toEqual({ expectedRevision: 2, confirmation: "DELETE" });
+  await page.getByRole("button", { name: "Retry file cleanup", exact: true }).click();
+  await expect(page.getByText("Pending file cleanup", { exact: true })).toHaveCount(0);
+  expect((await state(request)).pending).toHaveLength(0);
+});

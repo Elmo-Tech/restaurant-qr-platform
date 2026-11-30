@@ -229,6 +229,8 @@ if (require.main === module) {
   assert.equal(process.env.WAYTA_FOOD_BROWSER_FIXTURE, "1");
   let rows = initialImages();
   let calls = [];
+  let pending = [];
+  let failCleanup = false;
   const matches = (item, q) =>
     !q ||
     [item.code, item.name, item.nameAr, item.nameEn, item.nameIt].some(
@@ -259,9 +261,15 @@ if (require.main === module) {
       if (route === "/__qa/reset" && method === "POST") {
         rows = initialImages();
         calls = [];
+        pending = [];
+        failCleanup = false;
         return json({ ok: true });
       }
-      if (route === "/__qa/state") return json({ rows, calls });
+      if (route === "/__qa/state") return json({ rows, calls, pending });
+      if (route === "/__qa/fail-cleanup" && method === "POST") {
+        failCleanup = true;
+        return json({ ok: true });
+      }
       if (route === "/__qa/stale" && method === "POST") {
         const row = rows.find((item) => item.id === ids.draft);
         row.revision++;
@@ -286,6 +294,8 @@ if (require.main === module) {
       const path = route.replace(/^\/api\/v1\/platform\/food-images/, "");
       if (!route.startsWith("/api/v1/platform/food-images"))
         return fail("NOT_FOUND", 404);
+      if (method === "GET" && path === "/pending-deletions")
+        return json({ data: pending });
       if (method === "GET" && path === "/taxonomy")
         return json({ data: groups });
       if (method === "GET" && path === "") {
@@ -335,6 +345,29 @@ if (require.main === module) {
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
       calls.push({ method, path, body });
+      if (method === "POST" && operation === "permanent-delete") {
+        const row = rows.find((item) => item.id === imageId);
+        if (!row) return fail("FOOD_IMAGE_NOT_FOUND", 404);
+        if (row.revision !== body.expectedRevision)
+          return fail("FOOD_IMAGE_CHANGED");
+        if (row.status !== "ARCHIVED") return fail("FOOD_IMAGE_NOT_ARCHIVED");
+        if (body.confirmation !== "DELETE") return fail("CONFIRMATION_REQUIRED", 400);
+        rows = rows.filter((item) => item.id !== imageId);
+        if (failCleanup) {
+          pending.push({
+            imageId,
+            name: row.name,
+            requestedAt: "2026-11-30T00:00:00.000Z",
+          });
+          failCleanup = false;
+          return json({ data: { id: imageId, cleanupPending: true } });
+        }
+        return json({ data: { id: imageId, cleanupPending: false } });
+      }
+      if (method === "POST" && operation === "retry-delete-cleanup") {
+        pending = pending.filter((row) => row.imageId !== imageId);
+        return json({ data: { id: imageId, cleanupPending: false } });
+      }
       if (method === "PATCH" && operation === "metadata") {
         const current = rows.find((item) => item.id === imageId);
         if (!current) return fail("FOOD_IMAGE_NOT_FOUND", 404);

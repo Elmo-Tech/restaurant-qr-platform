@@ -39,6 +39,11 @@ export function requestError(error: unknown, t: Translate) {
   if (isNetworkFailure(error)) return t("food.networkError");
   if (error instanceof ApiError) {
     if (error.code === "FOOD_IMAGE_CHANGED") return t("food.changed");
+    if (error.code === "FOOD_IMAGE_IN_USE") return t("food.deleteInUse");
+    if (error.code === "FOOD_IMAGE_DELETE_MEDIA_INVALID")
+      return t("food.deleteMediaInvalid");
+    if (error.code === "FOOD_IMAGE_NOT_ARCHIVED")
+      return t("food.deleteArchiveFirst");
     if (error.code === "FOOD_IMAGE_MEDIA_INVALID")
       return t("food.mediaInvalid");
     if (error.status === 401) return t("food.sessionExpired");

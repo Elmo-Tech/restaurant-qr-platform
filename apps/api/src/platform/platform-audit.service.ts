@@ -37,6 +37,8 @@ export type PlatformAction =
   | 'platform.food_images_bulk_updated'
   | 'platform.food_image_metadata_updated'
   | 'platform.food_images_taxonomy_migrated'
+  | 'platform.food_image_deleted'
+  | 'platform.food_image_storage_cleanup_completed'
   | 'platform.food_images_approved_published'
   | 'platform.food_images_bulk_archived'
   | 'platform.food_images_bulk_restored'

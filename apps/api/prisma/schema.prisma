@@ -3243,6 +3243,22 @@ model FoodImageAsset {
   @@map("food_image_assets")
 }
 
+// Durable deletion receipt / path reservation. Not a recoverable image.
+model FoodImageDeletion {
+  imageId          String    @id @map("image_id") @db.Uuid
+  assetPath        String    @unique @map("asset_path")
+  name             String    @db.VarChar(160)
+  mimeType         String    @map("mime_type") @db.VarChar(40)
+  sizeBytes        Int       @map("size_bytes")
+  sha256           String    @db.VarChar(64)
+  expectedRevision Int       @map("expected_revision")
+  requestedAt      DateTime  @default(now()) @map("requested_at") @db.Timestamptz
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz
+
+  @@index([completedAt, requestedAt])
+  @@map("food_image_deletions")
+}
+
 model FoodImageTag {
   imageId String   @map("image_id") @db.Uuid
   tagId   String   @map("tag_id") @db.Uuid

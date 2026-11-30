@@ -23,6 +23,8 @@ Milestone 4 adds a reviewed, hash-bound backfill manifest and a separately guard
 
 Final hardening retires the legacy HTTP mutation routes and the legacy publication service method. Import scripts create a Draft proposal, canonical tag links and the original provenance audit together in one database transaction. Existing duplicates without import evidence or intact media require manual reconciliation and are not overwritten. Taxonomy approval checks bounded stored-file size and SHA-256 before changing any publication status. The offline taxonomy SQL export is for a separately approved release, never an automatic production write. See `FOOD_IMAGE_TAXONOMY_RELEASE_READINESS.md` for rehearsal and remaining gates.
 
+Owner-approved safe deletion (2026-11-30): the Platform Admin can permanently delete one archived, unused image after explicit confirmation and revision validation. Existing media references in products/categories/offers/restaurant branding, template and onboarding JSON and conservative persisted JSON reference locations refuse deletion. A durable deletion receipt and audit commit with removal of the library row/tag links, then verified file cleanup is attempted and can be retried. Canonical tags remain. The path and ID stay reserved; no new shared-library references may be introduced until a reference-aware assignment design is approved. See `FOOD_IMAGE_SAFE_DELETION.md`. No deletion is performed merely by migrating or seeding.
+
 ## Storage and database
 Image bytes live in the existing Docker uploads volume; PostgreSQL stores an opaque /media path, hash, file metadata, review and publication status. The isolated, additive models are FoodTag, FoodTagAlias, FoodTagRelation, FoodImageAsset and FoodImageTag.
 

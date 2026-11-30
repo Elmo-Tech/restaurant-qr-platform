@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment -- supertest JSON envelope */
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
@@ -191,6 +191,9 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
     if (prisma && adminId) {
       await prisma.foodImageAsset.deleteMany({
         where: { id: { in: imageIds } },
+      });
+      await prisma.foodImageDeletion.deleteMany({
+        where: { imageId: { in: imageIds } },
       });
       await prisma.platformAuditLog.deleteMany({
         where: { adminEmail: { in: emails } },
@@ -428,6 +431,210 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
     ).rejects.toMatchObject({
       status: 409,
     });
+  });
+
+  it('requires archive, confirmation, matching revision and platform authentication for permanent deletion', async () => {
+    const a = await fixture();
+    const route = '/' + a.id + '/permanent-delete';
+    const requestBody = { expectedRevision: 0, confirmation: 'DELETE' };
+    await request(app.getHttpServer())
+      .post('/api/v1/platform/food-images' + route)
+      .set('Origin', origin)
+      .send(requestBody)
+      .expect(401);
+    await request(app.getHttpServer())
+      .post('/api/v1/platform/food-images' + route)
+      .set('Origin', 'https://other.example.test')
+      .set('Cookie', cookie)
+      .send(requestBody)
+      .expect(403);
+    await post(route, { expectedRevision: 0 }).expect(400);
+    await post(route, requestBody).expect(409);
+    await patch(a.id, metadata()).expect(200);
+    await post('/bulk-archive', { images: [ref(a.id, 1)] }).expect(200);
+    await post(route, requestBody).expect(409);
+    expect(
+      await prisma.foodImageAsset.findUniqueOrThrow({ where: { id: a.id } }),
+    ).toMatchObject({ status: 'ARCHIVED', revision: 2 });
+    await access(join(uploadDir, a.assetPath.slice('/media/'.length)));
+
+    const deleted = await post(route, { expectedRevision: 2, confirmation: 'DELETE' }).expect(200);
+    expect(deleted.body.data).toEqual({ id: a.id, cleanupPending: false });
+    await get('/' + a.id).expect(404);
+    await get('/' + a.id + '/preview').expect(404);
+    expect(await prisma.foodImageTag.count({ where: { imageId: a.id } })).toBe(0);
+    expect(await prisma.foodTag.count({ where: { id: smoothieTag } })).toBe(1);
+    await expect(access(join(uploadDir, a.assetPath.slice('/media/'.length)))).rejects.toMatchObject({ code: 'ENOENT' });
+    const receipt = await prisma.foodImageDeletion.findUniqueOrThrow({ where: { imageId: a.id } });
+    expect(receipt.completedAt).not.toBeNull();
+    const repeat = await post(route, { expectedRevision: 2, confirmation: 'DELETE' }).expect(200);
+    expect(repeat.body.data.cleanupPending).toBe(false);
+    const audits = await prisma.platformAuditLog.findMany({
+      where: {
+        adminId,
+        details: { path: ['imageId'], equals: a.id },
+        action: { in: ['platform.food_image_deleted', 'platform.food_image_storage_cleanup_completed'] },
+      },
+    });
+    expect(audits.map((row) => row.action).sort()).toEqual([
+      'platform.food_image_deleted',
+      'platform.food_image_storage_cleanup_completed',
+    ]);
+  });
+
+  it('blocks legacy product and template references, and prevents newly shared library paths', async () => {
+    const a = await fixture();
+    await post('/bulk-archive', { images: [ref(a.id, 0)] }).expect(200);
+    const restaurant = await prisma.restaurant.create({
+      data: {
+        publicId: 'food-delete-ci-' + randomUUID(),
+        name: 'Synthetic media reference',
+        status: 'ACTIVE',
+        defaultLocale: 'en',
+        currencyCode: 'EGP',
+        locales: { create: [{ locale: 'en', isActive: true }] },
+      },
+    });
+    try {
+      const menu = await prisma.menu.create({
+        data: {
+          restaurantId: restaurant.id,
+          nameInternal: 'CI menu',
+          status: 'ACTIVE',
+          displayOrder: 0,
+          isPrimary: true,
+        },
+      });
+      const category = await prisma.category.create({
+        data: {
+          restaurantId: restaurant.id,
+          menuId: menu.id,
+          status: 'ACTIVE',
+          displayOrder: 0,
+        },
+      });
+      const product = await prisma.product.create({
+        data: {
+          restaurantId: restaurant.id,
+          categoryId: category.id,
+          publicId: 'food-delete-product-' + randomUUID(),
+          status: 'ACTIVE',
+          availability: 'AVAILABLE',
+          basePrice: 1,
+          displayOrder: 0,
+          allowCustomerNotes: false,
+          featured: false,
+        },
+      });
+      await expect(prisma.product.update({
+        where: { id: product.id },
+        data: { primaryImageAssetPath: a.assetPath },
+      })).rejects.toThrow();
+
+      // Simulate an existing pre-fence shared reference ONLY in the marked
+      // isolated test DB, with the trigger restored before transaction commit.
+      await assertSandboxIdentity(prisma);
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`ALTER TABLE public.products DISABLE TRIGGER food_library_media_fence`;
+        await tx.product.update({
+          where: { id: product.id },
+          data: { primaryImageAssetPath: 'https://example.test' + a.assetPath + '?old=1' },
+        });
+        await tx.$executeRaw`ALTER TABLE public.products ENABLE TRIGGER food_library_media_fence`;
+      });
+      const route = '/' + a.id + '/permanent-delete';
+      const body = { expectedRevision: 1, confirmation: 'DELETE' };
+      const inUse = await post(route, body).expect(409);
+      expect(inUse.body.error.code).toBe('FOOD_IMAGE_IN_USE');
+      expect(await prisma.foodImageDeletion.findUnique({ where: { imageId: a.id } })).toBeNull();
+      await access(join(uploadDir, a.assetPath.slice('/media/'.length)));
+      await prisma.product.update({ where: { id: product.id }, data: { primaryImageAssetPath: null } });
+
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`ALTER TABLE public.restaurant_template_configs DISABLE TRIGGER food_library_media_fence`;
+        await tx.restaurantTemplateConfig.create({
+          data: {
+            restaurantId: restaurant.id,
+            template: 'BLOOM',
+            draftSettings: { heroImageAssetPath: a.assetPath },
+          },
+        });
+        await tx.$executeRaw`ALTER TABLE public.restaurant_template_configs ENABLE TRIGGER food_library_media_fence`;
+      });
+      const templateRef = await post(route, body).expect(409);
+      expect(templateRef.body.error.code).toBe('FOOD_IMAGE_IN_USE');
+      await prisma.restaurantTemplateConfig.deleteMany({ where: { restaurantId: restaurant.id } });
+      await post(route, body).expect(200);
+      await expect(prisma.product.update({
+        where: { id: product.id },
+        data: { primaryImageAssetPath: a.assetPath },
+      })).rejects.toThrow();
+      // Ordinary restaurant-owned uploads are not blocked.
+      const normalPath = '/media/' + randomUUID() + '.png';
+      await prisma.product.update({ where: { id: product.id }, data: { primaryImageAssetPath: normalPath } });
+    } finally {
+      await prisma.restaurantTemplateConfig.deleteMany({ where: { restaurantId: restaurant.id } });
+      await prisma.product.deleteMany({ where: { restaurantId: restaurant.id } });
+      await prisma.category.deleteMany({ where: { restaurantId: restaurant.id } });
+      await prisma.menu.deleteMany({ where: { restaurantId: restaurant.id } });
+      await prisma.restaurantLocale.deleteMany({ where: { restaurantId: restaurant.id } });
+      await prisma.restaurant.delete({ where: { id: restaurant.id } });
+    }
+  });
+
+  it('retains a durable pending receipt after storage failure and retries without restoring the record', async () => {
+    const a = await fixture();
+    await post('/bulk-archive', { images: [ref(a.id, 0)] }).expect(200);
+    const unlink = jest.spyOn(storage, 'deleteFoodLibraryFile')
+      .mockRejectedValueOnce(new Error('Synthetic storage failure'));
+    try {
+      const result = await post('/' + a.id + '/permanent-delete', { expectedRevision: 1, confirmation: 'DELETE' }).expect(200);
+      expect(result.body.data.cleanupPending).toBe(true);
+      expect(await prisma.foodImageAsset.findUnique({ where: { id: a.id } })).toBeNull();
+      await access(join(uploadDir, a.assetPath.slice('/media/'.length)));
+      const pending = await get('/pending-deletions').expect(200);
+      expect(pending.body.data).toEqual(expect.arrayContaining([expect.objectContaining({ imageId: a.id })]));
+      await post('/bulk-restore', { images: [ref(a.id, 1)] }).expect(404);
+      const retry = await post('/' + a.id + '/retry-delete-cleanup', {}).expect(200);
+      expect(retry.body.data.cleanupPending).toBe(false);
+      await expect(access(join(uploadDir, a.assetPath.slice('/media/'.length)))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await prisma.foodImageDeletion.findUniqueOrThrow({ where: { imageId: a.id } })).completedAt).not.toBeNull();
+    } finally {
+      unlink.mockRestore();
+    }
+  });
+
+  it('serializes restore against deletion of the same archived revision', async () => {
+    const a = await fixture();
+    await post('/bulk-archive', { images: [ref(a.id, 0)] }).expect(200);
+    const [removed, restored] = await Promise.all([
+      post('/' + a.id + '/permanent-delete', { expectedRevision: 1, confirmation: 'DELETE' }),
+      post('/bulk-restore', { images: [ref(a.id, 1)] }),
+    ]);
+    expect([removed.status, restored.status].filter((status) => status === 200)).toHaveLength(1);
+    const row = await prisma.foodImageAsset.findUnique({ where: { id: a.id } });
+    if (restored.status === 200) {
+      expect(row).toMatchObject({ status: 'DRAFT', revision: 2 });
+      expect(await prisma.foodImageDeletion.findUnique({ where: { imageId: a.id } })).toBeNull();
+      await access(join(uploadDir, a.assetPath.slice('/media/'.length)));
+    } else {
+      expect(row).toBeNull();
+      expect((await prisma.foodImageDeletion.findUniqueOrThrow({ where: { imageId: a.id } })).completedAt).not.toBeNull();
+    }
+  });
+
+  it('refuses a changed file fingerprint without deleting the archive', async () => {
+    const a = await fixture();
+    await post('/bulk-archive', { images: [ref(a.id, 0)] }).expect(200);
+    await prisma.foodImageAsset.update({
+      where: { id: a.id },
+      data: { sha256: randomUUID().replaceAll('-', '').repeat(2) },
+    });
+    const response = await post('/' + a.id + '/permanent-delete', { expectedRevision: 1, confirmation: 'DELETE' }).expect(409);
+    expect(response.body.error.code).toBe('FOOD_IMAGE_DELETE_MEDIA_INVALID');
+    expect(await prisma.foodImageAsset.findUnique({ where: { id: a.id } })).not.toBeNull();
+    expect(await prisma.foodImageDeletion.findUnique({ where: { imageId: a.id } })).toBeNull();
+    await access(join(uploadDir, a.assetPath.slice('/media/'.length)));
   });
 
   it('bulk editing preserves other metadata, rejects archived/stale batches, and serializes competing revisions', async () => {

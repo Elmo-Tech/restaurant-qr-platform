@@ -335,7 +335,9 @@ export class FoodLibraryService {
           });
           if (!owner) await this.storage.deleteImageBestEffort(saved.assetPath);
         } catch {
-          this.logger.warn('New food image retained for storage reconciliation.');
+          this.logger.warn(
+            'New food image retained for storage reconciliation.',
+          );
         }
       } else {
         this.logger.warn('New food image retained for storage reconciliation.');

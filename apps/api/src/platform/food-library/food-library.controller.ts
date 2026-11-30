@@ -32,6 +32,7 @@ import {
 } from '../platform-guards';
 import {
   FoodImageBatchDto,
+  FoodImagePermanentDeleteDto,
   FoodImageMetadataDto,
   FoodImageTaxonomyBulkDto,
   FoodImageListQueryDto,
@@ -40,6 +41,7 @@ import {
 } from './food-library.dto';
 import { FoodLibraryService } from './food-library.service';
 import { FoodImageTaxonomyService } from './food-image-taxonomy.service';
+import { FoodImageDeletionService } from './food-image-deletion.service';
 import { FoodTagDictionaryService } from './food-tag-dictionary.service';
 import {
   FoodTagCatalogQueryDto,
@@ -53,6 +55,7 @@ export class PlatformFoodImagesController {
   constructor(
     private readonly library: FoodLibraryService,
     private readonly taxonomy: FoodImageTaxonomyService,
+    private readonly deletion: FoodImageDeletionService,
     private readonly storage: ImageStorageService,
     private readonly audit: PlatformAuditService,
   ) {}
@@ -114,6 +117,32 @@ export class PlatformFoodImagesController {
     @Req() request: PlatformRequest,
   ) {
     return { data: await this.taxonomy.restore(dto, request.platformAdmin) };
+  }
+
+  @Get('pending-deletions')
+  async pendingDeletions() {
+    return { data: await this.deletion.pending() };
+  }
+
+  @Post(':id/permanent-delete')
+  @HttpCode(HttpStatus.OK)
+  async permanentlyDelete(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: FoodImagePermanentDeleteDto,
+    @Req() request: PlatformRequest,
+  ) {
+    return {
+      data: await this.deletion.remove(id, dto, request.platformAdmin),
+    };
+  }
+
+  @Post(':id/retry-delete-cleanup')
+  @HttpCode(HttpStatus.OK)
+  async retryDeleteCleanup(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Req() request: PlatformRequest,
+  ) {
+    return { data: await this.deletion.retry(id, request.platformAdmin) };
   }
 
   @Get(':id/preview')
