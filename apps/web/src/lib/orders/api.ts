@@ -19,6 +19,8 @@ export interface ListOrdersFilters {
 export async function listOrders(
   restaurantId: string,
   filters: ListOrdersFilters = {},
+  /** Optional: lets a caller bound the wait for a read. */
+  options: { signal?: AbortSignal } = {},
 ): Promise<OrderListItem[]> {
   const query = new URLSearchParams();
   if (filters.branchId) query.set('branchId', filters.branchId);
@@ -27,6 +29,7 @@ export async function listOrders(
 
   const body = await apiFetch<{ data: OrderListItem[] }>(
     `${restaurantPath(restaurantId)}/orders${queryString}`,
+    { signal: options.signal },
   );
   return body.data;
 }
@@ -34,9 +37,12 @@ export async function listOrders(
 export async function getOrderDetail(
   restaurantId: string,
   orderId: string,
+  /** Optional: lets a caller bound the wait for a read. */
+  options: { signal?: AbortSignal } = {},
 ): Promise<OrderDetail> {
   const body = await apiFetch<{ data: OrderDetail }>(
     `${restaurantPath(restaurantId)}/orders/${orderId}`,
+    { signal: options.signal },
   );
   return body.data;
 }

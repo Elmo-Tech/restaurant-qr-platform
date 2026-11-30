@@ -48,8 +48,9 @@ for (const outcome of ['success', 'unknown', 'late-read']) {
       });
       await page.getByRole('article', { name: 'Table 1', exact: true }).getByRole('button', { name: 'View session' }).click();
       await oldReadCaptured;
-      // Strict Mode can issue a second initial read; let it finish before the write settles.
-      await expect(detail(page).getByRole('heading', { name: 'Table 1' })).toBeVisible();
+      // The drawer is single-flight: its one initial read is the captured one, so it stays on "Loading"
+      // until the write settles (the replacement drawer then reads for itself).
+      await expect(detail(page)).toBeVisible();
     } else {
       await select(page, 1);
       await expect(detail(page).locator('[data-ready-order="true"]')).toHaveCount(1);

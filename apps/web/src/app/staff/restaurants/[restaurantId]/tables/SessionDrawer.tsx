@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { Alert } from '../../../../../components/ui/Alert';
 import { Button } from '../../../../../components/ui/Button';
@@ -17,6 +17,12 @@ import * as sessionsApi from '../../../../../lib/table-sessions/api';
 import * as ordersApi from '../../../../../lib/orders/api';
 import type { OrderStatus } from '../../../../../lib/orders/types';
 import { getAvailableTransitions } from '../../../../../lib/orders/transitions';
+import {
+  ORDERS_ACTION_TIMEOUT_MS,
+  classifyOrderActionError,
+  type OrderFeedback,
+} from '../../../../../lib/orders/handoff-recovery';
+import type { SessionOrderRecovery } from '../../../../../lib/table-sessions/order-recovery';
 import { RoundActions } from './RoundActions';
 import type { SessionCapabilities } from '../../../../../lib/table-sessions/capabilities';
 import type { SessionDetail, SessionRound } from '../../../../../lib/table-sessions/types';
@@ -30,6 +36,17 @@ import { trapDialogTab } from './trapDialogTab';
 export type SessionDrawerIntent = 'close' | 'summary';
 
 type OpenDialog = { kind: 'close' } | { kind: 'summary' } | null;
+
+/** Poll the open session while the tab is visible; a background tick never queues behind anything. */
+const SESSION_POLL_INTERVAL_MS = 15_000;
+/** Every detail read is bounded: a hung read would otherwise hold the single in-flight slot and stop every later poll. */
+const SESSION_READ_TIMEOUT_MS = 10_000;
+/** A background read shows the "refreshing" state (and disables actions) only if it is slow, so a normal poll never flickers. */
+const SLOW_BACKGROUND_READ_MS = 1_000;
+
+/** `initial` and `reconcile` (Retry, after a write) are never dropped; `poll` and `visible` are skippable background reads. */
+type ReadReason = 'initial' | 'reconcile' | 'poll' | 'visible';
+type ReadPromise = Promise<SessionDetail | null>;
 
 /**
  * Table Session detail panel (design v3, V1 scope correction). A bespoke
@@ -52,6 +69,7 @@ export function SessionDrawer({
   isBoardFresh,
   onMutationStart,
   onMutationEnd,
+  orderRecovery,
   permissions,
   canViewOrders,
   intent,
@@ -67,6 +85,11 @@ export function SessionDrawer({
   isBoardFresh: () => boolean;
   onMutationStart: () => boolean;
   onMutationEnd: (drawerIsCurrent: boolean) => void;
+  /**
+   * Unsettled order transitions (unknown outcome / conflict). Owned by the Tables workspace, NOT by this
+   * drawer, so a pending recovery survives switching sessions and closing and reopening the panel.
+   */
+  orderRecovery: SessionOrderRecovery;
   /** The Membership's permission keys: only the order actions they allow are offered (the Backend enforces). */
   permissions: string[];
   canViewOrders: boolean;
@@ -76,7 +99,7 @@ export function SessionDrawer({
   onClose: () => void;
   onDetailLoaded?: (detail: SessionDetail) => void;
 }) {
-  const { t, tp, formatDateTime } = useStaffI18n();
+  const { t, tp, formatDateTime, formatTime } = useStaffI18n();
   const durationLabel = useDurationLabel();
   const now = useNow();
   const [detail, setDetail] = useState<SessionDetail | null>(null);
@@ -84,12 +107,20 @@ export function SessionDrawer({
   const [dialog, setDialog] = useState<OpenDialog>(
     intent === 'summary' ? { kind: 'summary' } : null,
   );
+  // Mirrors `dialog` synchronously so a poll tick never races the render that opens a dialog.
+  const dialogRef = useRef<OpenDialog>(dialog);
+  const showDialog = useCallback((next: OpenDialog) => {
+    dialogRef.current = next;
+    setDialog(next);
+  }, []);
+  const [lastReadAt, setLastReadAt] = useState<Date | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Order control: one action at a time, with its error shown on the order it concerns.
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<{ orderId: string; message: string } | null>(null);
+  const recovery = useSyncExternalStore(orderRecovery.subscribe, orderRecovery.getSnapshot, orderRecovery.getSnapshot);
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -106,51 +137,135 @@ export function SessionDrawer({
   const freshRef = useRef(false);
   const detailRef = useRef<SessionDetail | null>(null);
   const mutationRef = useRef(false);
+  /** The one detail read in flight, and at most one fresh read queued behind it (mirrors KitchenBoard). */
+  const inFlightRef = useRef<{ seq: number; promise: ReadPromise } | null>(null);
+  const queuedRef = useRef<ReadPromise | null>(null);
   const onDetailLoadedRef = useRef(onDetailLoaded);
   useEffect(() => {
     onDetailLoadedRef.current = onDetailLoaded;
   }, [onDetailLoaded]);
   const [readState, setReadState] = useState<'loading' | 'refreshing' | 'fresh' | 'stale' | 'failed'>('loading');
 
-  const load = useCallback(async () => {
-    const request = ++requestRef.current;
-    freshRef.current = false;
-    setReadState(detailRef.current ? 'refreshing' : 'loading');
-    try {
-      const fresh = await sessionsApi.getSession(restaurantId, sessionId);
-      if (!mountedRef.current || request !== requestRef.current) return null;
-      detailRef.current = fresh;
-      freshRef.current = true;
-      setDetail(fresh);
-      setReadState('fresh');
-      setLoadError(null);
-      onDetailLoadedRef.current?.(fresh);
-      return fresh;
-    } catch (error) {
-      if (!mountedRef.current || request !== requestRef.current) return null;
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
-        return null;
+  const runRead = useCallback(
+    (background: boolean): ReadPromise => {
+      const request = ++requestRef.current;
+      // Numbered when it STARTS: only a read that started after a failed write may answer for that write.
+      const orderRead = orderRecovery.startRead();
+      // Any read, background included, withdraws the "known fresh" claim: a click spanning a read is refused.
+      freshRef.current = false;
+      let slowTimer: number | null = null;
+      if (background) {
+        // Quiet by default (no alert, no disabled flicker, focus untouched); loud only when it drags on.
+        slowTimer = window.setTimeout(() => {
+          if (mountedRef.current && request === requestRef.current) {
+            setReadState((state) => (state === 'fresh' ? 'refreshing' : state));
+          }
+        }, SLOW_BACKGROUND_READ_MS);
+      } else {
+        setReadState(detailRef.current ? 'refreshing' : 'loading');
       }
-      setLoadError(describeError(error));
-      setReadState(detailRef.current ? 'stale' : 'failed');
-      return null;
-    }
-  }, [restaurantId, sessionId]);
+      const promise = (async (): ReadPromise => {
+        try {
+          const fresh = await sessionsApi.getSession(restaurantId, sessionId, {
+            signal: AbortSignal.timeout(SESSION_READ_TIMEOUT_MS),
+          });
+          // A write that started, or a remount, after this read began makes its answer untrustworthy.
+          if (!mountedRef.current || request !== requestRef.current) return null;
+          detailRef.current = fresh;
+          freshRef.current = true;
+          setDetail(fresh);
+          setLastReadAt(new Date());
+          setReadState('fresh');
+          setLoadError(null);
+          orderRecovery.applyRead(
+            sessionId,
+            orderRead,
+            new Map(fresh.rounds.map((item) => [item.order.id, item.order.status])),
+          );
+          onDetailLoadedRef.current?.(fresh);
+          return fresh;
+        } catch (error) {
+          if (!mountedRef.current || request !== requestRef.current) return null;
+          if (isUnauthenticatedError(error)) {
+            redirectToLogin();
+            return null;
+          }
+          // The last detail stays on screen, labelled out of date, with actions off until a read succeeds.
+          setLoadError(describeError(error));
+          setReadState(detailRef.current ? 'stale' : 'failed');
+          return null;
+        } finally {
+          if (slowTimer !== null) window.clearTimeout(slowTimer);
+          if (inFlightRef.current?.seq === request) inFlightRef.current = null;
+        }
+      })();
+      inFlightRef.current = { seq: request, promise };
+      return promise;
+    },
+    [restaurantId, sessionId, orderRecovery],
+  );
+
+  /**
+   * The single entry point for detail reads: at most one in flight. A background
+   * tick (poll / tab visible) is skipped while a read is in flight, a write is
+   * running or a dialog is open -- never queued. A reconcile read (Retry, after
+   * a write) is never dropped: it queues exactly one fresh read behind the
+   * in-flight one.
+   */
+  const requestRead = useCallback(
+    (reason: ReadReason): ReadPromise => {
+      if (!mountedRef.current) return Promise.resolve(null);
+      const background = reason === 'poll' || reason === 'visible';
+      if (background && (mutationRef.current || dialogRef.current !== null)) return Promise.resolve(null);
+      if (queuedRef.current) return queuedRef.current;
+      const inFlight = inFlightRef.current;
+      if (!inFlight) return runRead(background);
+      if (reason !== 'reconcile') return inFlight.promise;
+      const generation = generationRef.current;
+      const queued: ReadPromise = inFlight.promise.then(() => {
+        if (queuedRef.current === queued) queuedRef.current = null;
+        if (!mountedRef.current || generationRef.current !== generation) return null;
+        return runRead(false);
+      });
+      queuedRef.current = queued;
+      return queued;
+    },
+    [runRead],
+  );
+
+  const load = useCallback(() => requestRead('reconcile'), [requestRead]);
 
   useEffect(() => {
     mountedRef.current = true;
     generationRef.current += 1;
     queueMicrotask(() => {
-      if (mountedRef.current) void load();
+      if (mountedRef.current) void requestRead('initial');
     });
     return () => {
       mountedRef.current = false;
       generationRef.current += 1;
       freshRef.current = false;
       requestRef.current += 1;
+      inFlightRef.current = null;
+      queuedRef.current = null;
+      // A notice about a settled order has served its purpose; an unresolved one stays for the next time this session opens.
+      orderRecovery.dismissSettled();
     };
-  }, [load]);
+  }, [requestRead, orderRecovery]);
+
+  // Keep the open session current: poll while the tab is visible, and read again when it becomes visible.
+  useEffect(() => {
+    const tick = (reason: 'poll' | 'visible') => {
+      if (document.visibilityState === 'visible') void requestRead(reason);
+    };
+    const timer = window.setInterval(() => tick('poll'), SESSION_POLL_INTERVAL_MS);
+    const onVisibility = () => tick('visible');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [requestRead]);
 
   // A "Close session" entered from a board card opens the close dialog once the
   // session has loaded -- and only when it is still OPEN and closable.
@@ -158,9 +273,9 @@ export function SessionDrawer({
     if (intent !== 'close' || intentHandledRef.current || !detail || detail.branch.id !== boardBranchId || readState !== 'fresh' || !boardFresh) return;
     intentHandledRef.current = true;
     if (detail.status === 'OPEN' && caps.canClose) {
-      queueMicrotask(() => setDialog({ kind: 'close' }));
+      queueMicrotask(() => showDialog({ kind: 'close' }));
     }
-  }, [intent, detail, caps.canClose, boardBranchId, boardFresh, readState]);
+  }, [intent, detail, caps.canClose, boardBranchId, boardFresh, readState, showDialog]);
 
   // Escape closes the panel -- but never while a nested dialog (which handles its own
   // Escape) is open. The latest handler is kept in a ref so re-renders never re-bind it.
@@ -203,7 +318,7 @@ export function SessionDrawer({
 
   function closeDialog() {
     if (isSubmitting) return;
-    setDialog(null);
+    showDialog(null);
     setActionError(null);
   }
 
@@ -215,6 +330,7 @@ export function SessionDrawer({
   ) {
     if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current || !onMutationStart()) return;
     mutationRef.current = true;
+    requestRef.current += 1; // any read already running predates this write and must not land
     const generation = generationRef.current;
     const isCurrent = () => mountedRef.current && generationRef.current === generation;
     freshRef.current = false;
@@ -226,8 +342,9 @@ export function SessionDrawer({
       detailRef.current = updated;
       freshRef.current = true;
       setDetail(updated);
+      setLastReadAt(new Date());
       setReadState('fresh');
-      setDialog(null);
+      showDialog(null);
       setNotice(successNotice);
     } catch (error) {
       if (!isCurrent()) return;
@@ -237,7 +354,7 @@ export function SessionDrawer({
       }
       const unknown = !(error instanceof ApiError) || error.status === 408 || error.status >= 500;
       if (unknown || (error instanceof ApiError && (error.status === 409 || refreshOnCodes.includes(error.code)))) {
-        setDialog(null);
+        showDialog(null);
         setNotice(unknown ? t('sessions.detail.unknownOutcome') : describeError(error));
         await load();
       } else {
@@ -254,47 +371,65 @@ export function SessionDrawer({
   }
 
   /**
-   * The same action the Orders page performs: PATCH the order status with the
-   * status we saw (`expectedStatus`), then re-read the session so every total,
-   * badge and the board reflect what the Backend now says. A stale order is
-   * reported the same way the Orders page reports it.
+   * The same action, with the same safeguards, as the Orders page: PATCH the order
+   * status with the status we saw (`expectedStatus`), at most once and bounded by a
+   * client timeout, then re-read the session. The write is never replayed.
+   * A conflict (`ORDER_STATUS_CHANGED`, `ORDER_INVALID_TRANSITION`, a vanished
+   * order) or NO answer (timeout, network failure, 408, 5xx) is recorded in the
+   * workspace-owned `orderRecovery`: that order stays blocked until a read that
+   * STARTED afterwards reports its real state. For an unknown outcome an unchanged
+   * status is not proof the write failed -- the server may still commit it -- so
+   * only the settle window (a heuristic, never proof) ever releases it, and even
+   * then as "unconfirmed". Recording happens even if the Staff member has already
+   * switched sessions or closed the panel; the store outlives this drawer.
    */
   async function handleOrderTransition(round: SessionRound, to: OrderStatus) {
     if (!canViewOrders || !boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current) return;
-    const current = detailRef.current?.rounds.find((item) => item.order.id === round.order.id);
+    const orderId = round.order.id;
+    if (orderRecovery.getSnapshot().checks[orderId]) return;
+    const current = detailRef.current?.rounds.find((item) => item.order.id === orderId);
     if (!current || current.order.status !== round.order.status ||
         !getAvailableTransitions(current.order.status, permissions, current.order.type).some((item) => item.to === to)) return;
     if (!onMutationStart()) return;
     mutationRef.current = true;
+    requestRef.current += 1; // any read already running predates this write and must not land
     const generation = generationRef.current;
     const isCurrent = () => mountedRef.current && generationRef.current === generation;
     freshRef.current = false;
-    const orderId = round.order.id;
+    const sessionIdAtStart = sessionId;
     setBusyOrderId(orderId);
     setOrderError(null);
     try {
-      await ordersApi.updateOrderStatus(restaurantId, orderId, {
-        expectedStatus: round.order.status,
-        status: to,
-      });
+      await ordersApi.updateOrderStatus(
+        restaurantId,
+        orderId,
+        { expectedStatus: round.order.status, status: to },
+        { signal: AbortSignal.timeout(ORDERS_ACTION_TIMEOUT_MS) },
+      );
       if (!isCurrent()) return;
       await load();
     } catch (error) {
-      if (!isCurrent()) return;
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
+      const failure = classifyOrderActionError(error);
+      if (failure === 'unauthenticated') {
+        if (isCurrent()) redirectToLogin();
         return;
       }
-      // Never retry a write whose outcome is unknown; first reconcile via a read.
-      setOrderError({
-        orderId,
-        message:
-          !(error instanceof ApiError) || error.status === 408 || error.status >= 500
-            ? t('sessions.detail.unknownOutcome')
-            : error.code === 'ORDER_STATUS_CHANGED'
-              ? t('orders.transitionStale')
-              : describeError(error),
-      });
+      if (failure === 'conflict' || failure === 'unknown') {
+        // Never retry a write whose outcome is unknown or stale; the order stays blocked until a later read answers.
+        orderRecovery.record({
+          orderId,
+          sessionId: sessionIdAtStart,
+          branchId: boardBranchId,
+          from: round.order.status,
+          to,
+          kind: failure,
+        });
+      }
+      if (!isCurrent()) return;
+      if (failure === 'denied' || failure === 'rejected') {
+        // Definitely not applied; the order stays actionable once the re-read confirms the state.
+        setOrderError({ orderId, message: describeError(error) });
+      }
       await load();
     } finally {
       onMutationEnd(isCurrent());
@@ -314,6 +449,44 @@ export function SessionDrawer({
       t('sessions.notice.closed'),
       ['SESSION_HAS_PENDING_ORDERS'],
     );
+  }
+
+  /** The status as Staff see it: a delivered order reads "Delivered", not "Served" (as on the Orders page). */
+  function recoveryNotice(round: SessionRound): { text: string; variant: 'info' | 'success' | 'warning' } | null {
+    const item: OrderFeedback | undefined = recovery.feedback[round.order.id];
+    if (!item) return null;
+    const status = t(
+      round.order.type === 'DELIVERY' && item.status === 'SERVED'
+        ? 'orders.status.DELIVERED'
+        : (`orders.status.${item.status}` as const),
+    );
+    switch (item.kind) {
+      case 'conflict':
+        return { text: t('orders.recovery.conflict'), variant: 'warning' };
+      case 'conflictResolved':
+        return { text: t('orders.transitionStale'), variant: 'warning' };
+      case 'checking':
+        // The drawer's long-standing wording for "the write may or may not have happened".
+        return { text: t('sessions.detail.unknownOutcome'), variant: 'warning' };
+      case 'stillSame':
+        return {
+          text:
+            item.observedAt === undefined
+              ? t('sessions.detail.unknownOutcome')
+              : t('orders.recovery.stillSame', { status, time: formatTime(new Date(item.observedAt)) }),
+          variant: 'warning',
+        };
+      case 'applied':
+        return { text: t('orders.recovery.applied', { status }), variant: 'success' };
+      case 'changedElsewhere':
+        return { text: t('orders.recovery.changedElsewhere', { status }), variant: 'warning' };
+      case 'unconfirmed':
+        return { text: t('orders.recovery.unconfirmed', { status }), variant: 'warning' };
+      case 'gone':
+        return { text: t('orders.recovery.gone'), variant: 'info' };
+      default:
+        return null;
+    }
   }
 
   const branchMatchesBoard = !!boardBranchId && detail?.branch.id === boardBranchId;
@@ -356,6 +529,12 @@ export function SessionDrawer({
               {detail ? (
                 <p className="mt-0.5 text-sm text-muted-foreground">
                   <bdi dir="auto">{detail.branch.name}</bdi>
+                </p>
+              ) : null}
+              {detail && lastReadAt ? (
+                // Plain text, not a live region: a poll must never be announced.
+                <p data-testid="session-drawer-updated" dir="auto" className="mt-0.5 text-xs text-muted-foreground">
+                  {t(loadError ? 'sessions.detail.notUpToDate' : 'sessions.detail.updatedAt', { time: formatTime(lastReadAt) })}
                 </p>
               ) : null}
             </div>
@@ -434,14 +613,14 @@ export function SessionDrawer({
                       onClick={() => {
                         if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !freshRef.current || !boardFresh || !isBoardFresh() || mutationRef.current) return;
                         setActionError(null);
-                        setDialog({ kind: 'close' });
+                        showDialog({ kind: 'close' });
                       }}
                     >
                       {t('sessions.action.close')}
                     </Button>
                   ) : null}
                   {caps.canView ? (
-                    <Button variant="secondary" onClick={() => setDialog({ kind: 'summary' })}>
+                    <Button variant="secondary" onClick={() => showDialog({ kind: 'summary' })}>
                       {t('sessions.action.summary')}
                     </Button>
                   ) : null}
@@ -532,8 +711,9 @@ export function SessionDrawer({
                         round={round}
                         permissions={canViewOrders ? permissions : []}
                         busy={busyOrderId === round.order.id}
-                        disabled={!branchMatchesBoard || busyOrderId !== null || isSubmitting || readState !== 'fresh' || !boardFresh}
+                        disabled={!branchMatchesBoard || busyOrderId !== null || isSubmitting || readState !== 'fresh' || !boardFresh || !!recovery.checks[round.order.id]}
                         error={orderError?.orderId === round.order.id ? orderError.message : null}
+                        notice={recoveryNotice(round)}
                         onTransition={(to) => void handleOrderTransition(round, to)}
                       />
                     </article>
@@ -626,7 +806,7 @@ export function SessionDrawer({
         <BillPrintDialog
           restaurantId={restaurantId}
           sessionId={sessionId}
-          onClose={() => setDialog(null)}
+          onClose={() => showDialog(null)}
         />
       ) : null}
     </>

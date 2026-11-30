@@ -6,6 +6,21 @@
 
 **Status snapshot (2026-11-19):** Phase 0.1 (shared Staff navigation section resolver) is **merged into `main` via PR #60** (squash commit `27bc30b`). These documents were added afterwards in a separate documentation-only PR. Phase 0.2 has **not** started and needs its own explicit approval. Always check the actual current branch, working tree, and PR status before starting new work.
 
+## Completed UX milestones (record as of 2026-11-29)
+
+The status snapshot above and the approved decision records below are kept as written; this section only records what has since landed on `main`, per the merged pull requests. Each item was a separate narrow PR with its own evidence; "merged" is not "deployed". Verify the live checkout before relying on this list.
+
+| Area | Milestone | Merged PR(s) |
+| --- | --- | --- |
+| Orders / Tables | Phase 0.3 thin error + Retry recovery for Orders and Tables reads | #63 |
+| Orders | Phase 1 prioritized queue, desktop split workspace, mobile focused detail, mobile filters and readability | #64, #65, #66, #68 |
+| Kitchen | K1 board states and recovery; K2 ticket readability and time priority; K3 mobile tabs and One Ticket Focus; K4 desktop and tablet board | #88, #98, #99, #101 |
+| Tables | T1 session recovery and branch safety; T2 attention-first grid; T3 responsive session detail (desktop split / phone modal); T4 ready-order context and Orders cross-link | #102, #103, #104, #105 |
+
+Evidence for the Kitchen and Tables milestones, including their documented limitations, is under `evidence/` (`kitchen-k2`–`kitchen-k4`, `tables-t1`–`tables-t4`).
+
+Phase 4 (Service / Waiter handoff) is in progress as a sequence of small PRs inside the existing Orders route; nothing in it changes the approved decisions above. Phase 4.1 (handoff recovery hardening) is the first, and it changes no backend, API, schema or dependency. A dedicated READY-since timestamp, API entitlement enforcement on the Orders and Table Sessions routes, and Orders list pagination are recorded as separate follow-ups, not part of Phase 4.
+
 ## Read in this order
 
 1. `WAYTA_RESTAURANT_UX_MASTER_PLAN.md`: approved design directions, business invariants, phase sequence.
