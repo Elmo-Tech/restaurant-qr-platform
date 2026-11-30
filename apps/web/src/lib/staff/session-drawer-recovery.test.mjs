@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import { ApiError as RealApiError } from '../api/errors.ts';
 import * as handoffRecovery from '../orders/handoff-recovery.ts';
+import * as handoffUrl from '../orders/handoff-url.ts';
 import { createSessionOrderRecovery } from '../table-sessions/order-recovery.ts';
 
 // Exercise the actual SessionDrawer handlers with controlled asynchronous API responses.
@@ -91,6 +92,7 @@ function mount({ reads, write, closeWrite, permissions = ['orders.accept'], canC
     if (name.endsWith('/orders/transitions')) return transitionsModule.exports;
     if (name.endsWith('/api/errors')) return { ApiError };
     if (name.endsWith('/orders/handoff-recovery')) return handoffRecovery;
+    if (name.endsWith('/orders/handoff-url')) return handoffUrl;
     if (name.endsWith('/menu/error-message')) return { describeError: (e) => e.message, isUnauthenticatedError: () => false, redirectToLogin: () => {} };
     if (name.endsWith('/i18n/client')) return { useStaffI18n: () => ({ t: (key, params) => (params ? `${key}|${Object.values(params).join(',')}` : key), tp: (key) => key, formatDateTime: String, formatTime: () => '14:02' }) };
     if (name.endsWith('/table-sessions/use-now')) return { useNow: () => 0, minutesBetween: () => 0 };
@@ -295,7 +297,7 @@ test('READY emphasis and order deep link follow session truth, capability and br
   let tree = app.render();
   assert.equal(app.find(tree, (node) => node.type === 'article' && node.props['data-ready-order'] === 'true').length, 1);
   const links = (value) => app.find(value, (node) => node.props?.children === 'sessions.detail.viewOrder');
-  assert.equal(links(tree)[0].props.href, '/staff/restaurants/restaurant-a/orders?order=order-a');
+  assert.equal(links(tree)[0].props.href, '/staff/restaurants/restaurant-a/orders?view=handoff&branch=branch-a&order=order-a');
   app.props.canViewOrders = false;
   assert.equal(links(app.render()).length, 0);
   app.props.canViewOrders = true;

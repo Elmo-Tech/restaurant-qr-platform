@@ -32,9 +32,9 @@ test('Active view defaults to priority; explicit sort deep links are still parse
   assert.match(workspace, /const appliedSort = effectiveSort\(view, sort\);/);
   assert.match(workspace, /grouped=\{view === 'active' && appliedSort === 'priority'\}/);
   assert.match(page, /sort === 'newest' \|\| sort === 'oldest' \|\| sort === 'priority'/);
-  // Dashboard deep links are unchanged and still explicit.
+  // Pending retains its explicit normal-Orders filter; READY opens Handoff instead.
   assert.match(dashboard, /\?status=PENDING&sort=oldest/);
-  assert.match(dashboard, /\?status=READY&sort=oldest/);
+  assert.match(dashboard, /handoffSearch\('', \{ handoff: true, orderId: null, branchId: scope === ALL_BRANCHES \? null : scope \}\)/);
 });
 
 test('sort control offers only the current view\'s sorts', () => {

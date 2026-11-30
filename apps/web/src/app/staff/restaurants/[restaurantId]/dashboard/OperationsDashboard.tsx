@@ -10,6 +10,7 @@ import type { PeriodComparisonLabel } from '../../../../../lib/dashboard/range';
 import { previousPeriod } from '../../../../../lib/dashboard/range';
 import * as ordersApi from '../../../../../lib/orders/api';
 import type { OrderListItem } from '../../../../../lib/orders/types';
+import { handoffSearch } from '../../../../../lib/orders/handoff-url';
 import {
   elapsedMinutes,
   PENDING_LATE_MINUTES,
@@ -278,7 +279,7 @@ export function OperationsDashboard({
       count: staleReady.length,
       title: t('ops.attention.ready'),
       hint: t('ops.attention.oldest', { age: ageLabel(oldestStale.createdAt) }),
-      href: `${ordersHref}?status=READY&sort=oldest`,
+      href: `${ordersHref}${handoffSearch('', { handoff: true, orderId: null, branchId: scope === ALL_BRANCHES ? null : scope })}`,
       cta: t('ops.attention.review'),
     });
   }

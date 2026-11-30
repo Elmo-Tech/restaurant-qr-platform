@@ -72,7 +72,7 @@ Retain 3 stages, authorized branches and next-step actions. Optimize time sortin
 Attention-first table grid and session detail, safe session actions and ready-to-serve cross-links. Do not invent an independent waiter service-requests inbox. Confirm whether existing Orders/Tables affordances satisfy the approved handoff direction.
 
 **Phase 4 - Service / Waiter handoff.**
-Only after evaluating Phase 3 and supported API transitions. Reuse existing Orders and Tables features for ready orders and authorized serving; create a separate proposal for any missing service request backend/domain workflow. Adapt desktop/mobile focus without granting permissions.
+Only after evaluating Phase 3 and supported API transitions. Reuse existing Orders and Tables features for ready orders and authorized serving; create a separate proposal for any missing service request backend/domain workflow. Adapt desktop/mobile focus without granting permissions. Status (2026-11-30): 4.1–4.3 merged via #107–#109; 4.4 Tables / Dashboard handoff integration is in review, not merged or deployed. READY-since, API entitlement enforcement and Orders pagination remain separate follow-ups.
 
 **Phase 5 - Restaurant Dashboard.**
 Create Action Queue + Adaptive Workspace after the operational destinations are stable. Show urgent work, operational state, recent items, then analytics. Reuse real sources/permissions; avoid duplicate action cards and fake live indicators.

@@ -16,6 +16,7 @@ import { ApiError } from '../../../../../lib/api/errors';
 import * as sessionsApi from '../../../../../lib/table-sessions/api';
 import * as ordersApi from '../../../../../lib/orders/api';
 import type { OrderStatus } from '../../../../../lib/orders/types';
+import { handoffSearch } from '../../../../../lib/orders/handoff-url';
 import { getAvailableTransitions } from '../../../../../lib/orders/transitions';
 import {
   ORDERS_ACTION_TIMEOUT_MS,
@@ -701,7 +702,7 @@ export function SessionDrawer({
                       </p>
                       {round.order.status === 'READY' && canViewOrders && branchMatchesBoard && readState === 'fresh' ? (
                         <Link
-                          href={`/staff/restaurants/${encodeURIComponent(restaurantId)}/orders?order=${encodeURIComponent(round.order.id)}`}
+                          href={`/staff/restaurants/${encodeURIComponent(restaurantId)}/orders${handoffSearch('', { handoff: true, branchId: detail.branch.id, orderId: round.order.id })}`}
                           className="mt-3 inline-flex min-h-10 items-center text-sm font-semibold text-primary underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           {t('sessions.detail.viewOrder')}
