@@ -31,6 +31,17 @@ export type SessionDrawerIntent = 'close' | 'summary';
 
 type OpenDialog = { kind: 'close' } | { kind: 'summary' } | null;
 
+/** Poll the open session while the tab is visible; a background tick never queues behind anything. */
+const SESSION_POLL_INTERVAL_MS = 15_000;
+/** Every detail read is bounded: a hung read would otherwise hold the single in-flight slot and stop every later poll. */
+const SESSION_READ_TIMEOUT_MS = 10_000;
+/** A background read shows the "refreshing" state (and disables actions) only if it is slow, so a normal poll never flickers. */
+const SLOW_BACKGROUND_READ_MS = 1_000;
+
+/** `initial` and `reconcile` (Retry, after a write) are never dropped; `poll` and `visible` are skippable background reads. */
+type ReadReason = 'initial' | 'reconcile' | 'poll' | 'visible';
+type ReadPromise = Promise<SessionDetail | null>;
+
 /**
  * Table Session detail panel (design v3, V1 scope correction). A bespoke
  * right-hand panel (full screen on a phone), like the Order detail: identity,
@@ -76,7 +87,7 @@ export function SessionDrawer({
   onClose: () => void;
   onDetailLoaded?: (detail: SessionDetail) => void;
 }) {
-  const { t, tp, formatDateTime } = useStaffI18n();
+  const { t, tp, formatDateTime, formatTime } = useStaffI18n();
   const durationLabel = useDurationLabel();
   const now = useNow();
   const [detail, setDetail] = useState<SessionDetail | null>(null);
@@ -84,6 +95,13 @@ export function SessionDrawer({
   const [dialog, setDialog] = useState<OpenDialog>(
     intent === 'summary' ? { kind: 'summary' } : null,
   );
+  // Mirrors `dialog` synchronously so a poll tick never races the render that opens a dialog.
+  const dialogRef = useRef<OpenDialog>(dialog);
+  const showDialog = useCallback((next: OpenDialog) => {
+    dialogRef.current = next;
+    setDialog(next);
+  }, []);
+  const [lastReadAt, setLastReadAt] = useState<Date | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -106,51 +124,126 @@ export function SessionDrawer({
   const freshRef = useRef(false);
   const detailRef = useRef<SessionDetail | null>(null);
   const mutationRef = useRef(false);
+  /** The one detail read in flight, and at most one fresh read queued behind it (mirrors KitchenBoard). */
+  const inFlightRef = useRef<{ seq: number; promise: ReadPromise } | null>(null);
+  const queuedRef = useRef<ReadPromise | null>(null);
   const onDetailLoadedRef = useRef(onDetailLoaded);
   useEffect(() => {
     onDetailLoadedRef.current = onDetailLoaded;
   }, [onDetailLoaded]);
   const [readState, setReadState] = useState<'loading' | 'refreshing' | 'fresh' | 'stale' | 'failed'>('loading');
 
-  const load = useCallback(async () => {
-    const request = ++requestRef.current;
-    freshRef.current = false;
-    setReadState(detailRef.current ? 'refreshing' : 'loading');
-    try {
-      const fresh = await sessionsApi.getSession(restaurantId, sessionId);
-      if (!mountedRef.current || request !== requestRef.current) return null;
-      detailRef.current = fresh;
-      freshRef.current = true;
-      setDetail(fresh);
-      setReadState('fresh');
-      setLoadError(null);
-      onDetailLoadedRef.current?.(fresh);
-      return fresh;
-    } catch (error) {
-      if (!mountedRef.current || request !== requestRef.current) return null;
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
-        return null;
+  const runRead = useCallback(
+    (background: boolean): ReadPromise => {
+      const request = ++requestRef.current;
+      // Any read, background included, withdraws the "known fresh" claim: a click spanning a read is refused.
+      freshRef.current = false;
+      let slowTimer: number | null = null;
+      if (background) {
+        // Quiet by default (no alert, no disabled flicker, focus untouched); loud only when it drags on.
+        slowTimer = window.setTimeout(() => {
+          if (mountedRef.current && request === requestRef.current) {
+            setReadState((state) => (state === 'fresh' ? 'refreshing' : state));
+          }
+        }, SLOW_BACKGROUND_READ_MS);
+      } else {
+        setReadState(detailRef.current ? 'refreshing' : 'loading');
       }
-      setLoadError(describeError(error));
-      setReadState(detailRef.current ? 'stale' : 'failed');
-      return null;
-    }
-  }, [restaurantId, sessionId]);
+      const promise = (async (): ReadPromise => {
+        try {
+          const fresh = await sessionsApi.getSession(restaurantId, sessionId, {
+            signal: AbortSignal.timeout(SESSION_READ_TIMEOUT_MS),
+          });
+          // A write that started, or a remount, after this read began makes its answer untrustworthy.
+          if (!mountedRef.current || request !== requestRef.current) return null;
+          detailRef.current = fresh;
+          freshRef.current = true;
+          setDetail(fresh);
+          setLastReadAt(new Date());
+          setReadState('fresh');
+          setLoadError(null);
+          onDetailLoadedRef.current?.(fresh);
+          return fresh;
+        } catch (error) {
+          if (!mountedRef.current || request !== requestRef.current) return null;
+          if (isUnauthenticatedError(error)) {
+            redirectToLogin();
+            return null;
+          }
+          // The last detail stays on screen, labelled out of date, with actions off until a read succeeds.
+          setLoadError(describeError(error));
+          setReadState(detailRef.current ? 'stale' : 'failed');
+          return null;
+        } finally {
+          if (slowTimer !== null) window.clearTimeout(slowTimer);
+          if (inFlightRef.current?.seq === request) inFlightRef.current = null;
+        }
+      })();
+      inFlightRef.current = { seq: request, promise };
+      return promise;
+    },
+    [restaurantId, sessionId],
+  );
+
+  /**
+   * The single entry point for detail reads: at most one in flight. A background
+   * tick (poll / tab visible) is skipped while a read is in flight, a write is
+   * running or a dialog is open -- never queued. A reconcile read (Retry, after
+   * a write) is never dropped: it queues exactly one fresh read behind the
+   * in-flight one.
+   */
+  const requestRead = useCallback(
+    (reason: ReadReason): ReadPromise => {
+      if (!mountedRef.current) return Promise.resolve(null);
+      const background = reason === 'poll' || reason === 'visible';
+      if (background && (mutationRef.current || dialogRef.current !== null)) return Promise.resolve(null);
+      if (queuedRef.current) return queuedRef.current;
+      const inFlight = inFlightRef.current;
+      if (!inFlight) return runRead(background);
+      if (reason !== 'reconcile') return inFlight.promise;
+      const generation = generationRef.current;
+      const queued: ReadPromise = inFlight.promise.then(() => {
+        if (queuedRef.current === queued) queuedRef.current = null;
+        if (!mountedRef.current || generationRef.current !== generation) return null;
+        return runRead(false);
+      });
+      queuedRef.current = queued;
+      return queued;
+    },
+    [runRead],
+  );
+
+  const load = useCallback(() => requestRead('reconcile'), [requestRead]);
 
   useEffect(() => {
     mountedRef.current = true;
     generationRef.current += 1;
     queueMicrotask(() => {
-      if (mountedRef.current) void load();
+      if (mountedRef.current) void requestRead('initial');
     });
     return () => {
       mountedRef.current = false;
       generationRef.current += 1;
       freshRef.current = false;
       requestRef.current += 1;
+      inFlightRef.current = null;
+      queuedRef.current = null;
     };
-  }, [load]);
+  }, [requestRead]);
+
+  // Keep the open session current: poll while the tab is visible, and read again when it becomes visible.
+  useEffect(() => {
+    const tick = (reason: 'poll' | 'visible') => {
+      if (document.visibilityState === 'visible') void requestRead(reason);
+    };
+    const timer = window.setInterval(() => tick('poll'), SESSION_POLL_INTERVAL_MS);
+    const onVisibility = () => tick('visible');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [requestRead]);
 
   // A "Close session" entered from a board card opens the close dialog once the
   // session has loaded -- and only when it is still OPEN and closable.
@@ -158,9 +251,9 @@ export function SessionDrawer({
     if (intent !== 'close' || intentHandledRef.current || !detail || detail.branch.id !== boardBranchId || readState !== 'fresh' || !boardFresh) return;
     intentHandledRef.current = true;
     if (detail.status === 'OPEN' && caps.canClose) {
-      queueMicrotask(() => setDialog({ kind: 'close' }));
+      queueMicrotask(() => showDialog({ kind: 'close' }));
     }
-  }, [intent, detail, caps.canClose, boardBranchId, boardFresh, readState]);
+  }, [intent, detail, caps.canClose, boardBranchId, boardFresh, readState, showDialog]);
 
   // Escape closes the panel -- but never while a nested dialog (which handles its own
   // Escape) is open. The latest handler is kept in a ref so re-renders never re-bind it.
@@ -203,7 +296,7 @@ export function SessionDrawer({
 
   function closeDialog() {
     if (isSubmitting) return;
-    setDialog(null);
+    showDialog(null);
     setActionError(null);
   }
 
@@ -215,6 +308,7 @@ export function SessionDrawer({
   ) {
     if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !boardFresh || !isBoardFresh() || !freshRef.current || mutationRef.current || !onMutationStart()) return;
     mutationRef.current = true;
+    requestRef.current += 1; // any read already running predates this write and must not land
     const generation = generationRef.current;
     const isCurrent = () => mountedRef.current && generationRef.current === generation;
     freshRef.current = false;
@@ -226,8 +320,9 @@ export function SessionDrawer({
       detailRef.current = updated;
       freshRef.current = true;
       setDetail(updated);
+      setLastReadAt(new Date());
       setReadState('fresh');
-      setDialog(null);
+      showDialog(null);
       setNotice(successNotice);
     } catch (error) {
       if (!isCurrent()) return;
@@ -237,7 +332,7 @@ export function SessionDrawer({
       }
       const unknown = !(error instanceof ApiError) || error.status === 408 || error.status >= 500;
       if (unknown || (error instanceof ApiError && (error.status === 409 || refreshOnCodes.includes(error.code)))) {
-        setDialog(null);
+        showDialog(null);
         setNotice(unknown ? t('sessions.detail.unknownOutcome') : describeError(error));
         await load();
       } else {
@@ -266,6 +361,7 @@ export function SessionDrawer({
         !getAvailableTransitions(current.order.status, permissions, current.order.type).some((item) => item.to === to)) return;
     if (!onMutationStart()) return;
     mutationRef.current = true;
+    requestRef.current += 1; // any read already running predates this write and must not land
     const generation = generationRef.current;
     const isCurrent = () => mountedRef.current && generationRef.current === generation;
     freshRef.current = false;
@@ -358,6 +454,12 @@ export function SessionDrawer({
                   <bdi dir="auto">{detail.branch.name}</bdi>
                 </p>
               ) : null}
+              {detail && lastReadAt ? (
+                // Plain text, not a live region: a poll must never be announced.
+                <p data-testid="session-drawer-updated" dir="auto" className="mt-0.5 text-xs text-muted-foreground">
+                  {t(loadError ? 'sessions.detail.notUpToDate' : 'sessions.detail.updatedAt', { time: formatTime(lastReadAt) })}
+                </p>
+              ) : null}
             </div>
             <button
               ref={closeRef}
@@ -434,14 +536,14 @@ export function SessionDrawer({
                       onClick={() => {
                         if (!boardBranchId || detailRef.current?.branch.id !== boardBranchId || !freshRef.current || !boardFresh || !isBoardFresh() || mutationRef.current) return;
                         setActionError(null);
-                        setDialog({ kind: 'close' });
+                        showDialog({ kind: 'close' });
                       }}
                     >
                       {t('sessions.action.close')}
                     </Button>
                   ) : null}
                   {caps.canView ? (
-                    <Button variant="secondary" onClick={() => setDialog({ kind: 'summary' })}>
+                    <Button variant="secondary" onClick={() => showDialog({ kind: 'summary' })}>
                       {t('sessions.action.summary')}
                     </Button>
                   ) : null}
@@ -626,7 +728,7 @@ export function SessionDrawer({
         <BillPrintDialog
           restaurantId={restaurantId}
           sessionId={sessionId}
-          onClose={() => setDialog(null)}
+          onClose={() => showDialog(null)}
         />
       ) : null}
     </>

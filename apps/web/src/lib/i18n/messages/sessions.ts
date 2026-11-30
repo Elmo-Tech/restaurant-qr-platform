@@ -24,6 +24,8 @@ export const sessionsMessages = defineMessages({
     'sessions.board.fresh': 'Table sessions are up to date.',
     'sessions.detail.refreshing': 'Refreshing session… Actions are temporarily unavailable.',
     'sessions.detail.stale': 'This session may be out of date. Refresh it before taking action.',
+    'sessions.detail.updatedAt': 'Updated {time}',
+    'sessions.detail.notUpToDate': 'Not up to date · last updated {time}',
     'sessions.detail.wrongBranch': 'Select this session’s branch to take action.',
     'sessions.detail.unknownOutcome': 'The result could not be confirmed. Check the latest session before taking another action.',
 
@@ -177,6 +179,8 @@ export const sessionsMessages = defineMessages({
     'sessions.board.fresh': 'حالة جلسات الطاولات محدّثة.',
     'sessions.detail.refreshing': 'جارٍ تحديث الجلسة… الإجراءات غير متاحة مؤقتًا.',
     'sessions.detail.stale': 'قد تكون بيانات الجلسة غير محدّثة. حدّثها قبل اتخاذ أي إجراء.',
+    'sessions.detail.updatedAt': 'آخر تحديث {time}',
+    'sessions.detail.notUpToDate': 'غير محدّثة · آخر تحديث {time}',
     'sessions.detail.wrongBranch': 'اختر فرع هذه الجلسة لتتمكن من اتخاذ إجراء.',
     'sessions.detail.unknownOutcome': 'تعذّر التأكد من النتيجة. راجع أحدث حالة للجلسة قبل اتخاذ إجراء آخر.',
 

@@ -11,6 +11,16 @@ import type {
   OrderType,
 } from '../../../../../lib/orders/types';
 import { getAvailableTransitions } from '../../../../../lib/orders/transitions';
+import {
+  ORDERS_ACTION_TIMEOUT_MS,
+  ORDERS_READ_TIMEOUT_MS,
+  applyReadToChecks,
+  classifyOrderActionError,
+  pruneOrderFeedback,
+  type OrderFeedback,
+  type OrderPendingCheck,
+  type ReadObservation,
+} from '../../../../../lib/orders/handoff-recovery';
 import { canShowSplit } from '../../../../../lib/orders/split-layout';
 import {
   countByStatus,
@@ -29,7 +39,6 @@ import {
   isUnauthenticatedError,
   redirectToLogin,
 } from '../../../../../lib/menu/error-message';
-import { ApiError } from '../../../../../lib/api/errors';
 import { ReadErrorAlert } from '../../../../../components/staff/ReadErrorAlert';
 import { Button } from '../../../../../components/ui/Button';
 import { Card } from '../../../../../components/ui/Card';
@@ -46,6 +55,25 @@ import { OrdersQueue } from './OrdersQueue';
 
 const POLL_INTERVAL_MS = 10_000;
 const VIEWS: readonly OrdersView[] = ['active', 'completed', 'all'];
+
+/** Why a list read was requested: only a `reconcile` read is never dropped in favour of one already in flight. */
+type ListReadReason = 'initial' | 'poll' | 'visible' | 'manual' | 'reconcile';
+type ReadResult = 'ok' | 'failed' | 'stale';
+
+const NO_ORDERS: ReadonlySet<string> = new Set();
+
+function without<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T>;
+function without(set: ReadonlySet<string>, key: string): Set<string>;
+function without(collection: Readonly<Record<string, unknown>> | ReadonlySet<string>, key: string) {
+  if (collection instanceof Set) {
+    const next = new Set(collection);
+    next.delete(key);
+    return next;
+  }
+  const next = { ...(collection as Record<string, unknown>) };
+  delete next[key];
+  return next;
+}
 
 /** Filters a deep link (the Dashboard's "needs attention") can open the workspace with. */
 export interface OrdersInitialFilters {
@@ -90,7 +118,7 @@ export function OrdersWorkspace({
   initialOrderId = null,
   initialFilters = {},
 }: OrdersWorkspaceProps) {
-  const { t, locale, formatDateTime } = useStaffI18n();
+  const { t, locale, formatDateTime, formatTime } = useStaffI18n();
   // Order DTOs carry the default-locale Branch name; the Staff language's own
   // name comes from the Memberships' Branch list (falls back to the DTO name).
   function withBranchLabel<T extends { branch: { id: string; name: string } }>(order: T): T {
@@ -103,6 +131,8 @@ export function OrdersWorkspace({
   const [orders, setOrders] = useState<OrderListItem[] | null>(null);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  // When the list on screen was last read successfully: the freshness pill and the failed-refresh copy.
+  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
 
   const [view, setView] = useState<OrdersView>(initialFilters.view ?? 'active');
   const [typeFilter, setTypeFilter] = useState<OrderType | null>(null);
@@ -119,13 +149,18 @@ export function OrdersWorkspace({
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [orderDetail, setOrderDetail] = useState<OrderDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [isTransitioning, setIsTransitioning] = useState(false);
-  const [transitionError, setTransitionError] = useState<string | null>(null);
-  // Whether the detail on screen is the authoritative latest state. After an
-  // ORDER_STATUS_CHANGED conflict it is 'refreshing' until the re-read lands,
-  // and 'unverified' if that re-read failed: in both cases mutating actions
-  // stay disabled until the Order is opened (read) again.
+  // Whether the detail on screen is the authoritative latest state. While a
+  // re-read runs it is 'refreshing', and 'unverified' if that read failed: in
+  // both cases mutating actions stay disabled until a read succeeds.
   const [detailSync, setDetailSync] = useState<OrderDetailSync>('current');
+  // Phase 4.1: orders with a write in flight, orders whose shown state is known
+  // to be out of date (a conflict, or a write whose outcome is unknown) and the
+  // per-order feedback. All three are keyed by order id, NOT by the open
+  // detail, so switching away from an order and back never loses or re-enables
+  // anything while its write is unresolved.
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(NO_ORDERS);
+  const [pendingChecks, setPendingChecks] = useState<Record<string, OrderPendingCheck>>({});
+  const [feedback, setFeedback] = useState<Record<string, OrderFeedback>>({});
   // Focus returns here (the Order card that opened the detail) when it closes.
   const detailTriggerRef = useRef<HTMLElement | null>(null);
   // Set by `closeDetail`, consumed once the detail has unmounted (see the
@@ -134,14 +169,32 @@ export function OrdersWorkspace({
   // Fallback focus target (the page title) when the opening card is gone.
   const pageTitleRef = useRef<HTMLSpanElement>(null);
 
-  const requestRef = useRef(0);
+  const mountedRef = useRef(false);
+  // Bumped on a Branch change and on unmount: an older list read is discarded.
+  const generationRef = useRef(0);
+  const branchRef = useRef<string>(ALL_BRANCHES);
+  // Every read (list or detail) gets a number; a pending check needs a read numbered after it.
+  const readSeqRef = useRef(0);
+  const listInFlightRef = useRef<{ seq: number; promise: Promise<ReadResult> } | null>(null);
+  const listQueuedRef = useRef<Promise<ReadResult> | null>(null);
+  const ordersRef = useRef<OrderListItem[] | null>(null);
+  // Synchronous truth for guards: the state above can be a render behind a second tap.
+  const locksRef = useRef<Set<string>>(new Set());
+  const pendingRef = useRef<Record<string, OrderPendingCheck>>({});
+  const selectedIdRef = useRef<string | null>(null);
+  const detailRef = useRef<OrderDetail | null>(null);
+  const syncRef = useRef<OrderDetailSync>('current');
   // Drops a detail response that lands after the Staff member closed or
-  // switched to another Order (same pattern as `requestRef` for the list).
+  // switched to another Order, or after a newer read (or a settled write) began.
   const detailRequestRef = useRef(0);
   // The Order whose detail READ is in flight from `openOrder`: a second
   // open/Retry for it (double click, StrictMode, a re-sent deep link) joins
   // that read instead of starting a duplicate.
   const pendingDetailReadRef = useRef<string | null>(null);
+  // The Order whose detail READ is running right now (any reason): a background
+  // trigger joins it instead of sending another; only a read that must start
+  // after a failed write is sent regardless.
+  const detailReadRef = useRef<{ orderId: string } | null>(null);
 
   // Phase 1 PR 2: split (queue + non-modal detail pane) only when THIS
   // workspace's measured width -- what is left beside the sidebar and page
@@ -159,47 +212,135 @@ export function OrdersWorkspace({
     return () => observer.disconnect();
   }, []);
 
-  const loadOrders = useCallback(async () => {
-    const requestId = ++requestRef.current;
-    setIsRefreshing(true);
-    try {
-      const list = await ordersApi.listOrders(restaurantId, {
-        branchId: branchFilter === ALL_BRANCHES ? undefined : branchFilter,
-      });
-      if (requestRef.current !== requestId) return;
-      setOrders(list);
-      setOrdersError(null);
-    } catch (error) {
-      if (requestRef.current !== requestId) return;
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
-        return;
-      }
-      setOrdersError(describeError(error));
-    } finally {
-      if (requestRef.current === requestId) setIsRefreshing(false);
-    }
-  }, [restaurantId, branchFilter]);
+  function commitDetail(next: OrderDetail | null) {
+    detailRef.current = next;
+    setOrderDetail(next);
+  }
+  function commitSync(next: OrderDetailSync) {
+    syncRef.current = next;
+    setDetailSync(next);
+  }
+  /** Any detail READ still in flight can no longer be trusted (a write settled, or another order opened). */
+  function invalidateDetailReads() {
+    detailRequestRef.current += 1;
+    pendingDetailReadRef.current = null;
+    detailReadRef.current = null;
+  }
 
-  useEffect(() => {
-    queueMicrotask(() => {
-      // A new Branch scope starts clean: the previous scope's error must not
-      // hide this scope's loading state.
-      setOrders(null);
-      setOrdersError(null);
-      void loadOrders();
+  /** Applies one read (list or detail) to every pending check it can answer. */
+  const applyObservation = useCallback((observation: ReadObservation) => {
+    const update = applyReadToChecks(pendingRef.current, observation);
+    pendingRef.current = update.pending;
+    setPendingChecks(update.pending);
+    const stillPending = new Set(Object.keys(update.pending));
+    setFeedback((current) => {
+      const next = { ...current };
+      for (const orderId of update.clear) delete next[orderId];
+      Object.assign(next, update.feedback);
+      return pruneOrderFeedback(next, observation.statuses, stillPending);
     });
-  }, [loadOrders]);
+  }, []);
 
-  // Section 27: ~10s background poll while the tab is visible only.
+  const runListRead = useCallback(
+    (generation: number, branch: string): Promise<ReadResult> => {
+      const seq = ++readSeqRef.current;
+      const startedAt = Date.now();
+      const promise = (async (): Promise<ReadResult> => {
+        setIsRefreshing(true);
+        try {
+          // Bounded: a hung read would otherwise hold the single in-flight slot and stop every later poll.
+          const list = await ordersApi.listOrders(
+            restaurantId,
+            { branchId: branch === ALL_BRANCHES ? undefined : branch },
+            { signal: AbortSignal.timeout(ORDERS_READ_TIMEOUT_MS) },
+          );
+          if (generationRef.current !== generation) return 'stale';
+          ordersRef.current = list;
+          setOrders(list);
+          setOrdersError(null);
+          setLoadedAt(new Date());
+          applyObservation({
+            seq,
+            startedAt,
+            statuses: new Map(list.map((order) => [order.id, order.status])),
+            covers: (check) => branch === ALL_BRANCHES || check.branchId === branch,
+          });
+          return 'ok';
+        } catch (error) {
+          if (generationRef.current !== generation) return 'stale';
+          if (isUnauthenticatedError(error)) {
+            redirectToLogin();
+            return 'failed';
+          }
+          // The last loaded list stays on screen, labelled as out of date.
+          setOrdersError(describeError(error));
+          return 'failed';
+        } finally {
+          if (listInFlightRef.current?.seq === seq) listInFlightRef.current = null;
+          if (generationRef.current === generation && !listQueuedRef.current) setIsRefreshing(false);
+        }
+      })();
+      listInFlightRef.current = { seq, promise };
+      return promise;
+    },
+    [restaurantId, applyObservation],
+  );
+
+  /**
+   * The single entry point for list reads: at most one in flight, plus at most
+   * one fresh read queued behind it. A `reconcile` read (asked for after a
+   * failed or conflicting write) is never answered by a read that started
+   * earlier; a poll, a tab-visible refetch or a manual refresh joins it.
+   */
+  const requestListRead = useCallback(
+    (reason: ListReadReason): Promise<ReadResult> => {
+      const generation = generationRef.current;
+      const branch = branchRef.current;
+      if (listQueuedRef.current) return listQueuedRef.current;
+      const inFlight = listInFlightRef.current;
+      if (!inFlight) return runListRead(generation, branch);
+      if (reason !== 'reconcile') return inFlight.promise;
+      const queued: Promise<ReadResult> = inFlight.promise.then((): ReadResult | Promise<ReadResult> => {
+        if (listQueuedRef.current === queued) listQueuedRef.current = null;
+        if (generationRef.current !== generation) return 'stale';
+        return runListRead(generation, branch);
+      });
+      listQueuedRef.current = queued;
+      return queued;
+    },
+    [runListRead],
+  );
+
+  // Ends the workspace session: nothing still in flight may touch the next one.
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void loadOrders();
-      }
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+      listInFlightRef.current = null;
+      listQueuedRef.current = null;
+      locksRef.current = new Set();
+      detailRequestRef.current += 1;
+      pendingDetailReadRef.current = null;
+      detailReadRef.current = null;
+    };
+  }, []);
+
+  // First load of a Branch scope, the ~10s poll (visible tab only) and "tab visible again".
+  useEffect(() => {
+    void requestListRead('initial');
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void requestListRead('poll');
     }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(interval);
-  }, [loadOrders]);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void requestListRead('visible');
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [branchFilter, requestListRead]);
 
   // Dashboard deep link (`?order=`): open the detail at once -- the same
   // focused loading / error / detail flow (and the same Close) as a card.
@@ -210,19 +351,51 @@ export function OrdersWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOrderId, restaurantId]);
 
+  /**
+   * A new Branch scope starts clean and synchronously: a response for the
+   * previous scope can never land in this one. A pending check for an order of
+   * another Branch is kept (it resolves when a read covers that Branch again).
+   */
+  function selectBranch(next: string) {
+    if (next === branchRef.current) return;
+    generationRef.current += 1;
+    listInFlightRef.current = null;
+    listQueuedRef.current = null;
+    branchRef.current = next;
+    // A selected Order that belongs to a different Branch than the one now shown is closed.
+    const selected = selectedIdRef.current;
+    if (selected !== null && next !== ALL_BRANCHES) {
+      const branchOfSelected =
+        detailRef.current?.branch.id ?? ordersRef.current?.find((order) => order.id === selected)?.branch.id;
+      if (branchOfSelected && branchOfSelected !== next) closeDetail();
+    }
+    ordersRef.current = null;
+    setOrders(null);
+    setOrdersError(null);
+    setLoadedAt(null);
+    setIsRefreshing(false);
+    setBranchFilter(next);
+  }
+
   async function openOrder(orderId: string) {
     if (pendingDetailReadRef.current === orderId) return;
     pendingDetailReadRef.current = orderId;
     const requestId = ++detailRequestRef.current;
+    selectedIdRef.current = orderId;
     setSelectedOrderId(orderId);
-    setOrderDetail(null);
+    commitDetail(null);
     setDetailError(null);
-    setTransitionError(null);
-    setDetailSync('current');
+    commitSync('current');
+    const seq = ++readSeqRef.current;
+    const startedAt = Date.now();
+    detailReadRef.current = { orderId };
     try {
-      const detail = await ordersApi.getOrderDetail(restaurantId, orderId);
+      const detail = await ordersApi.getOrderDetail(restaurantId, orderId, {
+        signal: AbortSignal.timeout(ORDERS_READ_TIMEOUT_MS),
+      });
       if (detailRequestRef.current !== requestId) return;
-      setOrderDetail(detail);
+      commitDetail(detail);
+      observeDetail(detail, seq, startedAt);
     } catch (error) {
       if (detailRequestRef.current !== requestId) return;
       if (isUnauthenticatedError(error)) {
@@ -231,74 +404,67 @@ export function OrdersWorkspace({
       }
       setDetailError(describeError(error));
     } finally {
-      // Only this read's own completion releases the guard (a newer open owns it otherwise).
-      if (detailRequestRef.current === requestId) pendingDetailReadRef.current = null;
+      // Only this read's own completion releases the guard (a newer read owns it otherwise).
+      if (detailRequestRef.current === requestId) {
+        pendingDetailReadRef.current = null;
+        detailReadRef.current = null;
+      }
     }
   }
 
+  /** A detail read answers only the order it read. */
+  function observeDetail(detail: OrderDetail, seq: number, startedAt: number) {
+    applyObservation({
+      seq,
+      startedAt,
+      statuses: new Map([[detail.id, detail.status]]),
+      covers: (check) => check.orderId === detail.id,
+    });
+  }
+
   /**
-   * After `ORDER_STATUS_CHANGED`: re-READ the Order while the current detail
-   * and the stale-status explanation stay on screen. Actions stay disabled
-   * until the real status arrives, and the transition itself is never
-   * repeated -- the Staff member decides again against the fresh state.
+   * Re-READ the selected Order while the current detail and any explanation stay
+   * on screen. Actions stay disabled until the real status arrives, and a status
+   * change is never repeated -- the Staff member decides again against the fresh
+   * state. Used after a conflict or an unknown outcome (`fresh`: the read must
+   * start now, even if an older one is running), when a list poll showed a
+   * different status than the detail, and by the pane's read-only Retry.
    */
-  async function refreshOrderAfterConflict(orderId: string) {
+  async function reconcileSelectedOrder(orderId: string, fresh = false) {
+    if (selectedIdRef.current !== orderId) return;
+    if (!fresh && detailReadRef.current?.orderId === orderId) return;
     const requestId = ++detailRequestRef.current;
-    setDetailSync('refreshing');
+    pendingDetailReadRef.current = null;
+    const seq = ++readSeqRef.current;
+    const startedAt = Date.now();
+    detailReadRef.current = { orderId };
+    commitSync('refreshing');
     try {
-      const detail = await ordersApi.getOrderDetail(restaurantId, orderId);
+      const detail = await ordersApi.getOrderDetail(restaurantId, orderId, {
+        signal: AbortSignal.timeout(ORDERS_READ_TIMEOUT_MS),
+      });
       if (detailRequestRef.current !== requestId) return;
-      setOrderDetail(detail);
-      setDetailSync('current');
+      commitDetail(detail);
+      setDetailError(null);
+      commitSync('current');
+      observeDetail(detail, seq, startedAt);
     } catch (error) {
       if (detailRequestRef.current !== requestId) return;
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
+        return;
+      }
+      if (detailRef.current === null) {
+        // This read replaced the one that was loading the detail: show its failure with the dialog's own Retry.
+        setDetailError(describeError(error));
+        commitSync('current');
         return;
       }
       // The detail on screen is now known to be outdated: say so instead of
       // claiming "showing the latest state", and keep its actions disabled.
-      setDetailSync('unverified');
-      setTransitionError(t('orders.transitionStaleUnverified'));
-    }
-  }
-
-  /**
-   * Phase 1 PR 2: a list poll showed the selected Order in a different status
-   * than its detail. The list row is not a detail, so it never replaces the
-   * one on screen: re-READ the Order instead, keeping the current detail
-   * visible with its actions disabled until the authoritative state lands.
-   * Also the pane's read-only Retry while the latest state is unverified.
-   * Never repeats a status change.
-   */
-  async function reconcileSelectedOrder(orderId: string) {
-    const requestId = ++detailRequestRef.current;
-    const conflictUnverified = t('orders.transitionStaleUnverified');
-    const reconcileUnverified = t('orders.detailReconcileUnverified');
-    setDetailSync('refreshing');
-    try {
-      const detail = await ordersApi.getOrderDetail(restaurantId, orderId);
-      if (detailRequestRef.current !== requestId) return;
-      setOrderDetail(detail);
-      setDetailSync('current');
-      // The "could not load the latest state" warnings are now untrue.
-      setTransitionError((current) =>
-        current === conflictUnverified
-          ? t('orders.transitionStale')
-          : current === reconcileUnverified
-            ? null
-            : current,
-      );
-    } catch (error) {
-      if (detailRequestRef.current !== requestId) return;
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
-        return;
-      }
-      setDetailSync('unverified');
-      setTransitionError((current) =>
-        current === conflictUnverified ? current : reconcileUnverified,
-      );
+      commitSync('unverified');
+    } finally {
+      if (detailRequestRef.current === requestId) detailReadRef.current = null;
     }
   }
 
@@ -308,7 +474,7 @@ export function OrdersWorkspace({
   const reconciledOrdersRef = useRef<OrderListItem[] | null>(null);
   useEffect(() => {
     if (!orders || !orderDetail || orderDetail.id !== selectedOrderId) return;
-    if (isTransitioning || detailSync === 'refreshing') return;
+    if (busyIds.has(orderDetail.id) || detailSync === 'refreshing') return;
     if (reconciledOrdersRef.current === orders) return;
     reconciledOrdersRef.current = orders;
     const listed = orders.find((order) => order.id === orderDetail.id);
@@ -317,24 +483,29 @@ export function OrdersWorkspace({
     queueMicrotask(() => void reconcileSelectedOrder(orderId));
     // reconcileSelectedOrder is re-created every render; the data deps decide when this runs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orders, orderDetail, selectedOrderId, isTransitioning, detailSync]);
+  }, [orders, orderDetail, selectedOrderId, busyIds, detailSync]);
 
   /**
    * Closing invalidates any outstanding detail READ (its response is dropped
-   * by `detailRequestRef`), so a slow read can never reopen the detail.
+   * by `detailRequestRef`), so a slow read can never reopen the detail. A
+   * pending write for the order is NOT affected: it keeps its lock and check.
    */
   function closeDetail() {
-    detailRequestRef.current += 1;
-    pendingDetailReadRef.current = null;
+    invalidateDetailReads();
+    const closing = selectedIdRef.current;
     if (selectedOrderId !== null) {
       focusReturnRef.current = { trigger: detailTriggerRef.current, orderId: selectedOrderId };
     }
     detailTriggerRef.current = null;
-    setDetailSync('current');
+    selectedIdRef.current = null;
+    commitSync('current');
     setSelectedOrderId(null);
-    setOrderDetail(null);
+    commitDetail(null);
     setDetailError(null);
-    setTransitionError(null);
+    // A settled notice has served its purpose; one that explains an unresolved write stays for the next time the order opens.
+    if (closing !== null && !pendingRef.current[closing]) {
+      setFeedback((current) => without(current, closing));
+    }
   }
 
   // Focus return runs after the detail has unmounted (and the dialog released
@@ -356,44 +527,92 @@ export function OrdersWorkspace({
     (card ?? pageTitleRef.current)?.focus();
   }, [selectedOrderId]);
 
+  /**
+   * One status change, with the status we saw as `expectedStatus`. The write is
+   * made at most once: it is never replayed, automatically or by a retry. If the
+   * answer is a conflict (`ORDER_STATUS_CHANGED` or `ORDER_INVALID_TRANSITION`) or
+   * NO answer (timeout, network failure, 408, 5xx), the order is blocked until a
+   * read that starts afterwards reports its real state; an unchanged status after
+   * an unknown outcome is never taken as proof that the write did not happen.
+   * Everything here is keyed by order id, so closing the detail or opening another
+   * order while the write is pending changes nothing about what happens to it.
+   */
   async function handleTransition(to: OrderStatus) {
-    if (!orderDetail || isTransitioning || detailSync !== 'current') return;
-    // The detail this transition belongs to: if the Staff member closes it or
-    // opens another Order before the response lands, the response must not
-    // replace (or re-open) whatever is on screen by then.
-    const detailRequestId = detailRequestRef.current;
-    const isSameDetail = () => detailRequestRef.current === detailRequestId;
-    setIsTransitioning(true);
-    setTransitionError(null);
+    const detail = detailRef.current;
+    if (!detail || detail.id !== selectedIdRef.current) return;
+    const orderId = detail.id;
+    if (locksRef.current.has(orderId) || pendingRef.current[orderId] || syncRef.current !== 'current') return;
+    if (!getAvailableTransitions(detail.status, permissions, detail.type).some((option) => option.to === to)) return;
+
+    locksRef.current.add(orderId);
+    const expectedStatus = detail.status;
+    setBusyIds((current) => new Set(current).add(orderId));
+    setFeedback((current) => without(current, orderId));
     try {
-      const updated = await ordersApi.updateOrderStatus(restaurantId, orderDetail.id, {
-        expectedStatus: orderDetail.status,
-        status: to,
-      });
-      if (isSameDetail()) setOrderDetail(updated);
-      setOrders((prev) =>
-        (prev ?? []).map((order) =>
-          order.id === updated.id ? { ...order, status: updated.status } : order,
-        ),
+      let updated: OrderDetail;
+      try {
+        updated = await ordersApi.updateOrderStatus(
+          restaurantId,
+          orderId,
+          { expectedStatus, status: to },
+          { signal: AbortSignal.timeout(ORDERS_ACTION_TIMEOUT_MS) },
+        );
+      } catch (error) {
+        const failure = classifyOrderActionError(error);
+        if (failure === 'unauthenticated') {
+          redirectToLogin();
+          return;
+        }
+        if (!mountedRef.current) return;
+        if (failure === 'denied' || failure === 'rejected') {
+          // Definitely not applied: the shown state is still right, so the order stays actionable.
+          setFeedback((current) => ({
+            ...current,
+            [orderId]: { kind: 'failed', status: expectedStatus, message: describeError(error) },
+          }));
+          return;
+        }
+        // 'conflict' | 'unknown': blocked until a read that starts after this point answers for the order.
+        pendingRef.current = {
+          ...pendingRef.current,
+          [orderId]: {
+            orderId,
+            branchId: detail.branch.id,
+            from: expectedStatus,
+            to,
+            kind: failure,
+            afterRead: readSeqRef.current,
+            recordedAt: Date.now(),
+          },
+        };
+        setPendingChecks(pendingRef.current);
+        setFeedback((current) => ({
+          ...current,
+          [orderId]: { kind: failure === 'conflict' ? 'conflict' : 'checking', status: expectedStatus },
+        }));
+        if (selectedIdRef.current === orderId) void reconcileSelectedOrder(orderId, true);
+        void requestListRead('reconcile');
+        return;
+      }
+      if (!mountedRef.current) return;
+      setOrders((previous) =>
+        previous === null
+          ? previous
+          : previous.map((order) => (order.id === updated.id ? { ...order, status: updated.status } : order)),
       );
-    } catch (error) {
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
-        return;
+      // The answer is authoritative for this order even if the Staff member left it and came back meanwhile;
+      // a detail read that started before it settled can no longer overwrite it.
+      if (selectedIdRef.current === orderId) {
+        invalidateDetailReads();
+        commitDetail(updated);
+        setDetailError(null);
+        commitSync('current');
       }
-      if (error instanceof ApiError && error.code === 'ORDER_STATUS_CHANGED') {
-        // Section 14: someone else already changed it -- refresh the
-        // detail + list so the Staff member sees the real current state
-        // rather than retrying blindly against stale data.
-        void loadOrders();
-        if (!isSameDetail()) return;
-        setTransitionError(t('orders.transitionStale'));
-        void refreshOrderAfterConflict(orderDetail.id);
-        return;
-      }
-      if (isSameDetail()) setTransitionError(describeError(error));
+      // A list read that started before the write settled must not leave the old status on a card.
+      void requestListRead('reconcile');
     } finally {
-      setIsTransitioning(false);
+      locksRef.current.delete(orderId);
+      if (mountedRef.current) setBusyIds((current) => without(current, orderId));
     }
   }
 
@@ -409,7 +628,7 @@ export function OrdersWorkspace({
     setTypeFilter(null);
     setStatusFilter(null);
     setSearch('');
-    setBranchFilter(ALL_BRANCHES);
+    selectBranch(ALL_BRANCHES);
   }
 
   const hasActiveFilters =
@@ -501,6 +720,60 @@ export function OrdersWorkspace({
   // same selection, authoritative detail, sync state, permissions-derived
   // transitions and the single `handleTransition` mutation path -- so
   // switching layout while an Order is open changes only the presentation.
+  const selectedPending = selectedOrderId ? pendingChecks[selectedOrderId] : undefined;
+  const selectedFeedback = selectedOrderId ? feedback[selectedOrderId] : undefined;
+  const selectedBusy = selectedOrderId ? busyIds.has(selectedOrderId) : false;
+  // While a check is pending the detail on screen is not trusted, even if the last
+  // read succeeded: it reads as "unverified" (the read-only Retry re-checks it).
+  const effectiveSync: OrderDetailSync =
+    detailSync === 'refreshing' ? 'refreshing' : selectedPending || detailSync === 'unverified' ? 'unverified' : 'current';
+
+  // The status as the Staff member sees it: a delivered order reads "Delivered", not "Served".
+  const statusLabel = (status: OrderStatus, type: OrderType | undefined) =>
+    t(type === 'DELIVERY' && status === 'SERVED' ? 'orders.status.DELIVERED' : (`orders.status.${status}` as const));
+  function feedbackNotice(item: OrderFeedback): { text: string; variant: 'error' | 'info' | 'success' | 'warning' } {
+    const status = statusLabel(item.status, orderDetail?.type);
+    switch (item.kind) {
+      case 'conflict':
+        return { text: t('orders.recovery.conflict'), variant: 'warning' };
+      case 'conflictResolved':
+        return { text: t('orders.transitionStale'), variant: 'warning' };
+      case 'checking':
+        return { text: t('orders.recovery.checking'), variant: 'warning' };
+      case 'stillSame':
+        return {
+          text: t('orders.recovery.stillSame', { status, time: formatTime(new Date(item.observedAt ?? Date.now())) }),
+          variant: 'warning',
+        };
+      case 'applied':
+        return { text: t('orders.recovery.applied', { status }), variant: 'success' };
+      case 'changedElsewhere':
+        return { text: t('orders.recovery.changedElsewhere', { status }), variant: 'warning' };
+      case 'unconfirmed':
+        return { text: t('orders.recovery.unconfirmed', { status }), variant: 'warning' };
+      case 'gone':
+        return { text: t('orders.recovery.gone'), variant: 'info' };
+      case 'failed':
+        return { text: item.message ?? t('orders.transitionStale'), variant: 'error' };
+    }
+  }
+  let notice: { text: string; variant: 'error' | 'info' | 'success' | 'warning' } | null = null;
+  if (detailSync === 'unverified') {
+    // The read that should have answered failed: say what is unknown, never "latest state".
+    notice = {
+      text: t(
+        selectedPending?.kind === 'unknown'
+          ? 'orders.recovery.checking'
+          : selectedPending
+            ? 'orders.transitionStaleUnverified'
+            : 'orders.detailReconcileUnverified',
+      ),
+      variant: 'error',
+    };
+  } else if (selectedFeedback) {
+    notice = feedbackNotice(selectedFeedback);
+  }
+
   const detailProps: OrderDetailDialogProps = {
     order: orderDetail ? withBranchLabel(orderDetail) : null,
     detailError,
@@ -511,9 +784,10 @@ export function OrdersWorkspace({
     availableTransitions: orderDetail
       ? getAvailableTransitions(orderDetail.status, permissions, orderDetail.type)
       : [],
-    isTransitioning: isTransitioning || detailSync !== 'current',
-    transitionError,
-    sync: detailSync,
+    isTransitioning: selectedBusy || !!selectedPending || detailSync !== 'current',
+    transitionError: notice?.text ?? null,
+    transitionNoticeVariant: notice?.variant,
+    sync: effectiveSync,
     onReloadDetail: () => {
       if (orderDetail) void reconcileSelectedOrder(orderDetail.id);
     },
@@ -551,6 +825,31 @@ export function OrdersWorkspace({
         description={t('orders.subtitle')}
         actions={
           <>
+            {/*
+              Data freshness: the time of the last successful read, or -- after a failed
+              refresh -- that what is shown may be out of date. Not a live region (it
+              changes on every poll). Hidden before the first load fails: the error
+              alert already says so.
+            */}
+            {loadedAt === null && ordersError ? null : (
+              <span
+                data-testid="orders-freshness"
+                data-stale={ordersError ? 'true' : undefined}
+                className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ${
+                  ordersError ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`size-2 rounded-full ${ordersError ? 'bg-warning' : 'bg-success'}`}
+                />
+                {loadedAt === null
+                  ? t('orders.connecting')
+                  : ordersError
+                    ? t('orders.notUpToDate', { time: formatTime(loadedAt) })
+                    : t('orders.updatedAt', { time: formatTime(loadedAt) })}
+              </span>
+            )}
             {/* The poll status comes first so it never shifts the tabs or Refresh when it appears. */}
             {isRefreshing && orders !== null ? (
               <span role="status" className="text-xs text-muted-foreground">
@@ -558,7 +857,7 @@ export function OrdersWorkspace({
               </span>
             ) : null}
             {isSplit ? viewTabs : null}
-            <Button variant="secondary" disabled={isRefreshing} onClick={() => void loadOrders()}>
+            <Button variant="secondary" disabled={isRefreshing} onClick={() => void requestListRead('manual')}>
               {t('common.refresh')}
             </Button>
             {/*
@@ -593,7 +892,7 @@ export function OrdersWorkspace({
         onStatusChange={setStatusFilter}
         onSearchChange={setSearch}
         onSortChange={setSort}
-        onBranchChange={setBranchFilter}
+        onBranchChange={selectBranch}
         onClear={clearFilters}
         onSortReset={() => setSort(null)}
       />
@@ -603,10 +902,16 @@ export function OrdersWorkspace({
         // previously loaded Orders stay visible and are labelled as possibly
         // out of date rather than presented as live.
         <ReadErrorAlert
-          title={orders === null ? t('orders.loadFailed') : t('orders.refreshFailed')}
+          title={
+            orders === null
+              ? t('orders.loadFailed')
+              : loadedAt
+                ? t('orders.refreshFailedAt', { time: formatTime(loadedAt) })
+                : t('orders.refreshFailed')
+          }
           detail={ordersError}
           isRetrying={isRefreshing}
-          onRetry={() => void loadOrders()}
+          onRetry={() => void requestListRead('manual')}
         />
       ) : null}
 

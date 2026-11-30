@@ -101,6 +101,22 @@ export const ordersMessages = defineMessages({
     'orders.empty.allHint': 'Orders placed by guests will appear here.',
 
     'orders.transitionStale': 'This order was already updated. Showing the latest state.',
+    // Phase 4.1: data freshness and recovery after a status change whose result is not certain.
+    'orders.connecting': 'Loading…',
+    'orders.updatedAt': 'Updated {time}',
+    'orders.notUpToDate': 'Not up to date · last updated {time}',
+    'orders.refreshFailedAt': 'Could not refresh orders. Showing the list from {time}, which may be out of date.',
+    'orders.recovery.conflict': 'This order was changed by someone else. Loading the latest state…',
+    'orders.recovery.checking':
+      'The result of this change is not confirmed. Checking the latest state. Do not repeat the action yet.',
+    'orders.recovery.stillSame':
+      'Still {status} at {time}, but the earlier request may still be applied. Actions stay paused until the order is confirmed.',
+    'orders.recovery.applied': 'The change was saved. This order is now {status}.',
+    'orders.recovery.changedElsewhere':
+      'This order is now {status}. It may be your change or someone else’s. Showing the latest state.',
+    'orders.recovery.unconfirmed':
+      'Still {status}. The earlier request could not be confirmed. You can act again; the status check prevents the same step from being applied twice.',
+    'orders.recovery.gone': 'This order is no longer in this list. It may have been moved or filtered out.',
 
     'orders.detail.pickupOrder': 'Pickup order',
     'orders.detail.deliveryOrder': 'Delivery order',
@@ -252,6 +268,21 @@ export const ordersMessages = defineMessages({
     'orders.empty.allHint': 'ستظهر هنا الطلبات التي يرسلها الضيوف.',
 
     'orders.transitionStale': 'تم تحديث هذا الطلب بالفعل. نعرض لك أحدث حالة.',
+    'orders.connecting': 'جارٍ التحميل…',
+    'orders.updatedAt': 'آخر تحديث {time}',
+    'orders.notUpToDate': 'غير محدَّثة · آخر تحديث {time}',
+    'orders.refreshFailedAt': 'تعذّر تحديث الطلبات. نعرض القائمة من الساعة {time}، وقد لا تكون محدّثة.',
+    'orders.recovery.conflict': 'تم تغيير هذا الطلب بواسطة شخص آخر. جارٍ تحميل أحدث حالة…',
+    'orders.recovery.checking':
+      'نتيجة هذا التغيير غير مؤكدة. نتحقق من أحدث حالة. لا تكرّر الإجراء الآن.',
+    'orders.recovery.stillSame':
+      'ما زال الطلب «{status}» في {time}، لكن الطلب السابق قد يكون لا يزال قيد التنفيذ. تبقى الإجراءات متوقفة حتى تتأكد حالة الطلب.',
+    'orders.recovery.applied': 'تم حفظ التغيير. حالة هذا الطلب الآن «{status}».',
+    'orders.recovery.changedElsewhere':
+      'حالة هذا الطلب الآن «{status}». قد يكون ذلك بسبب تغييرك أو تغيير شخص آخر. نعرض لك أحدث حالة.',
+    'orders.recovery.unconfirmed':
+      'ما زال الطلب «{status}». تعذّر تأكيد الطلب السابق. يمكنك تنفيذ الإجراء مجددًا؛ فالتحقق من الحالة يمنع تطبيق الخطوة نفسها مرتين.',
+    'orders.recovery.gone': 'لم يعد هذا الطلب في هذه القائمة. ربما تم نقله أو استبعاده بالتصفية.',
 
     'orders.detail.pickupOrder': 'طلب استلام',
     'orders.detail.deliveryOrder': 'طلب توصيل',
