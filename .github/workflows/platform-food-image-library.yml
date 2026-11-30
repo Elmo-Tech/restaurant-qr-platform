@@ -220,7 +220,7 @@ jobs:
           sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /var/lib/restaurant-qr/uploads
           node scripts/check-food-taxonomy-release-ci.cjs
       - name: Unit tests for taxonomy, matching, multi-sector safety, review and publication
-        run: npm exec --workspace=apps/api -- jest --runInBand food-taxonomy-catalog.spec.ts food-tag-matcher.spec.ts food-image-matcher.spec.ts food-image-matching.service.spec.ts food-library.service.spec.ts food-tag-dictionary.service.spec.ts
+        run: npm exec --workspace=apps/api -- jest --runInBand food-taxonomy-catalog.spec.ts food-tag-matcher.spec.ts food-image-matcher.spec.ts food-image-matching.service.spec.ts serialization-conflict.spec.ts products.service.spec.ts categories.service.spec.ts food-library.service.spec.ts food-tag-dictionary.service.spec.ts
       - name: Validate Food Image Importer offline DRY RUN
         run: npm run import:food-images --workspace=apps/api -- --manifest docs/01-domain/food-image-import.example.json
       - name: ISO Republic Latte pilot manifest offline DRY RUN (unapproved)
