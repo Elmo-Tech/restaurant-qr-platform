@@ -99,6 +99,15 @@ test('2 en: a stale Next / Previous cannot move a newer focused selection', asyn
   await invoke(page, 'nextFromDelivery1'); // would have opened ready-2 again from delivery-1's position
   await page.waitForTimeout(500);
   expect(focusedId(page)).toBe('order-ready-2');
+
+  // A -> B -> A: the same ID is focused again, but this is a newer selection. The retained
+  // handlers from the first visit must not navigate it, even after a real poll and settling.
+  await invoke(page, 'nextFromReady2');
+  await page.waitForTimeout(500);
+  expect(focusedId(page)).toBe('order-ready-2');
+  await invoke(page, 'previousFromReady2');
+  await page.waitForTimeout(500);
+  expect(focusedId(page)).toBe('order-ready-2');
   expect(stub.mutations()).toEqual([]);
 });
 

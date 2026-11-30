@@ -182,6 +182,9 @@ export function OrdersWorkspace({
   const appliedSort = effectiveSort(view, sort);
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  // Distinguishes revisits to the same order from the earlier selection (A → B → A).
+  const [selectionGeneration, setSelectionGeneration] = useState(0);
+  const selectionGenerationRef = useRef(0);
   const [orderDetail, setOrderDetail] = useState<OrderDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   // Whether the detail on screen is the authoritative latest state. While a
@@ -550,6 +553,10 @@ export function OrdersWorkspace({
 
   async function openOrder(orderId: string) {
     if (pendingDetailReadRef.current === orderId) return;
+    if (selectedIdRef.current !== orderId) {
+      selectionGenerationRef.current += 1;
+      setSelectionGeneration(selectionGenerationRef.current);
+    }
     // One-task Focus: a different order in focus starts with a pause on its action (a tap aimed at the previous one).
     if (focusModeRef.current && selectedIdRef.current !== orderId) {
       setFocusNotice(null);
@@ -1073,15 +1080,15 @@ export function OrdersWorkspace({
     if (next !== window.location.search) window.history.replaceState(null, '', next);
   }
   /**
-   * Previous / Next, bound to the order that was in focus when the screen was drawn (`fromOrderId`). A handler
-   * kept from an older render -- a delayed or replayed tap -- is refused once another order is in focus, so it
-   * can never move a newer selection. The target is resolved at tap time from the CURRENT neighbours.
+   * Previous / Next, bound to the order and selection generation displayed when the screen was drawn. A handler
+   * kept from an older selection is refused even if that same order is selected again later. The target is resolved
+   * at tap time from the CURRENT neighbours.
    * The URL entry is REPLACED, not pushed: Back from a focused order goes to the queue, not through every order
    * that was stepped past. A step during the pause after another step is dropped, so a double tap is one step
    * and never skips an order.
    */
-  function stepFocus(fromOrderId: string, direction: 'previous' | 'next') {
-    if (!focusModeRef.current || selectedIdRef.current !== fromOrderId) return;
+  function stepFocus(fromOrderId: string, generation: number, direction: 'previous' | 'next') {
+    if (!focusModeRef.current || selectedIdRef.current !== fromOrderId || selectionGenerationRef.current !== generation) return;
     const current = focusNeighboursRef.current;
     if (current.orderId !== fromOrderId) return;
     const targetId = direction === 'next' ? current.nextId : current.previousId;
@@ -1154,8 +1161,8 @@ export function OrdersWorkspace({
                 navPaused={focusGuard.kind === 'settling'}
                 notice={focusNoticeView}
                 onBack={closeSelected}
-                onPrevious={() => stepFocus(selectedOrderId, 'previous')}
-                onNext={() => stepFocus(selectedOrderId, 'next')}
+                onPrevious={() => stepFocus(selectedOrderId, selectionGeneration, 'previous')}
+                onNext={() => stepFocus(selectedOrderId, selectionGeneration, 'next')}
                 onContinue={() => {
                   if (focusNotice !== null) continueFocus({ orderId: focusNotice.orderId, generation: focusNotice.generation });
                 }}

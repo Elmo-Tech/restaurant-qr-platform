@@ -38,8 +38,9 @@ test('someone else\'s change is explained on the SAME order; only an explicit Pr
   // No automatic selection change anywhere in the focus code: stepping goes through stepFocus only.
   assert.equal((workspace.match(/stepFocus\(/g) ?? []).length, 3);
   // Previous / Next and Continue are bound to what was displayed: the focused order, and the notice's order + generation.
-  assert.match(workspace, /function stepFocus\(fromOrderId: string, direction: 'previous' \| 'next'\)/);
+  assert.match(workspace, /function stepFocus\(fromOrderId: string, generation: number, direction: 'previous' \| 'next'\)/);
   assert.match(workspace, /selectedIdRef\.current !== fromOrderId/);
+  assert.match(workspace, /selectionGenerationRef\.current !== generation/);
   assert.match(workspace, /function continueFocus\(expected: \{ orderId: string; generation: number \}\)/);
   assert.match(workspace, /continueFocus\(\{ orderId: focusNotice\.orderId, generation: focusNotice\.generation \}\)/);
   assert.match(workspace, /current\.orderId === expected\.orderId && current\.generation === expected\.generation \? null : current/);
