@@ -152,11 +152,12 @@ function seed(stub) {
 }
 
 /**
- * @param {{ permissions?: string[], branches?: object[], restaurant?: object, orders?: object[] }} options
+ * @param {{ permissions?: string[], branches?: object[], restaurant?: object, orders?: object[], membership?: object }} options
  *   `branches`: the member's authorized branches (default both); `restaurant`: fields merged into the `/auth/me`
- *   restaurant (e.g. `{ features: {...}, tableOrderingEnabled: false }`); `orders`: initial stored orders (default none).
+ *   restaurant (e.g. `{ features: {...}, tableOrderingEnabled: false }`); `orders`: initial stored orders (default none);
+ *   `membership`: fields merged into the `/auth/me` Membership (`role`, `roleName`, `allBranches`).
  */
-function createStub({ permissions = ORDER_FLOW_PERMISSIONS, branches = BRANCHES, restaurant = {}, orders = [] } = {}) {
+function createStub({ permissions = ORDER_FLOW_PERMISSIONS, branches = BRANCHES, restaurant = {}, orders = [], membership = {} } = {}) {
   const state = {
     permissions: [...permissions], branches: [...branches], orders: [...orders], calls: [],
     fail: { list: false, detail: false }, mutation: { status: 200, commit: true }, held: new Set(), parked: {},
@@ -233,6 +234,8 @@ function createStub({ permissions = ORDER_FLOW_PERMISSIONS, branches = BRANCHES,
 
     if (url.pathname === '/api/v1/auth/me') {
       const context = authContext(state.permissions, state.branches);
+      // Optional Membership overrides (role, roleName, allBranches) for suites that exercise custom roles.
+      Object.assign(context.memberships[0], membership);
       const target = context.memberships[0].restaurant;
       const { features, ...rest } = restaurant;
       Object.assign(target, rest);

@@ -7,12 +7,13 @@ import { getWebOrigin } from '../../../../../lib/env/web-origin';
 import { sessionCapabilities } from '../../../../../lib/table-sessions/capabilities';
 import { canViewOrders } from '../../../../../lib/orders/capabilities';
 import { Alert } from '../../../../../components/ui/Alert';
+import { readBranchParam } from '../../../../../lib/staff/branch-scope-url';
 import { TablesWorkspace } from './TablesWorkspace';
 
 interface TablesPageProps {
   params: Promise<{ restaurantId: string }>;
-  /** `?session=` opens that Table Session's panel (Dashboard deep link). */
-  searchParams: Promise<{ session?: string | string[] }>;
+  /** `?session=` opens that Table Session's panel (Dashboard deep link); `?branch=` is the entry Branch (D2). */
+  searchParams: Promise<{ session?: string | string[]; branch?: string | string[] }>;
 }
 
 /**
@@ -29,7 +30,7 @@ interface TablesPageProps {
  */
 export default async function TablesPage({ params, searchParams }: TablesPageProps) {
   const { restaurantId } = await params;
-  const { session } = await searchParams;
+  const { session, branch } = await searchParams;
   const initialSessionId = typeof session === 'string' && session !== '' ? session : null;
   const { t } = await getStaffI18n();
   const sessionState = await getAuthSessionState();
@@ -85,6 +86,7 @@ export default async function TablesPage({ params, searchParams }: TablesPagePro
       qrStyle={membership.restaurant.qrStyle}
       logoAssetPath={membership.restaurant.logoAssetPath}
       initialSessionId={initialSessionId}
+      initialBranchId={readBranchParam(branch, membership.branches)}
       tableOrderingEnabled={membership.restaurant.tableOrderingEnabled}
     />
   );

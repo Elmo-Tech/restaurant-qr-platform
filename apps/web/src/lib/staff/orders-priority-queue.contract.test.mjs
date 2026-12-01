@@ -10,7 +10,6 @@ const queue = read(`${dir}OrdersQueue.tsx`);
 const card = read(`${dir}OrderCard.tsx`);
 const filterBar = read(`${dir}OrdersFilterBar.tsx`);
 const page = read(`${dir}page.tsx`);
-const dashboard = read('../../app/staff/restaurants/[restaurantId]/dashboard/OperationsDashboard.tsx');
 
 // `orders.ts` imports `./define` without an extension, so Node cannot load it
 // directly: read both dictionaries from source instead.
@@ -33,8 +32,11 @@ test('Active view defaults to priority; explicit sort deep links are still parse
   assert.match(workspace, /grouped=\{view === 'active' && appliedSort === 'priority'\}/);
   assert.match(page, /sort === 'newest' \|\| sort === 'oldest' \|\| sort === 'priority'/);
   // Pending retains its explicit normal-Orders filter; READY opens Handoff instead.
-  assert.match(dashboard, /\?status=PENDING&sort=oldest/);
-  assert.match(dashboard, /handoffSearch\('', \{ handoff: true, orderId: null, branchId: scope === ALL_BRANCHES \? null : scope \}\)/);
+  // Since Dashboard D2 these links are built once in lib/dashboard/destinations.ts (with the selected Branch).
+  const destinations = read('../dashboard/destinations.ts');
+  assert.match(destinations, /'status=PENDING', 'sort=oldest'/);
+  assert.match(destinations, /handoffFor\(branchId, null\)/);
+  assert.match(destinations, /handoffSearch\('', \{ handoff: true, orderId, branchId: id \}\)/);
 });
 
 test('sort control offers only the current view\'s sorts', () => {

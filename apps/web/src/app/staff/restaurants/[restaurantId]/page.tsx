@@ -3,14 +3,12 @@ import { roleDisplayName } from '../../../../lib/staff/role-display';
 import type { ReactNode } from 'react';
 import { redirect } from 'next/navigation';
 import { getAuthSessionState } from '../../../../lib/auth/session';
-import { canManageMenu, canViewMenu } from '../../../../lib/menu/capabilities';
+import { canViewMenu } from '../../../../lib/menu/capabilities';
 import { canViewOrders } from '../../../../lib/orders/capabilities';
 import { canViewKitchen } from '../../../../lib/kitchen/capabilities';
-import { canManageTables, canViewTables } from '../../../../lib/tables/capabilities';
-import { sessionCapabilities } from '../../../../lib/table-sessions/capabilities';
+import { canViewTables } from '../../../../lib/tables/capabilities';
 import { getWebOrigin } from '../../../../lib/env/web-origin';
 import {
-  canManageLanguages,
   canViewRestaurantSettings,
   hasRestaurantManagePermission,
 } from '../../../../lib/settings/capabilities';
@@ -18,12 +16,11 @@ import { SubscriptionBanner } from '../../../../components/subscription/Subscrip
 import { RestaurantSetupPanel } from '../../../../components/staff/RestaurantSetupPanel';
 import { canViewStaff } from '../../../../lib/staff/capabilities';
 import {
-  offersPickupAndDelivery,
   receivesDashboardOrders,
   usesTableOrdering,
 } from '../../../../lib/entitlements/access';
-import { canViewAnalytics } from '../../../../lib/dashboard/capabilities';
-import { OperationsDashboard, type DashboardAccess } from './dashboard/OperationsDashboard';
+import { OperationsDashboard } from './dashboard/OperationsDashboard';
+import { dashboardChannels, deriveDashboardAccess } from '../../../../lib/dashboard/access';
 import { WhatsappConnectionCard } from './settings/ordering/WhatsappConnectionCard';
 import type { RestaurantStatus } from '../../../../lib/auth/types';
 import { Alert } from '../../../../components/ui/Alert';
@@ -209,19 +206,7 @@ export default async function RestaurantLandingPage({
         ? t('dashboard.language.en')
         : restaurant.defaultLocale.toUpperCase();
 
-  const access: DashboardAccess = {
-    orders: canViewOrders(membership),
-    sessions: sessionCapabilities(membership).canView,
-    tables: canViewTables(membership),
-    manageTables: canManageTables(membership),
-    manageMenu: canManageMenu(membership),
-    manageRestaurant: canManageLanguages(membership),
-    settings: canViewRestaurantSettings(membership),
-    analytics: canViewAnalytics(membership),
-    whatsappTracking: canViewAnalytics(membership) && membership.allBranches,
-    whatsappConnectionView: membership.allBranches && canViewRestaurantSettings(membership),
-    money: membership.permissions.includes('orders.accept'),
-  };
+  const access = deriveDashboardAccess(membership);
   const whatsappConnection = {
     visible: restaurant.features.WHATSAPP_ORDERING && membership.allBranches && access.settings,
     hasWhatsappNumber: Boolean(restaurant.contact.whatsapp),
@@ -267,10 +252,7 @@ export default async function RestaurantLandingPage({
           initialPickupEnabled={restaurant.pickupEnabled}
           initialDeliveryEnabled={restaurant.deliveryEnabled}
           initialTableOrderingEnabled={restaurant.tableOrderingEnabled}
-          channels={{
-            table: usesTableOrdering(membership),
-            pickupDelivery: offersPickupAndDelivery(membership),
-          }}
+          channels={dashboardChannels(membership)}
           webOrigin={getWebOrigin()}
           access={access}
           setupEligible={setupEligible}

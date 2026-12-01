@@ -1,5 +1,5 @@
 import type { AuthContextMembership } from '../auth/types';
-import { usesKitchen } from '../entitlements/access';
+import { usesKitchen } from '../entitlements/access.ts';
 
 /**
  * UX-only capability gating (Kitchen View V1), mirroring

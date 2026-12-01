@@ -1,5 +1,5 @@
 import type { AuthContextMembership } from '../auth/types';
-import { receivesDashboardOrders } from '../entitlements/access';
+import { receivesDashboardOrders } from '../entitlements/access.ts';
 
 /**
  * UX-only capability gating (FT-5), mirroring `lib/tables/capabilities.ts`'s

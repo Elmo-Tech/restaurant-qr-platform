@@ -9,6 +9,7 @@ import { ACTIVE_STATUSES, COMPLETED_STATUSES } from '../../../../../lib/orders/o
 import type { OrderStatus } from '../../../../../lib/orders/types';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 import { parseHandoffUrl } from '../../../../../lib/orders/handoff-url';
+import { readBranchParam } from '../../../../../lib/staff/branch-scope-url';
 
 interface OrdersPageProps {
   params: Promise<{ restaurantId: string }>;
@@ -19,6 +20,8 @@ interface OrdersPageProps {
     view?: string | string[];
     status?: string | string[];
     sort?: string | string[];
+    /** `?branch=<id>` selects the initial Branch filter (Dashboard D2); validated against the Membership below. */
+    branch?: string | string[];
   }>;
 }
 
@@ -108,6 +111,9 @@ export default async function OrdersPage({ params, searchParams }: OrdersPagePro
       <Alert variant="error">{t('guard.noPermission.orders')}</Alert>
     );
   }
+
+  // Entry Branch of the normal views: only a Branch of this Membership, otherwise all of its Branches.
+  initialFilters.branchId = readBranchParam(rawSearch.branch, membership.branches);
 
   return (
     <OrdersWorkspace

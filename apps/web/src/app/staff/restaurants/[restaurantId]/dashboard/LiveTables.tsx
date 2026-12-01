@@ -38,6 +38,7 @@ export function LiveTables({
   failed = false,
   now,
   tablesHref,
+  sessionHref,
   showMoney,
   branches,
 }: {
@@ -46,7 +47,9 @@ export function LiveTables({
   loading: boolean;
   failed?: boolean;
   now: number;
-  tablesHref: string;
+  /** `null` when the Tables page does not admit this member: the rows are then read-only, not links. */
+  tablesHref: string | null;
+  sessionHref: (sessionId: string) => string | null;
   showMoney: boolean;
   branches: AuthContextBranch[];
 }) {
@@ -66,12 +69,14 @@ export function LiveTables({
             </span>
           ) : null}
         </h2>
-        <Link
-          href={tablesHref}
-          className="rounded-md px-2 py-1 text-sm font-semibold text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {t('ops.tables.viewAll')}
-        </Link>
+        {tablesHref ? (
+          <Link
+            href={tablesHref}
+            className="rounded-md px-2 py-1 text-sm font-semibold text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('ops.tables.viewAll')}
+          </Link>
+        ) : null}
       </div>
 
       {failed && rows.length === 0 ? null : loading ? (
@@ -94,50 +99,61 @@ export function LiveTables({
             const session = row.openSession!;
             const pending = session.pendingOrderCount > 0;
             const branch = branches.find((candidate) => candidate.id === row.branch.id);
-            return (
-              <li key={session.id}>
-                <Link
-                  href={`${tablesHref}?session=${encodeURIComponent(session.id)}`}
-                  className={`flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border px-4 py-3 shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
-                    pending
-                      ? 'border-warning/50 bg-warning-soft/40 hover:border-warning'
-                      : 'border-border bg-card hover:border-primary'
-                  }`}
-                >
-                  <span className="min-w-0 flex-1 basis-32">
-                    <span className="block truncate text-base font-bold text-foreground" dir="auto">
-                      {t('orders.card.table', { number: row.table.tableNumber })}
-                    </span>
-                    {showBranch ? (
-                      <span className="block truncate text-sm text-muted-foreground">
-                        {branch ? localizedName(branch, locale) : row.branch.name}
-                      </span>
-                    ) : null}
+            const href = sessionHref(session.id);
+            const rowClass = `flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border px-4 py-3 shadow-sm ${
+              pending
+                ? href ? 'border-warning/50 bg-warning-soft/40 hover:border-warning' : 'border-warning/50 bg-warning-soft/40'
+                : href ? 'border-border bg-card hover:border-primary' : 'border-border bg-card'
+            }`;
+            const content = (
+              <>
+                <span className="min-w-0 flex-1 basis-32">
+                  <span className="block truncate text-base font-bold text-foreground" dir="auto">
+                    {t('orders.card.table', { number: row.table.tableNumber })}
                   </span>
-                  <span
-                    className={`inline-flex flex-shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
-                      pending ? 'bg-warning-soft text-warning' : 'bg-info-soft text-info'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-1.5 w-1.5 rounded-full ${pending ? 'bg-warning' : 'bg-info'}`}
-                    />
-                    {pending
-                      ? tp('sessions.card.pending', session.pendingOrderCount)
-                      : t('sessions.status.OPEN')}
-                  </span>
-                  <span className="flex-shrink-0 text-sm text-muted-foreground" dir="auto">
-                    {durationLabel(minutesBetween(session.openedAt, now))}
-                    <span aria-hidden="true"> · </span>
-                    {tp('sessions.card.orders', session.orderCount)}
-                  </span>
-                  {showMoney && session.orderCount > 0 ? (
-                    <span className="flex-shrink-0 text-end text-sm font-bold text-foreground">
-                      <Money amount={session.totals.acceptedTotal} currency={session.currencyCode} />
+                  {showBranch ? (
+                    <span className="block truncate text-sm text-muted-foreground">
+                      {branch ? localizedName(branch, locale) : row.branch.name}
                     </span>
                   ) : null}
-                </Link>
+                </span>
+                <span
+                  className={`inline-flex flex-shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                    pending ? 'bg-warning-soft text-warning' : 'bg-info-soft text-info'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${pending ? 'bg-warning' : 'bg-info'}`}
+                  />
+                  {pending
+                    ? tp('sessions.card.pending', session.pendingOrderCount)
+                    : t('sessions.status.OPEN')}
+                </span>
+                <span className="flex-shrink-0 text-sm text-muted-foreground" dir="auto">
+                  {durationLabel(minutesBetween(session.openedAt, now))}
+                  <span aria-hidden="true"> · </span>
+                  {tp('sessions.card.orders', session.orderCount)}
+                </span>
+                {showMoney && session.orderCount > 0 ? (
+                  <span className="flex-shrink-0 text-end text-sm font-bold text-foreground">
+                    <Money amount={session.totals.acceptedTotal} currency={session.currencyCode} />
+                  </span>
+                ) : null}
+              </>
+            );
+            return (
+              <li key={session.id}>
+                {href ? (
+                  <Link
+                    href={href}
+                    className={`${rowClass} outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring`}
+                  >
+                    {content}
+                  </Link>
+                ) : (
+                  <div data-testid="live-table-row" className={rowClass}>{content}</div>
+                )}
               </li>
             );
           })}

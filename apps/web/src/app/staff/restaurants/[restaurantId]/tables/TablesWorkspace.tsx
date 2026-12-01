@@ -72,6 +72,8 @@ export interface TablesWorkspaceProps {
   tableOrderingEnabled?: boolean;
   /** Deep link from the Dashboard (`?session=`): opens that session's panel on load. */
   initialSessionId?: string | null;
+  /** Dashboard D2 entry Branch (`?branch=`), validated by the page against `branches`; the first Branch when absent. */
+  initialBranchId?: string | null;
 }
 
 interface TableFormState {
@@ -111,11 +113,13 @@ export function TablesWorkspace({
   qrStyle,
   logoAssetPath,
   initialSessionId = null,
+  initialBranchId = null,
   tableOrderingEnabled = true,
 }: TablesWorkspaceProps) {
   const { t, tp, locale } = useStaffI18n();
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(
-    branches[0]?.id ?? null,
+    (initialBranchId !== null && branches.some((branch) => branch.id === initialBranchId) ? initialBranchId : null) ??
+      branches[0]?.id ?? null,
   );
   const [tables, setTables] = useState<TableRow[] | null>(null);
   const [tablesError, setTablesError] = useState<string | null>(null);
