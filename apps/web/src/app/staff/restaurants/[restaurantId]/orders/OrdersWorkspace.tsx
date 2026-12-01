@@ -104,6 +104,11 @@ export interface OrdersInitialFilters {
   view?: OrdersView;
   status?: OrderStatus | null;
   sort?: OrdersSort;
+  /**
+   * Dashboard D2 entry Branch (`?branch=<id>`), already validated by the page against this Membership's Branches
+   * (`readBranchParam`). Entry hint only, see `lib/staff/branch-scope-url.ts`; Handoff mode keeps its own parser.
+   */
+  branchId?: string | null;
 }
 
 export interface OrdersWorkspaceProps {
@@ -161,7 +166,9 @@ export function OrdersWorkspace({
   const handoff = urlState.handoff;
   const urlOrderId = urlState.orderId;
   const [branchFilter, setBranchFilter] = useState<string>(() =>
-    urlState.handoff ? (resolveHandoffBranch(urlState.branchId, branches) ?? ALL_BRANCHES) : ALL_BRANCHES,
+    urlState.handoff
+      ? (resolveHandoffBranch(urlState.branchId, branches) ?? ALL_BRANCHES)
+      : (resolveHandoffBranch(initialFilters.branchId ?? null, branches) ?? ALL_BRANCHES),
   );
   const [orders, setOrders] = useState<OrderListItem[] | null>(null);
   const [ordersError, setOrdersError] = useState<string | null>(null);

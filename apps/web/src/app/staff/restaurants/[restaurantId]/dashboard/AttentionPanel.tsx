@@ -15,7 +15,8 @@ export interface AttentionItem {
   count?: number;
   title: string;
   hint?: string;
-  href: string;
+  /** `null`: the member may see this but has no destination that admits them, so it is not a link. */
+  href: string | null;
   cta: string;
 }
 
@@ -71,26 +72,23 @@ export function AttentionPanel({ items, loading, incomplete = false }: { items: 
         <ul className={`grid grid-cols-1 gap-3 ${items.length > 1 ? 'lg:grid-cols-2' : ''}`}>
           {items.map((item) => {
             const tone = TONE[item.tone];
-            return (
-              <li key={item.key} className="flex">
-                <Link
-                  href={item.href}
-                  className={`flex w-full flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border p-4 shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${tone.row}`}
+            const body = (
+              <>
+                <span
+                  className={`flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg [&>svg]:h-6 [&>svg]:w-6 ${tone.icon}`}
                 >
-                  <span
-                    className={`flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg [&>svg]:h-6 [&>svg]:w-6 ${tone.icon}`}
-                  >
-                    {item.icon}
+                  {item.icon}
+                </span>
+                {item.count !== undefined ? (
+                  <span className={`min-w-[2ch] text-center text-4xl font-bold leading-none ${tone.number}`}>
+                    {item.count}
                   </span>
-                  {item.count !== undefined ? (
-                    <span className={`min-w-[2ch] text-center text-4xl font-bold leading-none ${tone.number}`}>
-                      {item.count}
-                    </span>
-                  ) : null}
-                  <div className="min-w-0 flex-1 basis-40">
-                    <p className="text-base font-semibold text-foreground">{item.title}</p>
-                    {item.hint ? <p className="mt-0.5 text-sm text-muted-foreground">{item.hint}</p> : null}
-                  </div>
+                ) : null}
+                <div className="min-w-0 flex-1 basis-40">
+                  <p className="text-base font-semibold text-foreground">{item.title}</p>
+                  {item.hint ? <p className="mt-0.5 text-sm text-muted-foreground">{item.hint}</p> : null}
+                </div>
+                {item.href ? (
                   <span
                     className={`inline-flex flex-shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold ${tone.cta}`}
                   >
@@ -99,7 +97,26 @@ export function AttentionPanel({ items, loading, incomplete = false }: { items: 
                       →
                     </span>
                   </span>
-                </Link>
+                ) : null}
+              </>
+            );
+            return (
+              <li key={item.key} className="flex">
+                {item.href ? (
+                  <Link
+                    href={item.href}
+                    className={`flex w-full flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border p-4 shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${tone.row}`}
+                  >
+                    {body}
+                  </Link>
+                ) : (
+                  <div
+                    data-testid={`attention-${item.key}`}
+                    className={`flex w-full flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border p-4 shadow-sm ${tone.row.replace(/hover:\S+/g, '')}`}
+                  >
+                    {body}
+                  </div>
+                )}
               </li>
             );
           })}

@@ -3,7 +3,6 @@
 import Link from 'next/link';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import type { OrderListItem } from '../../../../../lib/orders/types';
-import { handoffSearch } from '../../../../../lib/orders/handoff-url';
 import { EmptyState } from '../../../../../components/ui/EmptyState';
 import { IconOrders } from '../../../../../components/staff/icons';
 import { OrderTypeBadge } from '../orders/OrderTypeBadge';
@@ -31,6 +30,7 @@ export function RecentOrders({
   failed = false,
   now,
   ordersHref,
+  orderHref,
   showMoney,
 }: {
   /** Already limited by `latestOrders`. */
@@ -38,7 +38,10 @@ export function RecentOrders({
   loading: boolean;
   failed?: boolean;
   now: number;
+  /** The Orders workspace in the selected Branch scope. */
   ordersHref: string;
+  /** Per-row destination from `dashboardDestinations`: READY opens Handoff, others open the order. */
+  orderHref: (order: OrderListItem) => string | null;
   showMoney: boolean;
 }) {
   const { t } = useStaffI18n();
@@ -81,9 +84,7 @@ export function RecentOrders({
             return (
               <li key={order.id}>
                 <Link
-                  href={order.status === 'READY'
-                    ? `${ordersHref}${handoffSearch('', { handoff: true, orderId: order.id, branchId: order.branch.id })}`
-                    : `${ordersHref}?order=${encodeURIComponent(order.id)}`}
+                  href={orderHref(order) ?? ordersHref}
                   className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-border bg-card px-4 py-3 shadow-sm outline-none transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="flex-shrink-0 text-sm font-medium text-muted-foreground" dir="auto">

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import { RestaurantSetupPanel } from '../../../../../components/staff/RestaurantSetupPanel';
 import { localizedName } from '../../../../../lib/i18n/localized-name';
@@ -10,12 +10,9 @@ import { isUncertain, type SourceState } from '../../../../../lib/dashboard/sour
 import type { DashboardMetrics } from '../../../../../lib/dashboard/types';
 import type { PeriodComparisonLabel } from '../../../../../lib/dashboard/range';
 import { previousPeriod } from '../../../../../lib/dashboard/range';
-import type { OrderListItem } from '../../../../../lib/orders/types';
-import { handoffSearch } from '../../../../../lib/orders/handoff-url';
-import {
-  elapsedMinutes,
-  PENDING_LATE_MINUTES,
-} from '../../../../../lib/orders/order-views';
+import type { DashboardAccess } from '../../../../../lib/dashboard/access';
+import { buildActionQueue, buildQuickActions, type ActionQueueItem } from '../../../../../lib/dashboard/action-queue';
+import { authorizedScopeBranch, dashboardDestinations } from '../../../../../lib/dashboard/destinations';
 import { useNow } from '../../../../../lib/table-sessions/use-now';
 import * as settingsApi from '../../../../../lib/settings/api';
 import type { AuthContextBranch } from '../../../../../lib/auth/types';
@@ -55,28 +52,6 @@ const COMPARISON: Record<PeriodRange, PeriodComparisonLabel> = {
   last7: 'last7',
   last30: 'last30',
 };
-
-/** What this member may see and do here: derived by the page from `/auth/me` permissions (UX only; the Backend enforces). */
-export interface DashboardAccess {
-  orders: boolean;
-  /** `sessions.view`: the live tables board. */
-  sessions: boolean;
-  /** `tables.view`: reading the Restaurant QR state. */
-  tables: boolean;
-  manageTables: boolean;
-  /** `menu.manage` with Restaurant-wide Branch scope. */
-  manageMenu: boolean;
-  /** `restaurant.manage` with Restaurant-wide Branch scope. */
-  manageRestaurant: boolean;
-  /** `restaurant.view`: the Settings area exists for this member. */
-  settings: boolean;
-  analytics: boolean;
-  /** Restaurant-wide WhatsApp metrics and connection have separate permissions. */
-  whatsappTracking: boolean;
-  whatsappConnectionView: boolean;
-  /** Roles that handle the bill (`orders.accept`); kitchen and floor staff do not see money. */
-  money: boolean;
-}
 
 type OrderType = 'pickup' | 'delivery' | 'table';
 
@@ -131,11 +106,18 @@ export function OperationsDashboard({
   const [soldOutOpen, setSoldOutOpen] = useState(false);
   const [setupVisible, setSetupVisible] = useState(false);
 
-  const basePath = `/staff/restaurants/${restaurantId}`;
-  const ordersHref = access.orders ? `${basePath}/orders` : null;
-  const tablesHref = channels.table && (access.sessions || access.tables) ? `${basePath}/tables` : null;
-  const qrSettingsHref = access.settings ? `${basePath}/settings/guest-qr` : null;
   const branchId = scope === ALL_BRANCHES ? undefined : scope;
+  // Every link is derived from what its destination page admits (see `lib/dashboard/destinations.ts`) and carries
+  // the selected Branch only where the destination supports it. `sessions.view` alone is not Tables access.
+  const destinations = dashboardDestinations({
+    restaurantId,
+    access,
+    channels,
+    branchId: authorizedScopeBranch(branchId ?? null, branches),
+  });
+  const ordersHref = destinations.orders;
+  const tablesHref = destinations.tables;
+  const qrSettingsHref = destinations.qrSettings;
   const scopedKey = JSON.stringify([restaurantId, scope]);
   const metricsKey = JSON.stringify([restaurantId, scope, range]);
 
@@ -204,104 +186,65 @@ export function OperationsDashboard({
 
   // ---- derived live state -------------------------------------------------
   const nowDate = new Date(now);
-  const pendingOrders = (orders ?? []).filter((order) => order.status === 'PENDING');
-  const readyOrders = (orders ?? []).filter((order) => order.status === 'READY');
-  const oldest = (rows: OrderListItem[]) =>
-    rows.reduce<OrderListItem | null>(
-      (current, order) =>
-        current === null || new Date(order.createdAt) < new Date(current.createdAt) ? order : current,
-      null,
-    );
   const activeRows = sortActiveRows(board ?? []);
-  const tablesWithPending = activeRows.filter((row) => row.openSession!.pendingOrderCount > 0);
 
-  const attention: AttentionItem[] = [];
-  const oldestPending = oldest(pendingOrders);
-  if (ordersHref && oldestPending) {
-    const urgent = elapsedMinutes(oldestPending.createdAt, nowDate) >= PENDING_LATE_MINUTES;
-    attention.push({
-      key: 'pending',
-      tone: urgent ? 'danger' : 'warning',
-      icon: <IconClock />,
-      count: pendingOrders.length,
-      title: t('ops.attention.pending'),
-      hint: t('ops.attention.createdAge', { age: ageLabel(oldestPending.createdAt) }),
-      href: `${ordersHref}?status=PENDING&sort=oldest`,
-      cta: t('ops.attention.review'),
-    });
+  // One queue, from real sources and real destinations (`lib/dashboard/action-queue.ts`): pending orders appear
+  // once, unknown sources never read as all clear, and a link exists only where the destination admits the member.
+  const queue = buildActionQueue({
+    access,
+    destinations,
+    orders,
+    activeRows: board === null ? null : activeRows,
+    boardRowCount: board === null ? null : board.length,
+    qr,
+    now: nowDate,
+    sources: sources.map((source) => ({ name: source.name, busy: source.busy, status: source.state.status })),
+    setupVisible,
+  });
+  const queueIcons: Record<ActionQueueItem['key'], ReactNode> = {
+    pending: <IconClock />,
+    ready: <IconOrders />,
+    'tables-pending': <IconTable />,
+    'qr-none': <IconQr />,
+    'qr-inactive': <IconAlert />,
+    'no-tables': <IconTable />,
+  };
+  function queueCopy(item: ActionQueueItem): Pick<AttentionItem, 'title' | 'hint' | 'cta'> {
+    const age = item.oldestCreatedAt ? t('ops.attention.createdAge', { age: ageLabel(item.oldestCreatedAt) }) : undefined;
+    switch (item.key) {
+      case 'pending':
+        return { title: t('ops.attention.pending'), hint: age, cta: t('ops.attention.review') };
+      case 'ready':
+        return { title: t('ops.attention.ready'), hint: age, cta: t('ops.attention.review') };
+      case 'tables-pending':
+        return {
+          title: t('ops.attention.tablesPending'),
+          hint: [
+            // Only a member who can accept is told to open the table to accept; read-only members get no such cue.
+            item.canAccept ? t('ops.attention.tablesPendingHint') : t('ops.attention.tablesPendingReadOnly'),
+            (item.branchCount ?? 1) > 1 ? t('ops.attention.tablesPendingBranches', { count: item.branchCount ?? 1 }) : null,
+          ].filter(Boolean).join(' '),
+          cta: t('ops.attention.review'),
+        };
+      case 'qr-none':
+        return { title: t('ops.attention.setup.qrNone'), hint: t('ops.attention.setup.qrNoneHint'), cta: t('ops.attention.fix') };
+      case 'qr-inactive':
+        return { title: t('ops.attention.setup.qrInactive'), hint: t('ops.attention.setup.qrInactiveHint'), cta: t('ops.attention.fix') };
+      case 'no-tables':
+        return { title: t('ops.attention.setup.noTables'), hint: t('ops.attention.setup.noTablesHint'), cta: t('ops.attention.fix') };
+    }
   }
-  const oldestStale = oldest(readyOrders);
-  if (ordersHref && oldestStale) {
-    attention.push({
-      key: 'ready',
-      tone: 'warning',
-      icon: <IconOrders />,
-      count: readyOrders.length,
-      title: t('ops.attention.ready'),
-      hint: t('ops.attention.createdAge', { age: ageLabel(oldestStale.createdAt) }),
-      href: `${ordersHref}${handoffSearch('', { handoff: true, orderId: null, branchId: scope === ALL_BRANCHES ? null : scope })}`,
-      cta: t('ops.attention.review'),
-    });
-  }
-  if (!ordersHref && tablesHref && tablesWithPending.length > 0) {
-    attention.push({
-      key: 'tables-pending',
-      tone: 'warning',
-      icon: <IconTable />,
-      count: tablesWithPending.length,
-      title: t('ops.attention.tablesPending'),
-      hint: t('ops.attention.tablesPendingHint'),
-      href: tablesHref,
-      cta: t('ops.attention.review'),
-    });
-  }
-  if (qrSettingsHref && access.manageRestaurant && qr === null) {
-    attention.push({
-      key: 'qr-none',
-      tone: 'info',
-      icon: <IconQr />,
-      title: t('ops.attention.setup.qrNone'),
-      hint: t('ops.attention.setup.qrNoneHint'),
-      href: qrSettingsHref,
-      cta: t('ops.attention.fix'),
-    });
-  }
-  if (qrSettingsHref && access.manageRestaurant && qr && qr.status === 'INACTIVE') {
-    attention.push({
-      key: 'qr-inactive',
-      tone: 'warning',
-      icon: <IconAlert />,
-      title: t('ops.attention.setup.qrInactive'),
-      hint: t('ops.attention.setup.qrInactiveHint'),
-      href: qrSettingsHref,
-      cta: t('ops.attention.fix'),
-    });
-  }
-  if (tablesHref && access.manageTables && board !== null && board.length === 0) {
-    attention.push({
-      key: 'no-tables',
-      tone: 'info',
-      icon: <IconTable />,
-      title: t('ops.attention.setup.noTables'),
-      hint: t('ops.attention.setup.noTablesHint'),
-      href: tablesHref,
-      cta: t('ops.attention.fix'),
-    });
-  }
-
-  const attentionLoading =
-    (access.orders && ordersSource.state.status === 'loading') ||
-    (access.sessions && boardSource.state.status === 'loading') ||
-    (access.tables && qrSource.state.status === 'loading');
-  const attentionIncomplete = !access.orders || !access.sessions || !access.tables || sources.some((source) =>
-    source.name !== 'metrics' && source.name !== 'previous' &&
-    (source.busy || source.state.status === 'failure' || source.state.status === 'stale'),
-  );
-  // Keep urgent warnings (incl. inactive QR) visible; only redundant
-  // informational setup reminders are replaced by the active setup guide.
-  const attentionItems = setupVisible
-    ? attention.filter(item => item.key !== 'qr-none' && item.key !== 'no-tables')
-    : attention;
+  const attentionItems: AttentionItem[] = queue.items.map((item) => ({
+    key: item.key,
+    tone: item.tone,
+    icon: queueIcons[item.key],
+    count: item.count,
+    href: item.href,
+    ...queueCopy(item),
+  }));
+  const attentionLoading = queue.loading;
+  const attentionIncomplete = queue.incomplete;
+  const quickActions = buildQuickActions({ access, destinations });
   const showAttention = access.orders || access.sessions || attentionItems.length > 0;
 
   return (
@@ -390,9 +333,7 @@ export function OperationsDashboard({
       <QuickActions
         restaurantId={restaurantId}
         webOrigin={webOrigin}
-        ordersHref={ordersHref ? `${ordersHref}?status=PENDING&sort=oldest` : null}
-        pendingCount={pendingOrders.length}
-        tablesHref={tablesHref}
+        actions={quickActions}
         onSoldOut={access.manageMenu ? () => setSoldOutOpen(true) : null}
       />
 
@@ -415,13 +356,14 @@ export function OperationsDashboard({
 
       {access.sessions || access.orders ? (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-          {access.sessions && tablesHref ? (
+          {access.sessions ? (
             <LiveTables
               rows={activeRows}
               loading={boardSource.state.status === 'loading' || (boardSource.busy && activeRows.length === 0)}
               failed={boardSource.state.status === 'failure' || (boardSource.state.status === 'stale' && activeRows.length === 0)}
               now={now}
               tablesHref={tablesHref}
+              sessionHref={destinations.tableSession}
               showMoney={access.money}
               branches={branches}
             />
@@ -433,6 +375,7 @@ export function OperationsDashboard({
               failed={ordersSource.state.status === 'failure' || (ordersSource.state.status === 'stale' && orders === null)}
               now={now}
               ordersHref={ordersHref}
+              orderHref={destinations.orderRow}
               showMoney={access.money}
             />
           ) : null}

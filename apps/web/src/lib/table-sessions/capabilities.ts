@@ -1,5 +1,5 @@
 import type { AuthContextMembership } from '../auth/types';
-import { usesTableOrdering } from '../entitlements/access';
+import { usesTableOrdering } from '../entitlements/access.ts';
 
 /**
  * UX-only capability gating for Table Sessions, derived exclusively from the
