@@ -1,6 +1,6 @@
 # Phase 5 D2 — Permission-aware Action Queue and Destinations: review evidence
 
-Status: **Draft PR, not merged, not deployed.** Scope is D2 only of the approved three-PR Phase 5 sequence. D1 is merged (PR #113, merge commit `d40d38ceea425df36bf97702396a8c940cd2e9ba`); D3 (adaptive workspace and responsive QA) is not started. No backend, API, schema or dependency change; no new Service Request or payment workflow; no redesign.
+Status: **Merged (PR #115, not deployed).** Final head `75edfdaaf898ec1419c123799a375d06d5e4a130`, merged into `main` with a merge commit (guarded with `--match-head-commit`) as `8cd8347698ce10474dca177bcbc2d7a67fd9a433` (parents: the D1 merge `d40d38ce…` and the approved head). All 11 required CI checks were successful on that exact head. Scope was D2 only of the approved three-PR Phase 5 sequence. D1 is merged (PR #113, merge commit `d40d38ceea425df36bf97702396a8c940cd2e9ba`); D3 (adaptive workspace and final Dashboard QA) follows in its own Draft PR. No backend, API, schema or dependency change; no new Service Request or payment workflow; no redesign.
 
 ## Base
 
@@ -97,5 +97,5 @@ CI results for the Draft PR are recorded on the PR, not here.
 - When tables with waiting orders span several Branches (a member who cannot read orders), the link opens the Branch of the most urgent waiting table and the entry says so; it does not open a multi-Branch view because Tables is single-Branch by design.
 - Kitchen has no Branch URL parameter, so the Kitchen entry does not carry the selected Branch.
 - The shared Orders stub gained one optional, backward-compatible `membership` override (`role`, `roleName`, `allBranches`) so the suite can test custom roles; no existing suite uses it.
-- Carried from D1 (accepted, to be resolved before Phase 5 closure): the setup-guide reader keeps its Retry disabled while a timed-out transport never settles.
+- Carried from D1 (accepted at D2 time): the setup-guide reader kept its Retry disabled while a timed-out transport never settled. Resolved in D3 (see `evidence/dashboard-d3/TEST_EVIDENCE.md`).
 - `package.json` / lockfiles are unchanged. `node_modules` in the worktree is a local symlink to the main checkout's installation (not committed).
