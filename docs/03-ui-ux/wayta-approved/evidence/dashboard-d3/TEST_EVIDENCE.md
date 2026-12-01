@@ -1,6 +1,6 @@
 # Phase 5 D3 — Adaptive Workspace and Final Dashboard QA: review evidence
 
-Status: **Draft PR, not merged, not deployed.** Scope is D3 only of the approved three-PR Phase 5 sequence. D1 (PR #113, merge commit `d40d38ceea425df36bf97702396a8c940cd2e9ba`) and D2 (PR #115, merge commit `8cd8347698ce10474dca177bcbc2d7a67fd9a433`) are merged. No backend, API, schema or dependency change. Phase 6 is not started. The unrelated GuestHero lint errors are kept separate.
+Status: **Merged (PR #116, not deployed).** Final head `95fc418b72a273f2a3e41b73f6b2e062efc6cde5`, merged into `main` with a merge commit (guarded with `--match-head-commit`) as `92444f031acb6ff49adbd0cf89bbf62bc9889370` (parents: the D2 merge `8cd83476…` and the approved head). All 11 required CI checks were successful on that exact head; the post-merge image-build workflow on `main` succeeded. The Phase 5 closure record (owner decisions, production-build smoke, pending pre-production validation) is `PHASE_5_CLOSURE.md` in this folder; the closure table below is the state at review time and is superseded by it. Scope was D3 only of the approved three-PR Phase 5 sequence. D1 (PR #113, merge commit `d40d38ceea425df36bf97702396a8c940cd2e9ba`) and D2 (PR #115, merge commit `8cd8347698ce10474dca177bcbc2d7a67fd9a433`) are merged. No backend, API, schema or dependency change. Phase 6 is not started. The unrelated GuestHero lint errors are kept separate.
 
 ## Base
 
