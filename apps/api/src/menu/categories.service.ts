@@ -433,25 +433,35 @@ export class CategoriesService {
       return { outcome: 'categoryNotFound' };
     }
 
-    const existing = await this.prisma.category.findFirst({
-      where: { id: input.categoryId, restaurantId: input.restaurantId },
-      select: { id: true, imageAssetPath: true },
-    });
-    if (!existing) {
-      return { outcome: 'categoryNotFound' };
-    }
+    return this.prisma.$transaction<SetCategoryImageResult>(
+      async (tx) => {
+        // Read the actual predecessor under a row lock. Concurrent uploads,
+        // removals and shared-image assignments cannot leave us cleaning a stale path.
+        const [existing] = await tx.$queryRaw<
+          { id: string; imageAssetPath: string | null }[]
+        >`SELECT id, image_asset_path AS "imageAssetPath"
+          FROM public.categories
+          WHERE id = ${input.categoryId}::uuid
+            AND restaurant_id = ${input.restaurantId}::uuid
+          FOR UPDATE`;
+        if (!existing) {
+          return { outcome: 'categoryNotFound' };
+        }
 
-    const updated = await this.prisma.category.update({
-      where: { id: existing.id },
-      data: { imageAssetPath: input.imageAssetPath },
-      select: { id: true, imageAssetPath: true },
-    });
+        const updated = await tx.category.update({
+          where: { id: existing.id },
+          data: { imageAssetPath: input.imageAssetPath },
+          select: { id: true, imageAssetPath: true },
+        });
 
-    return {
-      outcome: 'updated',
-      data: { id: updated.id, imageAssetPath: input.imageAssetPath },
-      previousImageAssetPath: existing.imageAssetPath,
-    };
+        return {
+          outcome: 'updated',
+          data: { id: updated.id, imageAssetPath: input.imageAssetPath },
+          previousImageAssetPath: existing.imageAssetPath,
+        };
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
   }
 
   /**
@@ -465,25 +475,35 @@ export class CategoriesService {
       return { outcome: 'categoryNotFound' };
     }
 
-    const existing = await this.prisma.category.findFirst({
-      where: { id: input.categoryId, restaurantId: input.restaurantId },
-      select: { id: true, imageAssetPath: true },
-    });
-    if (!existing) {
-      return { outcome: 'categoryNotFound' };
-    }
+    return this.prisma.$transaction<ClearCategoryImageResult>(
+      async (tx) => {
+        // Read the actual predecessor under a row lock. Concurrent uploads,
+        // removals and shared-image assignments cannot leave us cleaning a stale path.
+        const [existing] = await tx.$queryRaw<
+          { id: string; imageAssetPath: string | null }[]
+        >`SELECT id, image_asset_path AS "imageAssetPath"
+          FROM public.categories
+          WHERE id = ${input.categoryId}::uuid
+            AND restaurant_id = ${input.restaurantId}::uuid
+          FOR UPDATE`;
+        if (!existing) {
+          return { outcome: 'categoryNotFound' };
+        }
 
-    if (existing.imageAssetPath !== null) {
-      await this.prisma.category.update({
-        where: { id: existing.id },
-        data: { imageAssetPath: null },
-      });
-    }
+        if (existing.imageAssetPath !== null) {
+          await tx.category.update({
+            where: { id: existing.id },
+            data: { imageAssetPath: null },
+          });
+        }
 
-    return {
-      outcome: 'cleared',
-      previousImageAssetPath: existing.imageAssetPath,
-    };
+        return {
+          outcome: 'cleared',
+          previousImageAssetPath: existing.imageAssetPath,
+        };
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
   }
 
   /**

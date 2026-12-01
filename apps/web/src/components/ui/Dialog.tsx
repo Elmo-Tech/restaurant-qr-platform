@@ -23,6 +23,8 @@ export interface DialogProps {
   submitVariant?: 'primary' | 'danger';
   /** For an informational dialog whose only action closes it: one button, not Cancel plus a second "close". */
   hideCancel?: boolean;
+  /** Optional compact bottom sheet on phones; existing dialogs stay unchanged. */
+  mobileSheet?: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   /** Fires for the close (X) button, backdrop click, and Escape -- never while `isSubmitting`. */
   onClose: () => void;
@@ -70,6 +72,7 @@ export function Dialog({
   submitLabel,
   submitVariant = 'primary',
   hideCancel = false,
+  mobileSheet = false,
   onSubmit,
   onClose,
   initialFocusRef,
@@ -116,10 +119,14 @@ export function Dialog({
         }
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        const active = document.activeElement;
+        const outside = !panelRef.current.contains(active);
+        // The initial focus target can be the panel itself. Reverse Tab
+        // from that position (or from focus lost outside) must stay inside.
+        if (event.shiftKey && (active === first || active === panelRef.current || outside)) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && (active === last || active === panelRef.current || outside)) {
           event.preventDefault();
           first.focus();
         }
@@ -149,14 +156,14 @@ export function Dialog({
           there is no padding, so the panel's own `h-full w-full` fills the
           whole box -- a true full-screen editor, not a tiny centered
           desktop modal (Section 5). */}
-      <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-0 sm:p-6">
+      <div className={`pointer-events-none absolute inset-0 flex justify-center p-0 sm:items-center sm:p-6 ${mobileSheet ? 'items-end' : 'items-center'}`}>
         <div
           ref={panelRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby="dialog-title"
           tabIndex={-1}
-          className={`pointer-events-auto flex h-full w-full flex-col bg-card text-card-foreground shadow-xl outline-none transition-all duration-200 motion-reduce:transition-none sm:h-auto sm:max-h-[calc(100vh-64px)] sm:max-w-[600px] sm:rounded-xl ${
+          className={`pointer-events-auto flex w-full flex-col ${mobileSheet ? 'max-h-[calc(100dvh-2rem)] rounded-t-xl' : 'h-full'} bg-card text-card-foreground shadow-xl outline-none transition-all duration-200 motion-reduce:transition-none sm:h-auto sm:max-h-[calc(100vh-64px)] sm:max-w-[600px] sm:rounded-xl ${
             isVisible ? 'opacity-100 sm:scale-100' : 'opacity-0 sm:scale-95'
           }`}
         >
@@ -182,7 +189,7 @@ export function Dialog({
 
           <form onSubmit={onSubmit} className="flex flex-1 flex-col overflow-hidden">
             <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">{children}</div>
-            <div className="flex flex-shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/40 px-5 py-4 sm:px-6 sm:rounded-b-xl">
+            <div className={`flex flex-shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/40 px-5 py-4 sm:px-6 sm:rounded-b-xl ${mobileSheet ? 'pb-[max(1rem,env(safe-area-inset-bottom))]' : ''}`}>
               {hideCancel ? null : (
                 <Button type="button" variant="secondary" onClick={requestClose} disabled={isSubmitting}>
                   {t('common.cancel')}

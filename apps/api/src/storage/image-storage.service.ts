@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -6,6 +6,7 @@ import { lstat, mkdir, open, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EnvConfig } from '../config/env.schema';
 import { resolveUploadDir } from './upload-dir';
+import { PrismaService } from '../database/prisma.service';
 
 /** V1 supported image MIME types (FT-2, Section 5) -- exhaustive, never inferred from a file extension. */
 const EXTENSION_BY_MIME_TYPE: Record<string, string> = {
@@ -57,7 +58,11 @@ export class ImageStorageService {
   private readonly logger = new Logger(ImageStorageService.name);
   private readonly uploadDir: string;
 
-  constructor(configService: ConfigService<EnvConfig, true>) {
+  constructor(
+    configService: ConfigService<EnvConfig, true>,
+    @Inject(PrismaService)
+    private readonly prisma?: Pick<PrismaService, '$queryRaw'>,
+  ) {
     this.uploadDir = resolveUploadDir(
       configService.get('UPLOAD_LOCAL_DIR', { infer: true }),
     );
@@ -173,14 +178,35 @@ export class ImageStorageService {
    * Never unlink an unexpected file, symlink, or changed fingerprint. */
   async deleteFoodLibraryFile(input: StoredImageFingerprint): Promise<void> {
     await this.assertFoodLibraryDeletionTarget(input);
-    await this.deleteImage(input.assetPath);
+    if (!this.prisma) throw new Error('Media ownership check unavailable.');
+    const rows = await this.prisma.$queryRaw<{ allowed: boolean }[]>`
+      SELECT public.food_library_receipt_cleanup_allowed(
+        ${input.assetPath}, ${input.mimeType}, ${input.sizeBytes}::integer, ${input.sha256}
+      ) AS allowed
+    `;
+    if (rows.length !== 1 || rows[0].allowed !== true)
+      throw new Error('Library cleanup receipt or ownership check failed.');
+    await this.unlinkFile(this.filenameFromAssetPath(input.assetPath)!);
   }
 
   /** Throws on a genuine I/O failure -- callers decide whether that must fail the request (a brand-new orphaned upload) or only be logged (an old file being replaced, FT-2 Section 10). A missing file is treated as already-deleted, not an error. */
   async deleteImage(assetPath: string): Promise<void> {
     const filename = this.filenameFromAssetPath(assetPath);
     if (!filename) return;
+    // No ordinary upload, replacement, or maintenance caller may unlink
+    // a centrally owned path (including a durable deletion reservation).
+    // Also retain any still-referenced file after an uncertain DB outcome.
+    if (!this.prisma) throw new Error('Media ownership check unavailable.');
+    const rows = await this.prisma.$queryRaw<{ allowed: boolean }[]>`
+      SELECT public.food_library_tenant_cleanup_allowed(
+        ${assetPath}, ${filename.toLowerCase()}
+      ) AS allowed
+    `;
+    if (rows.length !== 1 || rows[0].allowed !== true) return;
+    await this.unlinkFile(filename);
+  }
 
+  private async unlinkFile(filename: string): Promise<void> {
     try {
       await unlink(join(this.uploadDir, filename));
     } catch (error) {

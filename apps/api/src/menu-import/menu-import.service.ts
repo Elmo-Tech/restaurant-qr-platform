@@ -14,6 +14,10 @@ import type {
   MenuImportSourceType,
   MenuImportStatus,
 } from '../generated/prisma/client';
+import { FoodImageMatchingService, type ImageMatchRow, type ImageSelection } from '../menu/food-image-matching.service';
+import { EntitlementsService } from '../entitlements/entitlements.service';
+import { featureNotAvailableException } from '../entitlements/feature-not-available';
+import { FeatureNotAvailableError } from '../entitlements/features';
 import { createProductPublicId } from '../menu/product-public-id';
 import { matchKey, normalizeExtraction } from './menu-import-extraction';
 import type {
@@ -235,6 +239,8 @@ export class MenuImportService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly extractor: MenuImportExtractor,
+    private readonly imageMatching: FoodImageMatchingService,
+    private readonly entitlements: EntitlementsService,
   ) {}
 
   // ---------------------------------------------------------------- upload
@@ -540,6 +546,61 @@ export class MenuImportService {
     return this.buildView(this.prisma, job);
   }
 
+  async suggestImages(restaurantId: string, publicId: string) {
+    const view = await this.getDraft(restaurantId, publicId);
+    return this.imageMatching.suggestRows(await this.imageMatchRows(this.prisma, restaurantId, view));
+  }
+
+  private async imageMatchRows(
+    client: Prisma.TransactionClient | PrismaService,
+    restaurantId: string,
+    view: DraftView,
+  ): Promise<ImageMatchRow[]> {
+    const active = new Set(view.activeLocales);
+    const texts = (map: Record<string, string>) => Object.entries(map)
+      .filter(([locale]) => active.has(locale)).map(([, text]) => text);
+    const existingIds = view.categories.flatMap((category) =>
+      category.useExisting && category.matchedCategoryId ? [category.matchedCategoryId] : []);
+    const existing = existingIds.length ? await client.category.findMany({
+      where: { restaurantId, menuId: view.job.targetMenuId, id: { in: existingIds } },
+      select: { id: true, translations: { select: { locale: true, name: true } } },
+    }) : [];
+    const existingNames = new Map(existing.map((category) => [
+      category.id,
+      category.translations.filter((translation) => active.has(translation.locale)).map((translation) => translation.name),
+    ]));
+    const rows: ImageMatchRow[] = [];
+    for (const category of view.categories) {
+      if (!category.included || !category.products.some((product) => product.included)) continue;
+      const categoryNames = category.useExisting && category.matchedCategoryId
+        ? existingNames.get(category.matchedCategoryId) ?? texts(category.names)
+        : texts(category.names);
+      if (!category.useExisting) rows.push({
+        rowId: category.id,
+        context: { kind: 'CATEGORY', names: categoryNames },
+      });
+      for (const product of category.products) {
+        if (!product.included) continue;
+        rows.push({ rowId: product.id, context: {
+          kind: 'PRODUCT',
+          names: texts(product.names),
+          descriptions: texts(product.descriptions),
+          categoryNames,
+        } });
+      }
+    }
+    return rows;
+  }
+
+  // Serialize edits against approval/discard by acquiring the job row first.
+  private async lockEditableJob(tx: Prisma.TransactionClient, jobId: string) {
+    const result = await tx.menuImportJob.updateMany({
+      where: { id: jobId, status: 'READY_FOR_REVIEW' },
+      data: { updatedAt: new Date() },
+    });
+    if (result.count !== 1) throw new ConflictException(NOT_READY);
+  }
+
   private async buildView(
     client: Prisma.TransactionClient | PrismaService,
     job: JobRow,
@@ -698,6 +759,7 @@ export class MenuImportService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      await this.lockEditableJob(tx, job.id);
       await tx.menuImportCategory.update({
         where: { id: category.id },
         data: {
@@ -773,6 +835,7 @@ export class MenuImportService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      await this.lockEditableJob(tx, job.id);
       await tx.menuImportProduct.update({
         where: { id: product.id },
         data: {
@@ -831,6 +894,7 @@ export class MenuImportService {
     restaurantId: string;
     publicId: string;
     productStatus: 'ACTIVE' | 'INACTIVE';
+    imageSelections?: ImageSelection[];
   }): Promise<{ categoriesCreated: number; productsCreated: number }> {
     await this.failStuckJobs(input.restaurantId);
     const found = await this.requireJob(input.restaurantId, input.publicId);
@@ -844,6 +908,10 @@ export class MenuImportService {
     }
     if (found.status !== 'READY_FOR_REVIEW')
       throw new ConflictException(NOT_READY);
+
+    if (input.imageSelections?.length &&
+        !(await this.entitlements.isEnabled(input.restaurantId, 'MENU_IMPORT')))
+      throw featureNotAvailableException(new FeatureNotAvailableError('MENU_IMPORT'));
 
     return this.prisma.$transaction(async (tx) => {
       // Status guard: the first approve wins, a concurrent one sees count 0.
@@ -894,6 +962,12 @@ export class MenuImportService {
         });
       }
 
+      const selectedImages = input.imageSelections?.length
+        ? await this.imageMatching.resolveSelections(
+            tx, await this.imageMatchRows(tx, input.restaurantId, view), input.imageSelections,
+          )
+        : new Map<string, never>();
+
       const rows = await tx.menuImportCategory.findMany({
         where: { jobId: found.id, restaurantId: input.restaurantId },
         orderBy: { displayOrder: 'asc' },
@@ -934,7 +1008,7 @@ export class MenuImportService {
               menuId: found.targetMenuId,
               status: 'ACTIVE',
               displayOrder: nextCategoryOrder++,
-              imageAssetPath: null,
+              imageAssetPath: await this.imageMatching.authorizePath(tx, selectedImages.get(row.id)),
               translations: {
                 create: withDefaultLocale(
                   row.translations
@@ -983,7 +1057,7 @@ export class MenuImportService {
               status: input.productStatus,
               availability: 'AVAILABLE',
               basePrice,
-              primaryImageAssetPath: null,
+              primaryImageAssetPath: await this.imageMatching.authorizePath(tx, selectedImages.get(draft.id)),
               displayOrder: productOrder++,
               allowCustomerNotes: true,
               featured: false,
@@ -1040,6 +1114,6 @@ export class MenuImportService {
       }
 
       return { categoriesCreated, productsCreated };
-    });
+    }, input.imageSelections?.length ? { timeout: 30_000 } : undefined);
   }
 }

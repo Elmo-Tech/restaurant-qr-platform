@@ -36,6 +36,8 @@ import { LoadingState } from '../../../../../../components/ui/LoadingState';
 import { LanguageTabs, type LanguageTabOption } from '../../../../../../components/menu/LanguageTabs';
 import { TranslationFields } from '../../../../../../components/menu/TranslationFields';
 import { ImageField } from '../../../../../../components/menu/ImageField';
+import { useImageSuggestions } from '../../../../../../lib/menu/use-image-suggestions';
+import { assignFoodImage } from '../../../../../../lib/menu/food-image-api';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
 import { validateImageFile } from '../../../../../../lib/menu/image-validation';
 import { ModifiersSection } from './ModifiersSection';
@@ -255,6 +257,22 @@ export function ProductEditor({
     remove: menuApi.deleteProductTranslation,
   });
 
+  const matchingTranslations = mode === 'create'
+    ? Object.values(secondaryDrafts).filter((draft) => draft.name.trim())
+    : Object.values(translations.drafts).filter((draft) => draft.exists && draft.name.trim());
+  const suggestions = useImageSuggestions({
+    restaurantId,
+    scopeKey: productId ?? 'create',
+    query: {
+      kind: 'PRODUCT',
+      names: [form.name, ...matchingTranslations.map((draft) => draft.name)].filter((name) => name.trim()),
+      descriptions: [form.description, ...matchingTranslations.map((draft) => draft.description)].filter((description) => description.trim()),
+      categoryId: form.categoryId || undefined,
+    },
+    enabled: canManage && Boolean(form.categoryId) && (mode === 'create' || translations.status === 'loaded'),
+    onChoose: () => { setPendingImageFile(null); setImageError(null); },
+  });
+
   const addonsPreview = useAddonsPreview({
     restaurantId,
     productId: mode === 'edit' ? (productId ?? null) : null,
@@ -389,6 +407,7 @@ export function ProductEditor({
       return;
     }
     setImageError(null);
+    suggestions.reset();
     if (mode === 'create') {
       // No Product exists yet -- keep the file locally; `handleSubmit`
       // uploads it right after Create succeeds (Section 14).
@@ -420,6 +439,12 @@ export function ProductEditor({
   }
 
   async function handleRemoveImage() {
+    if (suggestions.pending || suggestions.stale) {
+      suggestions.reset();
+      setImageError(null);
+      return;
+    }
+    suggestions.reset();
     if (mode === 'create') {
       // Nothing persisted yet -- just drop the local selection.
       setPendingImageFile(null);
@@ -468,7 +493,8 @@ export function ProductEditor({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || imageUploadBusy) return;
+    if (suggestions.stale) { setImageError(t('menu.image.selectionStale')); return; }
 
     if (form.categoryId === '') {
       setFormError(t('product.categoryRequired'));
@@ -544,9 +570,17 @@ export function ProductEditor({
         // The selected image (if any) is only uploaded once the Product
         // exists, exactly like a secondary translation (FT-2, Section 14).
         let imageUploadFailed = false;
-        if (pendingImageFile) {
+        if (pendingImageFile || suggestions.pending) {
           try {
-            await menuApi.uploadProductImage(restaurantId, created.id, pendingImageFile);
+            if (pendingImageFile) {
+              await menuApi.uploadProductImage(restaurantId, created.id, pendingImageFile);
+            } else if (suggestions.pending) {
+              if (translationFailures.length) {
+                imageUploadFailed = true;
+              } else {
+                await assignFoodImage(restaurantId, 'PRODUCT', created.id, suggestions.pending, null);
+              }
+            }
           } catch (imageUploadError) {
             if (isUnauthenticatedError(imageUploadError)) {
               redirectToLogin();
@@ -649,13 +683,29 @@ export function ProductEditor({
         }
       }
 
-      const finalProduct: Product = { ...updated, availability: finalAvailability };
+      let finalImageAssetPath = updated.primaryImageAssetPath;
+      let imageAssignmentFailed = false;
+      if (suggestions.pending) {
+        try {
+          const image = await assignFoodImage(
+            restaurantId, 'PRODUCT', productId, suggestions.pending, product?.primaryImageAssetPath ?? null,
+          );
+          finalImageAssetPath = image.assetPath;
+          setImageError(null);
+        } catch (error) {
+          if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
+          imageAssignmentFailed = true;
+          setImageError(describeError(error));
+        }
+        suggestions.reset();
+      }
+      const finalProduct: Product = { ...updated, availability: finalAvailability, primaryImageAssetPath: finalImageAssetPath };
       setProduct(finalProduct);
       setForm(toFormState(finalProduct));
       setSaveNotice(
         availabilityWarning
           ? t('product.availabilityFailed', { reason: availabilityWarning })
-          : t('product.saved'),
+          : imageAssignmentFailed ? t('menu.image.savedWithoutSuggested') : t('product.saved'),
       );
     } catch (submitError) {
       if (isUnauthenticatedError(submitError)) {
@@ -705,8 +755,9 @@ export function ProductEditor({
   }
 
   const isBusy = isSubmitting || !canManage || imageUploadBusy;
-  const displayImageUrl = pendingImagePreviewUrl ?? resolveAssetUrl(product?.primaryImageAssetPath);
-  const hasRemovableImage = mode === 'create' ? pendingImageFile !== null : product?.primaryImageAssetPath != null;
+  const displayImageUrl = pendingImagePreviewUrl ?? resolveAssetUrl(suggestions.pending?.assetPath ?? product?.primaryImageAssetPath);
+  const hasRemovableImage = Boolean(suggestions.pending || suggestions.stale) ||
+    (mode === 'create' ? pendingImageFile !== null : product?.primaryImageAssetPath != null);
 
   // ---- live preview: the form as guests would see it, in the language being edited ----
   const defaultLocaleCode = locales?.defaultLocale ?? 'en';
@@ -863,8 +914,10 @@ export function ProductEditor({
                 imageUrl={displayImageUrl}
                 onSelectFile={handleSelectImageFile}
                 onRemove={hasRemovableImage ? () => void handleRemoveImage() : undefined}
-                isBusy={imageUploadBusy}
+                isBusy={isBusy}
                 error={imageError}
+                suggestions={canManage ? suggestions : undefined}
+                hasSavedImage={product?.primaryImageAssetPath != null}
                 selectLabel={displayImageUrl ? t('menu.form.replaceImage') : t('menu.form.chooseImage')}
                 helperText={
                   mode === 'create'

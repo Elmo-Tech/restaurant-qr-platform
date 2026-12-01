@@ -96,13 +96,69 @@ async function requireCurrentMain(sha, token) {
   const data = await github('git/ref/heads/main', token);
   if (data?.object?.sha !== sha) throw new Error('main advanced; restart the release using current main.');
 }
-export async function smoke() {
-  for (const url of ['https://' + PROD.web + '/', 'https://' + PROD.platform + '/login']) {
-    const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(20000) });
-    if (!res.ok) throw new Error('Public HTTPS smoke failed: ' + new URL(url).hostname + ': ' + res.status);
-    await res.body?.cancel();
-    console.log('HTTPS healthy: ' + new URL(url).hostname);
+const SMOKE_BUDGET_MS = 180_000;
+const SMOKE_RETRY_INTERVAL_MS = 10_000;
+const SMOKE_REQUEST_TIMEOUT_MS = 20_000;
+const SMOKE_RETRYABLE_STATUS = new Set([500, 502, 503, 504]);
+
+async function probeHTTPS(url, timeoutMs) {
+  const host = new URL(url).hostname;
+  let response;
+  try {
+    response = await fetch(url, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    // Network failures and request timeouts can be transient during ingress
+    // startup. Do not print exception details or response bodies.
+    return { host, ok: false, retryable: true, detail: 'connection or request timeout' };
   }
+  // Release the response stream even when it contains an error page.
+  await response.body?.cancel().catch(() => {});
+  return {
+    host,
+    ok: response.ok,
+    retryable: SMOKE_RETRYABLE_STATUS.has(response.status),
+    detail: 'HTTP ' + response.status,
+  };
+}
+
+/**
+ * Retry only the read-only public HTTPS probes, never SHA promotion or deploy.
+ * Both approved endpoints must be healthy in the same round. The single
+ * monotonic deadline includes requests and sleeps; each request is bounded.
+ * Inject clock/sleep only for deterministic offline tests.
+ */
+export async function smoke({ now = () => performance.now(), wait = sleep } = {}) {
+  const urls = ['https://' + PROD.web + '/', 'https://' + PROD.platform + '/login'];
+  const deadline = now() + SMOKE_BUDGET_MS;
+  let attempt = 0;
+  let lastFailure = 'no response';
+  while (true) {
+    const remaining = Math.floor(deadline - now());
+    if (remaining <= 0) break;
+    attempt++;
+    const results = await Promise.all(
+      urls.map(url => probeHTTPS(url, Math.min(SMOKE_REQUEST_TIMEOUT_MS, remaining))),
+    );
+    console.log('Public HTTPS smoke attempt ' + attempt + ': ' +
+      results.map(result => result.host + ': ' + result.detail).join('; '));
+    const failed = results.filter(result => !result.ok);
+    if (failed.length === 0 && now() <= deadline) {
+      for (const result of results) console.log('HTTPS healthy: ' + result.host);
+      return;
+    }
+    lastFailure = failed.length
+      ? failed.map(result => result.host + ': ' + result.detail).join('; ')
+      : 'successful responses arrived after the deadline';
+    if (failed.some(result => !result.retryable)) {
+      throw new Error('Public HTTPS smoke failed (non-retryable): ' + lastFailure);
+    }
+    const delay = Math.min(SMOKE_RETRY_INTERVAL_MS, deadline - now());
+    if (delay > 0) await wait(delay);
+  }
+  throw new Error('Public HTTPS smoke failed after 180s: ' + lastFailure);
 }
 async function waitDeployment(uuid, token) {
   const deadline = Date.now() + 20 * 60 * 1000;
@@ -118,7 +174,7 @@ async function waitDeployment(uuid, token) {
   }
   throw new Error('Deployment status timeout; inspect Coolify before retrying.');
 }
-export async function release(env = process.env) {
+export async function release(env = process.env, { smokeOptions } = {}) {
   const sha = checkContext(env);
   const ghToken = env.GITHUB_TOKEN;
   const token = env.WAYTA_COOLIFY_API_TOKEN;
@@ -146,7 +202,7 @@ export async function release(env = process.env) {
   if (!accepted?.deployment_uuid) throw new Error('Deployment not confirmed; inspect Coolify before retrying.');
   console.log('Coolify deployment queued: ' + accepted.deployment_uuid);
   await waitDeployment(accepted.deployment_uuid, token);
-  await smoke();
+  await smoke(smokeOptions);
   checkApp(await getJSON(appUrl, token));
   console.log('Release smoke checks passed. Manually verify tenants, uploads, Offers, WhatsApp receipt.');
   return { sha, deploymentUuid: accepted.deployment_uuid };

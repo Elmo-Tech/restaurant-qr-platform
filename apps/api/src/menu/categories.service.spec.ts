@@ -29,7 +29,12 @@ function buildPrismaMock() {
     .fn()
     .mockResolvedValue({ isActive: true });
 
+  const imageRowLock = jest.fn().mockResolvedValue([
+    { id: 'category-1', imageAssetPath: null },
+  ]);
+
   const txClient = {
+    $queryRaw: imageRowLock,
     restaurant: { findUniqueOrThrow: restaurantFindUniqueOrThrow },
     restaurantLocale: { findUnique: restaurantLocaleFindUnique },
     menu: { findFirst: menuFindFirst },
@@ -78,6 +83,7 @@ function buildPrismaMock() {
     categoryTranslationFindUnique,
     categoryTranslationUpsert,
     categoryTranslationDeleteMany,
+    imageRowLock,
     $transaction,
   };
 }
@@ -498,12 +504,13 @@ describe('CategoriesService', () => {
       });
 
       expect(result).toEqual({ outcome: 'categoryNotFound' });
-      expect(mock.categoryFindFirst).not.toHaveBeenCalled();
+      expect(mock.imageRowLock).not.toHaveBeenCalled();
+      expect(mock.$transaction).not.toHaveBeenCalled();
     });
 
     it('unknown/foreign-Restaurant categoryId -> categoryNotFound, no update attempted (Tenant hiding)', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue(null);
+      mock.imageRowLock.mockResolvedValue([]);
       const service = buildService(mock);
 
       const result = await service.setCategoryImage({
@@ -518,10 +525,10 @@ describe('CategoriesService', () => {
 
     it('scopes the ownership check by id + restaurantId together, never id alone', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue({
+      mock.imageRowLock.mockResolvedValue([{
         id: 'category-1',
         imageAssetPath: null,
-      });
+      }]);
       mock.categoryUpdate.mockResolvedValue({
         id: 'category-1',
         imageAssetPath: '/media/new-file.jpg',
@@ -534,18 +541,25 @@ describe('CategoriesService', () => {
         imageAssetPath: '/media/new-file.jpg',
       });
 
-      expect(mock.categoryFindFirst).toHaveBeenCalledWith({
-        where: { id: WELL_FORMED_UUID, restaurantId: RESTAURANT_ID },
-        select: { id: true, imageAssetPath: true },
+      expect(mock.imageRowLock).toHaveBeenCalledWith(
+        expect.anything(),
+        WELL_FORMED_UUID,
+        RESTAURANT_ID,
+      );
+      const [sql] = mock.imageRowLock.mock.calls[0] as [TemplateStringsArray];
+      expect(sql.join('?')).toContain('FOR UPDATE');
+      expect(sql.join('?')).toContain('restaurant_id = ?::uuid');
+      expect(mock.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'ReadCommitted',
       });
     });
 
     it('persists the new path via Category.update and reports the previous path for cleanup', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue({
+      mock.imageRowLock.mockResolvedValue([{
         id: 'category-1',
         imageAssetPath: '/media/old-file.jpg',
-      });
+      }]);
       mock.categoryUpdate.mockResolvedValue({
         id: 'category-1',
         imageAssetPath: '/media/new-file.jpg',
@@ -582,12 +596,13 @@ describe('CategoriesService', () => {
       });
 
       expect(result).toEqual({ outcome: 'categoryNotFound' });
-      expect(mock.categoryFindFirst).not.toHaveBeenCalled();
+      expect(mock.imageRowLock).not.toHaveBeenCalled();
+      expect(mock.$transaction).not.toHaveBeenCalled();
     });
 
     it('unknown/foreign-Restaurant categoryId -> categoryNotFound (Tenant hiding)', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue(null);
+      mock.imageRowLock.mockResolvedValue([]);
       const service = buildService(mock);
 
       const result = await service.clearCategoryImage({
@@ -601,10 +616,10 @@ describe('CategoriesService', () => {
 
     it('clears imageAssetPath to null and reports the previous path', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue({
+      mock.imageRowLock.mockResolvedValue([{
         id: 'category-1',
         imageAssetPath: '/media/old-file.jpg',
-      });
+      }]);
       const service = buildService(mock);
 
       const result = await service.clearCategoryImage({
@@ -624,10 +639,10 @@ describe('CategoriesService', () => {
 
     it('is idempotent: no write when the image is already null', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue({
+      mock.imageRowLock.mockResolvedValue([{
         id: 'category-1',
         imageAssetPath: null,
-      });
+      }]);
       const service = buildService(mock);
 
       const result = await service.clearCategoryImage({

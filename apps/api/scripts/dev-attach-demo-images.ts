@@ -180,7 +180,7 @@ async function main(): Promise<void> {
     });
     // The services only ever use the PrismaClient surface; the cast mirrors provision-restaurant.ts.
     const asService = prisma as unknown as PrismaService;
-    const storage = new ImageStorageService(config as never);
+    const storage = new ImageStorageService(config as never, prisma);
     const products = new ProductsService(asService);
     const categories = new CategoriesService(asService);
     const uploadDir = resolveUploadDir(process.env.UPLOAD_LOCAL_DIR ?? '');

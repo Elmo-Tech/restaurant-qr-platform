@@ -4,6 +4,7 @@ import { DatabaseModule } from '../database/database.module';
 import { StorageModule } from '../storage/storage.module';
 import { CategoriesController } from './categories.controller';
 import { CategoriesService } from './categories.service';
+import { FoodImageMatchingModule } from './food-image-matching.module';
 import { GuestMenuLinkController } from './guest-menu-link.controller';
 import { GuestMenuLinkService } from './guest-menu-link.service';
 import { MenusController } from './menus.controller';
@@ -29,7 +30,7 @@ import { ProductsService } from './products.service';
  * image upload/remove routes.
  */
 @Module({
-  imports: [DatabaseModule, AuthModule, StorageModule],
+  imports: [DatabaseModule, AuthModule, StorageModule, FoodImageMatchingModule],
   controllers: [
     MenusController,
     CategoriesController,
