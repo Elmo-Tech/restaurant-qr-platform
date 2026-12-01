@@ -28,13 +28,29 @@ export function createSourceReader<T>(options: {
   let queued = false;
   let disposed = false;
   let controller: AbortController | undefined;
+  let queueTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearQueueTimer() {
+    if (queueTimer !== undefined) clearTimeout(queueTimer);
+    queueTimer = undefined;
+  }
 
   async function refresh() {
     if (disposed || busy) return;
     if (inFlight) {
       // A timed-out transport may ignore abort. Queue one retry, never a second read.
+      // The wait is bounded: if the old transport never settles, the retry is dropped and the
+      // explicit failure / stale state is published again instead of refreshing forever.
       queued = true;
       busy = true;
+      clearQueueTimer();
+      queueTimer = setTimeout(() => {
+        queueTimer = undefined;
+        if (disposed || !queued) return;
+        queued = false;
+        busy = false;
+        options.publish(state, false);
+      }, options.timeoutMs ?? DASHBOARD_READ_TIMEOUT_MS);
       options.publish(state, true);
       return;
     }
@@ -61,6 +77,7 @@ export function createSourceReader<T>(options: {
       const settled = () => {
         inFlight = false;
         if (queued && !disposed) {
+          clearQueueTimer();
           queued = false;
           busy = false;
           queueMicrotask(() => void refresh());
@@ -88,6 +105,7 @@ export function createSourceReader<T>(options: {
     refresh,
     dispose() {
       disposed = true;
+      clearQueueTimer();
       controller?.abort();
     },
   };
