@@ -17,8 +17,11 @@ const endpoint = (restaurantId: string) =>
   '/restaurants/' + encodeURIComponent(restaurantId) + '/setup';
 
 /** Only the NestJS API computes truth, validates reviews and persists state. */
-export async function getSetupStatus(restaurantId: string): Promise<LiveSetupStatus> {
-  const response = await apiFetch<{ data: LiveSetupStatus }>(endpoint(restaurantId));
+export async function getSetupStatus(
+  restaurantId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<LiveSetupStatus> {
+  const response = await apiFetch<{ data: LiveSetupStatus }>(endpoint(restaurantId), { signal: options.signal });
   return response.data;
 }
 

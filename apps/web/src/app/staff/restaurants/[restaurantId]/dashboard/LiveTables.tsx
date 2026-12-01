@@ -35,6 +35,7 @@ export function sortActiveRows(rows: TableBoardRow[]): TableBoardRow[] {
 export function LiveTables({
   rows,
   loading,
+  failed = false,
   now,
   tablesHref,
   showMoney,
@@ -43,6 +44,7 @@ export function LiveTables({
   /** Active rows from `sortActiveRows`. */
   rows: TableBoardRow[];
   loading: boolean;
+  failed?: boolean;
   now: number;
   tablesHref: string;
   showMoney: boolean;
@@ -72,8 +74,9 @@ export function LiveTables({
         </Link>
       </div>
 
-      {loading ? (
-        <div className="flex flex-col gap-2" aria-hidden="true">
+      {failed && rows.length === 0 ? null : loading ? (
+        <div className="flex flex-col gap-2" role="status">
+          <p className="text-sm text-muted-foreground">{t('ops.source.loading', { source: t('ops.source.board') })}</p>
           {[0, 1].map((index) => (
             <div key={index} className="h-[60px] animate-pulse rounded-xl border border-border bg-muted/50" />
           ))}

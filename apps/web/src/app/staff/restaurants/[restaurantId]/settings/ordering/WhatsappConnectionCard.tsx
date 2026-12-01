@@ -1,12 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { Button } from '../../../../../../components/ui/Button';
 import { IconQr, IconPhonePreview } from '../../../../../../components/staff/icons';
-import { getConnection, connectWhatsapp, connectWhatsappByCode, type ConnectionView } from '../../../../../../lib/whatsapp-tracking/api';
+import { connectWhatsapp, connectWhatsappByCode, type ConnectionView } from '../../../../../../lib/whatsapp-tracking/api';
+import { beginDashboardConnectionMutation, endDashboardConnectionMutation, getDashboardConnection } from '../../../../../../lib/whatsapp-tracking/d1-get-connection';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
+import { ApiError } from '../../../../../../lib/api/errors';
 
 interface Props {
   restaurantId: string;
@@ -35,44 +37,73 @@ export function WhatsappConnectionCard({
 }: Props) {
   const { locale } = useStaffI18n();
   const ar = locale.startsWith('ar');
-  const [connection, setConnection] = useState<ConnectionView | null>(null);
-  const [pairing, setPairing] = useState<PairingQr | null>(null);
+  const [snapshot, setSnapshot] = useState<{ restaurantId: string; connection: ConnectionView | null; failed: boolean; checkedAt: number | null } | null>(null);
+  const scope = useRef<{ restaurantId: string; active: boolean; request: AbortController | null; mutation: boolean } | null>(null);
+  const [pairingState, setPairing] = useState<(PairingQr & { restaurantId: string }) | null>(null);
+  const pairing = pairingState?.restaurantId === restaurantId ? pairingState : null;
   const [pairMethod, setPairMethod] = useState<PairMethod>('QR');
   const [renderedQr, setRenderedQr] = useState<{ text: string; url: string } | null>(null);
-  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [deniedRestaurants, setDeniedRestaurants] = useState<ReadonlySet<string>>(() => new Set());
   const [guideOpen, setGuideOpen] = useState(false);
   const [error, setError] = useState('');
 
   const base = '/staff/restaurants/' + encodeURIComponent(restaurantId);
-  const connected = Boolean(hasWhatsappNumber && orderingEnabled && connection?.connected);
+  const currentSnapshot = snapshot?.restaurantId === restaurantId ? snapshot : null;
+  const connection = currentSnapshot?.connection ?? null;
+  const loading = !currentSnapshot;
+  const connected = Boolean(!busy && !currentSnapshot?.failed && hasWhatsappNumber && orderingEnabled && connection?.connected);
   const qrText = pairMethod === 'QR' ? pairing?.qrText : null;
   const qrSrc = pairing?.qrCode ?? (qrText && renderedQr?.text === qrText ? renderedQr.url : null);
   const pairingCode = pairMethod === 'CODE' ? pairing?.pairingCode ?? null : null;
-  const codeAvailable = connection?.pairingCodeEnabled === true;
+  const codeAvailable = !busy && !deniedRestaurants.has(restaurantId) && !currentSnapshot?.failed && connection?.pairingCodeEnabled === true;
 
   const refresh = useCallback(async () => {
+    const currentScope = scope.current;
+    if (!currentScope?.active || currentScope.restaurantId !== restaurantId || currentScope.request || currentScope.mutation) return;
+    const controller = new AbortController();
+    currentScope.request = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
-      const current = await getConnection(restaurantId);
-      setConnection(current);
+      const current = await getDashboardConnection(restaurantId, controller.signal);
+      if (!currentScope.active || currentScope.request !== controller || controller.signal.aborted) return;
+      setSnapshot({ restaurantId, connection: current, failed: false, checkedAt: Date.now() });
       if (current.connected) setPairing(null);
       // A feature gate can be turned off by the operator at any time.
-      if (pairMethod === 'CODE' && current.pairingCodeEnabled !== true) setPairing(null);
-      setError('');
-    } catch {
-      setError(ar ? 'تعذر تحديث حالة الاتصال. حاول مرة أخرى.' : 'Unable to check the connection. Try again.');
+      if (current.pairingCodeEnabled !== true) setPairing(previous => previous?.pairingCode ? null : previous);
+    } catch (cause) {
+      if (!currentScope.active || currentScope.request !== controller) return;
+      const denied = cause instanceof ApiError && [401, 403, 404].includes(cause.status);
+      if (denied) setPairing(null);
+      setSnapshot(previous => ({
+        restaurantId,
+        connection: !denied && previous?.restaurantId === restaurantId ? previous.connection : null,
+        checkedAt: !denied && previous?.restaurantId === restaurantId ? previous.checkedAt : null,
+        failed: true,
+      }));
     } finally {
-      setLoading(false);
+      window.clearTimeout(timeout);
+      if (currentScope.request === controller) currentScope.request = null;
     }
-  }, [restaurantId, ar, pairMethod]);
+  }, [restaurantId]);
 
   useEffect(() => {
-    // Schedule the first async status read after React finishes this effect.
-    // A synchronous state update in the effect body violates react-hooks/set-state-in-effect.
-    let active = true;
-    queueMicrotask(() => { if (active) void refresh(); });
-    return () => { active = false; };
-  }, [refresh]);
+    const currentScope = { restaurantId, active: true, request: null as AbortController | null, mutation: false };
+    scope.current = currentScope;
+    queueMicrotask(() => {
+      if (!currentScope.active) return;
+      setBusy(false);
+      setError('');
+      void refresh();
+    });
+    const onVisibility = () => { if (document.visibilityState === 'visible') void refresh(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      currentScope.active = false;
+      currentScope.request?.abort();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [refresh, restaurantId]);
 
   useEffect(() => {
     if (!qrText) return;
@@ -86,13 +117,13 @@ export function WhatsappConnectionCard({
   useEffect(() => {
     // Check frequently during a pairing attempt, less often once connected.
     // Never regenerate a QR automatically: that would invalidate the user's scan.
-    const interval = pairing && !connected ? 10000 : connected ? 60000 : null;
+    const interval = pairing && !connected ? 10000 : connection?.connected ? 60000 : null;
     if (interval === null) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
     }, interval);
     return () => window.clearInterval(timer);
-  }, [pairing, connected, refresh]);
+  }, [pairing, connected, connection?.connected, refresh]);
 
   function selectMethod(next: PairMethod) {
     if (busy || (next === 'CODE' && !codeAvailable)) return;
@@ -103,22 +134,31 @@ export function WhatsappConnectionCard({
   }
 
   async function startPairing() {
-    if (busy || !canManage || !hasWhatsappNumber || !orderingEnabled ||
+    const currentScope = scope.current;
+    if (!currentScope?.active || currentScope.restaurantId !== restaurantId || currentScope.mutation || busy || !canManage || !hasWhatsappNumber || !orderingEnabled || !canConnect ||
       (pairMethod === 'CODE' && !codeAvailable)) return;
+    currentScope.mutation = true;
+    const previousRequest = currentScope.request;
+    currentScope.request = null;
+    previousRequest?.abort();
+    beginDashboardConnectionMutation(restaurantId);
+    setPairing(null);
     setBusy(true);
     setError('');
     try {
       const next = pairMethod === 'CODE'
         ? await connectWhatsappByCode(restaurantId)
         : await connectWhatsapp(restaurantId);
-      setConnection(next);
+      if (!currentScope.active) return;
+      setSnapshot(previous => ({ restaurantId, connection: next, failed: false,
+        checkedAt: previous?.restaurantId === restaurantId ? previous.checkedAt : null }));
       if (!next.connected) setGuideOpen(true);
       setPairing(next.connected ? null : pairMethod === 'CODE'
         ? next.pairingCode
-          ? { qrCode: null, qrText: null, pairingCode: next.pairingCode }
+          ? { restaurantId, qrCode: null, qrText: null, pairingCode: next.pairingCode }
           : null
         : (next.qrCode || next.qrText)
-          ? { qrCode: next.qrCode, qrText: next.qrText }
+          ? { restaurantId, qrCode: next.qrCode, qrText: next.qrText }
           : null);
       const hasCredential = pairMethod === 'CODE'
         ? Boolean(next.pairingCode)
@@ -132,16 +172,28 @@ export function WhatsappConnectionCard({
             ? 'لم يصل رمز QR من واتساب. جرّب إنشاء رمز جديد.'
             : 'WhatsApp did not return a QR code. Try generating it again.'));
       }
-    } catch {
-      setError(pairMethod === 'CODE'
-        ? (ar
-          ? 'الربط برمز الهاتف غير متاح حاليًا. استخدم QR، ولا تغيّر إعدادات الرقم.'
-          : 'Phone-code linking is unavailable. Use QR instead; do not change the saved number.')
+    } catch (cause) {
+      if (!currentScope.active) return;
+      const denied = cause instanceof ApiError && [401, 403, 404].includes(cause.status);
+      if (denied) {
+        setPairing(null);
+        setDeniedRestaurants(previous => new Set(previous).add(restaurantId));
+      }
+      setSnapshot(previous => ({ restaurantId,
+        connection: !denied && previous?.restaurantId === restaurantId ? previous.connection : null,
+        checkedAt: !denied && previous?.restaurantId === restaurantId ? previous.checkedAt : null, failed: true }));
+      setError(denied
+        ? (ar ? 'لم يعد لديك إذن الربط. أعد فتح الصفحة للتحقق من صلاحياتك.' : 'Pairing permission was denied. Reopen the page to check your access.')
         : (ar
-          ? 'تعذر إنشاء رمز الربط. تأكد من رقم المطعم وحالة الخدمة، ثم حاول مرة أخرى.'
-          : 'Could not start pairing. Check the restaurant number and service, then retry.'));
+          ? 'نتيجة إنشاء رمز الربط غير مؤكدة. الرمز السابق لم يعد آمنًا للاستخدام؛ أنشئ رمزًا جديدًا يدويًا بعد التحقق من الحالة.'
+          : 'The pairing request result is unknown. Do not use the previous code; explicitly generate a new one after checking the status.'));
     } finally {
-      setBusy(false);
+      currentScope.mutation = false;
+      endDashboardConnectionMutation(restaurantId);
+      if (currentScope.active) {
+        setBusy(false);
+        void refresh();
+      }
     }
   }
 
@@ -149,9 +201,13 @@ export function WhatsappConnectionCard({
     ? (ar ? 'رقم المطعم مطلوب' : 'Restaurant number required')
     : !orderingEnabled
       ? (ar ? 'طلبات واتساب غير مفعّلة' : 'WhatsApp ordering disabled')
+      : busy
+        ? (ar ? 'جاري الربط · حالة الاتصال غير مؤكدة' : 'Pairing in progress · connection unknown')
       : loading && !connection
         ? (ar ? 'جاري التحقق...' : 'Checking connection...')
-        : connected
+        : currentSnapshot?.failed
+          ? (ar ? 'حالة الاتصال غير مؤكدة' : 'Connection status unknown')
+          : connected
           ? (ar ? 'متصل · الرقم مؤكد' : 'Connected · number verified')
           : connection?.state === 'NOT_CONFIGURED'
             ? (ar ? 'الخدمة تحتاج تفعيل' : 'Service setup required')
@@ -159,8 +215,8 @@ export function WhatsappConnectionCard({
               ? (ar ? 'تعذر التأكد من الاتصال' : 'Connection status unavailable')
               : (ar ? 'غير متصل' : 'Not connected');
 
-  const canConnect = Boolean(canManage && hasWhatsappNumber && orderingEnabled &&
-    connection && connection.state !== 'NOT_CONFIGURED' && !loading);
+  const canConnect = Boolean(canManage && hasWhatsappNumber && orderingEnabled && !deniedRestaurants.has(restaurantId) &&
+    !currentSnapshot?.failed && connection && connection.state !== 'NOT_CONFIGURED' && !loading);
   const steps = [
     {
       title: ar ? 'راجع رقم المطعم' : 'Check the restaurant number',
@@ -257,7 +313,7 @@ export function WhatsappConnectionCard({
                 {ar ? 'فتح إعدادات الطلبات' : 'Open ordering settings'}
               </Link> : null}
             </div>
-          ) : connection?.state === 'NOT_CONFIGURED' ? (
+          ) : !currentSnapshot?.failed && connection?.state === 'NOT_CONFIGURED' ? (
             <div className="mt-4 rounded-xl border border-warning/25 bg-warning-soft p-3 text-sm leading-6">
               {ar
                 ? 'ربط واتساب غير متاح حاليًا؛ محتاج تجهيز من فريق دعم Wayta.'
@@ -344,8 +400,6 @@ export function WhatsappConnectionCard({
               </Button>
             ) : null}
           </div>
-          {error ? <p role="alert" className="mt-3 text-sm leading-6 text-destructive">{error}</p> : null}
-
           <div className={pairing ? 'mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_290px]' : 'mt-5'}>
             <div className={pairing ? 'order-2 lg:order-1' : ''}>
               <button type="button" aria-expanded={guideOpen}
@@ -418,6 +472,14 @@ export function WhatsappConnectionCard({
         </>
       )}
 
+      {error ? <p role="alert" className="mt-3 text-sm leading-6 text-destructive">{error}</p> : null}
+      {currentSnapshot?.failed ? (
+        <p role="status" className="mt-3 text-xs leading-5 text-muted-foreground">
+          {ar ? 'تعذر تحديث حالة الاتصال. حاول مرة أخرى.' : 'Unable to check the connection. Try again.'}
+          {currentSnapshot.checkedAt !== null ? ' ' + (ar ? 'آخر تحقق ناجح: ' : 'Last successful check: ') +
+            new Date(currentSnapshot.checkedAt).toLocaleTimeString(locale) : null}
+        </p>
+      ) : null}
       <p className="mt-4 text-xs leading-5 text-muted-foreground">
         {ar
           ? 'Wayta لا يحتفظ بنص المحادثات. العدادات ممكن تكون ناقصة أثناء انقطاع الاتصال.'

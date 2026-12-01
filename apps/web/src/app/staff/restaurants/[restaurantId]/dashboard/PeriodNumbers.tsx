@@ -52,6 +52,7 @@ function Kpi({ label, hint, children }: { label: string; hint?: string; children
         {label}
       </p>
       {children}
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
@@ -69,6 +70,7 @@ export function PeriodNumbers({
   previous,
   currencyCode,
   comparison,
+  failed = false,
 }: {
   range: PeriodRange;
   onRangeChange: (next: PeriodRange) => void;
@@ -76,6 +78,7 @@ export function PeriodNumbers({
   previous: DashboardMetrics | null;
   currencyCode: string;
   comparison: PeriodComparisonLabel;
+  failed?: boolean;
 }) {
   const { t } = useStaffI18n();
   const rangeOptions: ChipOption<PeriodRange>[] = (
@@ -97,8 +100,9 @@ export function PeriodNumbers({
         />
       </div>
 
-      {metrics === null ? (
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-hidden="true">
+      {metrics === null ? failed ? null : (
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" role="status">
+          <p className="col-span-full text-sm text-muted-foreground">{t('ops.source.loading', { source: t('ops.source.metrics') })}</p>
           {[0, 1, 2, 3].map((index) => (
             <div key={index} className="h-[104px] animate-pulse rounded-xl border border-border bg-muted/50" />
           ))}

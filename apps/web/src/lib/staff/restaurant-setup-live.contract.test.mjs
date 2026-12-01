@@ -32,7 +32,7 @@ test('setup is reachable without typing /setup-preview and operational warnings 
 });
 
 test('real guide uses actual API state only; preview fixtures remain separate', () => {
-  assert.match(panel, /getSetupStatus\(restaurantId\)/);
+  assert.match(panel, /getSetupStatus\(restaurantId, \{ signal \}\)/);
   assert.match(panel, /status\.enrolled/);
   assert.match(panel, /!status\.enrolled \|\| status\.completed \|\| status\.hidden/);
   assert.match(panel, /summarizeSetupSteps\(status\.steps\)/);

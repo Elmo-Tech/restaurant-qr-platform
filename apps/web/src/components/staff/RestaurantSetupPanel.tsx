@@ -1,7 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../../lib/api/errors';
+import { createSetupSource, type SetupSourceState } from '../../lib/staff/setup-d1-source';
 import { useStaffI18n } from '../../lib/i18n/client';
 import {
   completeSetup, enrollSetup, getSetupStatus,
@@ -16,18 +18,26 @@ import { RestaurantSetupChecklistCard } from './RestaurantSetupChecklistCard';
 type Mode = 'dashboard' | 'page' | 'settings';
 const GUIDE_ROLES = new Set(['OWNER', 'MANAGER']);
 
-export function RestaurantSetupPanel({
-  restaurantId, mode, memberRole, fullRestaurantScope, onDashboardVisibilityChange,
-}: {
+type Props = {
   restaurantId: string;
   mode: Mode;
   memberRole: string;
   fullRestaurantScope: boolean;
   onDashboardVisibilityChange?: (visible: boolean) => void;
-}) {
-  const { t } = useStaffI18n();
-  const [status, setStatus] = useState<LiveSetupStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+};
+
+export function RestaurantSetupPanel(props: Props) {
+  // Reset all local state before rendering a different authorization scope.
+  return <ScopedSetupPanel key={JSON.stringify([props.restaurantId, props.memberRole, props.fullRestaurantScope])} {...props} />;
+}
+
+function ScopedSetupPanel({ restaurantId, mode, memberRole, fullRestaurantScope, onDashboardVisibilityChange }: Props) {
+  const { t, formatDateTime, locale } = useStaffI18n();
+  const [source, setSource] = useState<SetupSourceState<LiveSetupStatus>>({ status: 'loading' });
+  const [reading, setReading] = useState(false);
+  const [mutationDenied, setMutationDenied] = useState(false);
+  const reader = useRef<ReturnType<typeof createSetupSource<LiveSetupStatus>> | null>(null);
+  const status = 'data' in source ? source.data : null;
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -35,70 +45,89 @@ export function RestaurantSetupPanel({
   const href = '/staff/restaurants/' + encodeURIComponent(restaurantId) + '/setup';
   const dashboardHref = '/staff/restaurants/' + encodeURIComponent(restaurantId);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(() => { void reader.current?.refresh(); }, []);
+
+  useEffect(() => {
     if (!allowed) return;
-    try {
-      const current = await getSetupStatus(restaurantId);
-      setStatus(current);
-      setProblem(null);
-    } catch (e) {
-      if (isUnauthenticatedError(e)) { redirectToLogin(); return; }
-      setProblem(describeError(e));
-    } finally {
-      setLoading(false);
-    }
+    const current = createSetupSource<LiveSetupStatus>({
+      load: (signal) => getSetupStatus(restaurantId, { signal }),
+      publish: (next, active, denied) => {
+        setSource(next);
+        setReading(active);
+        setMutationDenied(denied);
+        if (!active && !denied && next.status === 'success') setProblem(null);
+      },
+      isDenied: (error) => isUnauthenticatedError(error) || (error instanceof ApiError && [403, 404].includes(error.status)),
+      onError: (error) => { if (isUnauthenticatedError(error)) redirectToLogin(); },
+    });
+    reader.current = current;
+    queueMicrotask(() => void current.refresh());
+    const onFocus = () => { void current.refresh(); };
+    const onVisible = () => { if (document.visibilityState === 'visible') void current.refresh(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      current.dispose();
+      if (reader.current === current) reader.current = null;
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [allowed, restaurantId]);
 
   useEffect(() => {
-    // Defer the initial request out of the synchronous effect body. This
-    // avoids cascading React renders while preserving a fresh Backend read.
-    let active = true;
-    queueMicrotask(() => { if (active) void reload(); });
-    const onFocus = () => { void reload(); };
-    // Returning from another Setup step refreshes canonical Backend truth.
-    window.addEventListener('focus', onFocus);
-    return () => {
-      active = false;
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [reload]);
-
-  useEffect(() => {
     if (mode !== 'dashboard') return;
-    onDashboardVisibilityChange?.(Boolean(status?.enrolled && !status.hidden && !status.completed));
-  }, [mode, onDashboardVisibilityChange, status]);
+    onDashboardVisibilityChange?.(Boolean(source.status === 'success' && !mutationDenied && status?.enrolled && !status.hidden && !status.completed));
+  }, [mode, onDashboardVisibilityChange, source.status, status, mutationDenied]);
 
   const perform = useCallback(async (action: () => Promise<LiveSetupStatus>) => {
-    if (busy) return;
+    const current = reader.current;
+    if (busy || !current) return;
+    const authorization = current.beginMutation();
+    if (authorization === null) return;
     setBusy(true);
     setProblem(null);
     try {
-      setStatus(await action());
-      setConfirming(false);
+      const result = await action();
+      if (!current.isActive()) return;
+      if (current.confirm(result, authorization)) setConfirming(false);
     } catch (e) {
+      if (!current.isActive()) return;
+      const accepted = current.failMutation(e, authorization);
       if (isUnauthenticatedError(e)) { redirectToLogin(); return; }
-      setProblem(describeError(e));
+      if (accepted) setProblem(describeError(e));
     } finally {
-      setBusy(false);
+      if (current.isActive()) setBusy(false);
     }
   }, [busy]);
 
   if (!allowed) return mode === 'page' ? <Alert variant="error">{t('setup.live.noPermission')}</Alert> : null;
-  if (loading && !status) return mode === 'dashboard' || mode === 'settings'
+  if (source.status === 'loading') return mode === 'dashboard' || mode === 'settings'
     ? null : <p role="status" className="rounded-xl border border-border bg-card px-4 py-6 text-sm text-muted-foreground">{t('setup.live.loading')}</p>;
-  if (!status) return mode === 'dashboard' || mode === 'settings' ? null : (
+  const deniedNotice = mutationDenied ? <Alert variant="error">{problem ?? t('setup.live.noPermission')}</Alert> : null;
+  if (!status) return mode === 'settings' ? null : mutationDenied ? deniedNotice : (
     <Alert variant="error">{t('setup.live.error')}{' '}
-      <button type="button" className="font-semibold underline" onClick={() => void reload()}>{t('setup.live.retry')}</button>
+      <button type="button" disabled={reading} className="font-semibold underline disabled:opacity-60" onClick={reload}>{t('setup.live.retry')}</button>
     </Alert>
   );
+  const staleNotice = source.status === 'stale' ? (
+    <Alert variant="error">
+      {locale === 'ar' ? 'قد تكون معلومات إعداد المطعم غير محدّثة. آخر تحديث ناجح: ' : 'Restaurant setup may be out of date. Last successful update: '}
+      <span dir="auto">{formatDateTime(new Date(source.lastSuccess))}</span>.{' '}
+      <button type="button" disabled={reading} className="font-semibold underline disabled:opacity-60" onClick={reload}>{t('setup.live.retry')}</button>
+    </Alert>
+  ) : null;
 
   // The dashboard is operational first: no unsolicited checklist on legacy,
   // completed or personally hidden restaurants.
   if (mode === 'dashboard') {
-    if (!status.enrolled || status.completed || status.hidden) return null;
+    // Do not present an old progress count as the current operational state.
+    if (source.status === 'stale') return <>{deniedNotice}{staleNotice}</>;
+    if (!status.enrolled || status.completed || status.hidden) return deniedNotice;
     const summary = summarizeSetupSteps(status.steps);
     const next = summary.nextAction;
     return (
+      <>
+      {deniedNotice}
       <section aria-label={t('setup.title')}
         className="flex min-w-0 flex-col gap-3 rounded-2xl border border-border bg-card px-4 py-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -136,7 +165,7 @@ export function RestaurantSetupPanel({
             className="inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
             {t('setup.live.dashboardCta')}
           </Link>
-          <button type="button" disabled={busy} onClick={() => void perform(() => setSetupVisibility(restaurantId, true))}
+          <button type="button" disabled={busy || mutationDenied} onClick={() => void perform(() => setSetupVisibility(restaurantId, true))}
             aria-label={t('setup.action.hide')} title={t('setup.action.hide')}
             className="inline-flex size-11 items-center justify-center rounded-xl border border-border text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60">
             <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4" stroke="currentColor" fill="none"
@@ -144,11 +173,15 @@ export function RestaurantSetupPanel({
           </button>
         </div>
       </section>
+      </>
     );
   }
 
   if (mode === 'settings') {
     return (
+      <>
+      {deniedNotice}
+      {staleNotice}
       <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
         <div className="min-w-0">
           <h2 className="text-base font-bold text-foreground">{t('setup.title')}</h2>
@@ -163,38 +196,45 @@ export function RestaurantSetupPanel({
           {t(status.enrolled ? 'setup.live.open' : 'setup.live.start')}
         </Link>
       </section>
+      </>
     );
   }
 
   if (!status.enrolled) return (
     <div className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+      {deniedNotice}
+      {staleNotice}
       <h2 className="text-lg font-bold text-foreground">{t('setup.title')}</h2>
       <p className="mt-2 text-sm leading-6 text-muted-foreground">{t('setup.live.notEnrolled')}</p>
       {status.owner ? (
-        <button type="button" disabled={busy}
+        <button type="button" disabled={busy || mutationDenied}
           onClick={() => void perform(() => enrollSetup(restaurantId))}
           className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60">
           {t(busy ? 'setup.live.saving' : 'setup.live.start')}
         </button>
       ) : <p className="mt-3 text-sm text-muted-foreground">{t('setup.live.ownerOnly')}</p>}
-      {problem ? <Alert variant="error">{problem}</Alert> : null}
+      {problem && !mutationDenied ? <Alert variant="error">{problem}</Alert> : null}
     </div>
   );
 
   if (status.hidden) return (
     <div className="rounded-2xl border border-border bg-card p-5 shadow-sm">
+      {deniedNotice}
+      {staleNotice}
       <p className="text-sm text-muted-foreground">{t('setup.live.hidden')}</p>
-      <button type="button" disabled={busy}
+      <button type="button" disabled={busy || mutationDenied}
         onClick={() => void perform(() => setSetupVisibility(restaurantId, false))}
         className="mt-3 inline-flex min-h-11 items-center rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60">
         {t('setup.live.reopen')}
       </button>
-      {problem ? <Alert variant="error">{problem}</Alert> : null}
+      {problem && !mutationDenied ? <Alert variant="error">{problem}</Alert> : null}
     </div>
   );
 
   if (status.completed) return (
     <div className="rounded-2xl border border-success/30 bg-card p-5 shadow-sm">
+      {deniedNotice}
+      {staleNotice}
       <p role="status" className="text-base font-semibold text-success">{t('setup.live.completed')}</p>
       <Link href={dashboardHref} className="mt-4 inline-flex min-h-11 items-center text-sm font-bold text-primary underline underline-offset-4">
         {t('setup.live.back')}
@@ -211,9 +251,11 @@ export function RestaurantSetupPanel({
 
   return (
     <div className="flex flex-col gap-4">
-      {problem ? <Alert variant="error">{problem}</Alert> : null}
+      {deniedNotice}
+      {staleNotice}
+      {problem && !mutationDenied ? <Alert variant="error">{problem}</Alert> : null}
       <div className="flex justify-end">
-        <button type="button" disabled={busy} onClick={() => void reload()}
+        <button type="button" disabled={busy || reading} onClick={() => void reload()}
           className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-primary hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60">
           {t('setup.live.refresh')}
         </button>
@@ -221,7 +263,7 @@ export function RestaurantSetupPanel({
       <RestaurantSetupChecklistCard
         steps={status.steps}
         restaurantId={restaurantId}
-        busy={busy}
+        busy={busy || mutationDenied}
         onHide={() => void perform(() => setSetupVisibility(restaurantId, true))}
         onReview={status.canReview ? review : undefined}
         onSkipBranding={status.owner ? () => void perform(() => reviewSetupStep(restaurantId, 'BRANDING_SKIP')) : undefined}
@@ -234,7 +276,7 @@ export function RestaurantSetupPanel({
             <div className="mt-3 flex flex-col gap-3">
               <p className="text-sm text-foreground">{t('setup.live.confirmQuestion')}</p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy}
+                <button type="button" disabled={busy || mutationDenied}
                   onClick={() => void perform(() => completeSetup(restaurantId))}
                   className="inline-flex min-h-11 items-center rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground disabled:opacity-60">
                   {t(busy ? 'setup.live.saving' : 'setup.live.save')}
@@ -246,7 +288,7 @@ export function RestaurantSetupPanel({
               </div>
             </div>
           ) : (
-            <button type="button" onClick={() => setConfirming(true)}
+            <button type="button" disabled={mutationDenied} onClick={() => setConfirming(true)}
               className="mt-3 inline-flex min-h-11 items-center rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground focus-visible:outline-2 focus-visible:outline-primary">
               {t('setup.live.confirmOwner')}
             </button>
