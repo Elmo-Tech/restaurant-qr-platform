@@ -13,14 +13,28 @@ export function createSetupSource<T>(options: {
   timeoutMs?: number;
 }) {
   let state: SetupSourceState<T> = { status: 'loading' };
+  // `reading` is what the member sees (Retry disabled, "refreshing"); `inFlight` is the physical lock. They differ
+  // only after a timeout: a transport that ignores abort keeps the lock (no overlapping read) but must not keep
+  // the visible refreshing state forever.
   let reading = false;
+  let inFlight = false;
   let disposed = false;
   let revision = 0;
   let authorizationRevision = 0;
   let mutationDenied = false;
   let mutating = false;
+  // A refresh requested during a mutation: runs once after it (the mutation barrier).
   let queued = false;
+  // A Retry waiting behind a timed-out, still unsettled transport (bounded by `queueTimer`).
+  let waiting = false;
   let controller: AbortController | undefined;
+  let queueTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = () => options.timeoutMs ?? 10_000;
+
+  function clearQueueTimer() {
+    if (queueTimer !== undefined) clearTimeout(queueTimer);
+    queueTimer = undefined;
+  }
 
   function flushQueued() {
     if (!disposed && !mutating && !reading && queued) {
@@ -33,29 +47,53 @@ export function createSetupSource<T>(options: {
     if (disposed) return;
     if (mutating) { queued = true; return; }
     if (reading) return;
+    if (inFlight) {
+      // A timed-out transport has not settled: queue ONE retry behind it, bounded by one deadline. On expiry the
+      // retry is dropped and the explicit failure / stale state is published again with `reading = false`.
+      waiting = true;
+      reading = true;
+      clearQueueTimer();
+      queueTimer = setTimeout(() => {
+        queueTimer = undefined;
+        if (disposed || !waiting) return;
+        waiting = false;
+        reading = false;
+        options.publish(state, false, mutationDenied);
+        flushQueued();
+      }, deadline());
+      options.publish(state, true, mutationDenied);
+      return;
+    }
     reading = true;
+    inFlight = true;
     const started = revision;
     const active = new AbortController();
     controller = active;
     options.publish(state, true, mutationDenied);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
-    let settled = true;
-    let finished = false;
     try {
       const bounded = new Promise<never>((_, reject) => {
         onAbort = () => reject(new Error('Setup read aborted'));
         active.signal.addEventListener('abort', onAbort, { once: true });
-        timer = setTimeout(() => active.abort(), options.timeoutMs ?? 10_000);
+        timer = setTimeout(() => active.abort(), deadline());
       });
-      const work = options.load(active.signal);
-      settled = false;
+      let work: Promise<T>;
+      try {
+        work = options.load(active.signal);
+      } catch (error) {
+        inFlight = false;
+        throw error;
+      }
       const settle = () => {
-        settled = true;
-        if (finished && !disposed) {
+        inFlight = false;
+        // A retry that queued behind this transport while it was stuck now runs, unless a mutation owns the barrier.
+        if (waiting && !disposed) {
+          clearQueueTimer();
+          waiting = false;
           reading = false;
-          options.publish(state, false, mutationDenied);
-          flushQueued();
+          if (mutating) queued = true;
+          else queueMicrotask(() => void refresh());
         }
       };
       void work.then(settle, settle);
@@ -73,8 +111,8 @@ export function createSetupSource<T>(options: {
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (onAbort) active.signal.removeEventListener('abort', onAbort);
-      finished = true;
-      if (settled) reading = false;
+      // This attempt's visible state ends here (result, error or deadline) even if its transport has not settled.
+      reading = false;
       if (!disposed) options.publish(state, reading, mutationDenied);
       flushQueued();
     }
@@ -118,6 +156,6 @@ export function createSetupSource<T>(options: {
       return accepted;
     },
     isActive() { return !disposed; },
-    dispose() { disposed = true; controller?.abort(); },
+    dispose() { disposed = true; clearQueueTimer(); controller?.abort(); },
   };
 }
