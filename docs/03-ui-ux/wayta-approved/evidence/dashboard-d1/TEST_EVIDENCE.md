@@ -1,6 +1,8 @@
 # Phase 5 D1 — Truthful Operational States: review evidence
 
-Status: **Draft PR, not merged, not deployed.** Scope is D1 only of the approved three-PR Phase 5 sequence; D2 (Action Queue and destinations) and D3 (adaptive workspace and responsive QA) are not started. No backend, API, schema or dependency change.
+Status: **Merged (PR #113, not deployed).** Final head `1592d9699cbf5f86d5d0fbb31954540c0a15d248`, merged into `main` with a merge commit (guarded with `--match-head-commit`) as `d40d38ceea425df36bf97702396a8c940cd2e9ba` (parents: previous `main` `2a217f7e170a8fb0215821d9eaf1355a84ecde39` and the approved head). All 11 required CI checks were successful on that exact head. Scope was D1 only of the approved three-PR Phase 5 sequence; D2 (Action Queue and destinations) follows in its own Draft PR and D3 (adaptive workspace and responsive QA) is not started. No backend, API, schema or dependency change.
+
+**Accepted temporary limitation, to be resolved before Phase 5 closure:** the setup-guide reader (`setup-d1-source.ts`) keeps its `reading` flag set until a timed-out transport settles, so its Retry stays disabled for a transport that never settles (failure state stays explicit, no overlapping request). See follow-up 0 below. Unrelated GuestHero `react-hooks/set-state-in-effect` lint errors (`GuestHeroBloom.tsx`, `GuestHeroEmber.tsx`) remain a separate item and are not part of Phase 5.
 
 ## Base
 
