@@ -218,6 +218,8 @@ export default async function RestaurantLandingPage({
     manageRestaurant: canManageLanguages(membership),
     settings: canViewRestaurantSettings(membership),
     analytics: canViewAnalytics(membership),
+    whatsappTracking: canViewAnalytics(membership) && membership.allBranches,
+    whatsappConnectionView: membership.allBranches && canViewRestaurantSettings(membership),
     money: membership.permissions.includes('orders.accept'),
   };
   const whatsappConnection = {

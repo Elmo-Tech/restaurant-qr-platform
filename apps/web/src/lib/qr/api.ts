@@ -13,8 +13,11 @@ function path(restaurantId: string): string {
 }
 
 /** `null` when the Restaurant has no Generic QR yet. */
-export async function getGenericQr(restaurantId: string): Promise<GenericQr | null> {
-  const body = await apiFetch<{ data: GenericQr | null }>(path(restaurantId));
+export async function getGenericQr(
+  restaurantId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<GenericQr | null> {
+  const body = await apiFetch<{ data: GenericQr | null }>(path(restaurantId), { signal: options.signal });
   return body.data;
 }
 

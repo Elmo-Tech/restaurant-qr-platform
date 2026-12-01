@@ -13,6 +13,7 @@ export interface DashboardQuery {
 export async function getDashboardMetrics(
   restaurantId: string,
   query: DashboardQuery,
+  options: { signal?: AbortSignal } = {},
 ): Promise<DashboardMetrics> {
   const search = new URLSearchParams();
   if (query.branchId) search.set('branchId', query.branchId);
@@ -22,6 +23,7 @@ export async function getDashboardMetrics(
 
   const body = await apiFetch<{ data: DashboardMetrics }>(
     `/restaurants/${restaurantId}/dashboard?${search.toString()}`,
+    { signal: options.signal },
   );
   return body.data;
 }

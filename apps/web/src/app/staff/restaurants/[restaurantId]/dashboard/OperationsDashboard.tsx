@@ -1,26 +1,22 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import { RestaurantSetupPanel } from '../../../../../components/staff/RestaurantSetupPanel';
 import { localizedName } from '../../../../../lib/i18n/localized-name';
-import * as dashboardApi from '../../../../../lib/dashboard/api';
+import * as dashboardReads from '../../../../../lib/dashboard/reads';
+import { useDashboardSource } from '../../../../../lib/dashboard/use-dashboard-source';
+import { isUncertain, type SourceState } from '../../../../../lib/dashboard/source-state';
 import type { DashboardMetrics } from '../../../../../lib/dashboard/types';
 import type { PeriodComparisonLabel } from '../../../../../lib/dashboard/range';
 import { previousPeriod } from '../../../../../lib/dashboard/range';
-import * as ordersApi from '../../../../../lib/orders/api';
 import type { OrderListItem } from '../../../../../lib/orders/types';
 import { handoffSearch } from '../../../../../lib/orders/handoff-url';
 import {
   elapsedMinutes,
   PENDING_LATE_MINUTES,
-  READY_LATE_MINUTES,
 } from '../../../../../lib/orders/order-views';
-import * as sessionsApi from '../../../../../lib/table-sessions/api';
-import type { TableBoardRow } from '../../../../../lib/table-sessions/types';
 import { useNow } from '../../../../../lib/table-sessions/use-now';
-import * as qrApi from '../../../../../lib/qr/api';
-import type { GenericQr } from '../../../../../lib/qr/api';
 import * as settingsApi from '../../../../../lib/settings/api';
 import type { AuthContextBranch } from '../../../../../lib/auth/types';
 import {
@@ -45,7 +41,13 @@ import { StatusStrip } from './StatusStrip';
 import { useAgeLabel } from './use-age-label';
 
 const ALL_BRANCHES = '__all__';
-const POLL_MS = 30_000;
+const arrayEmpty = (value: unknown[]) => value.length === 0;
+const qrEmpty = (value: unknown) => value === null;
+const metricsEmpty = (value: DashboardMetrics) => value.kpis.totalOrders === 0 && value.kpis.activeOrders === 0;
+
+function sourceData<T>(state: SourceState<T>): T | undefined {
+  return 'data' in state ? state.data : undefined;
+}
 
 const COMPARISON: Record<PeriodRange, PeriodComparisonLabel> = {
   today: 'yesterday',
@@ -69,6 +71,9 @@ export interface DashboardAccess {
   /** `restaurant.view`: the Settings area exists for this member. */
   settings: boolean;
   analytics: boolean;
+  /** Restaurant-wide WhatsApp metrics and connection have separate permissions. */
+  whatsappTracking: boolean;
+  whatsappConnectionView: boolean;
   /** Roles that handle the bill (`orders.accept`); kitchen and floor staff do not see money. */
   money: boolean;
 }
@@ -111,20 +116,12 @@ export function OperationsDashboard({
   setupRole: string;
   whatsappConnection: { visible: boolean; hasWhatsappNumber: boolean; orderingEnabled: boolean; canManage: boolean };
 }) {
-  const { t, locale, formatTime } = useStaffI18n();
+  const { t, locale, formatDateTime } = useStaffI18n();
   const now = useNow(30_000);
   const ageLabel = useAgeLabel(now);
 
   const [scope, setScope] = useState<string>(ALL_BRANCHES);
   const [range, setRange] = useState<PeriodRange>('today');
-  const [orders, setOrders] = useState<OrderListItem[] | null>(null);
-  const [board, setBoard] = useState<TableBoardRow[] | null>(null);
-  const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
-  const [previous, setPrevious] = useState<DashboardMetrics | null>(null);
-  const [qr, setQr] = useState<GenericQr | null | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
 
   const [pickupEnabled, setPickupEnabled] = useState(initialPickupEnabled);
   const [deliveryEnabled, setDeliveryEnabled] = useState(initialDeliveryEnabled);
@@ -134,83 +131,49 @@ export function OperationsDashboard({
   const [soldOutOpen, setSoldOutOpen] = useState(false);
   const [setupVisible, setSetupVisible] = useState(false);
 
-  const requestRef = useRef(0);
   const basePath = `/staff/restaurants/${restaurantId}`;
   const ordersHref = access.orders ? `${basePath}/orders` : null;
   const tablesHref = channels.table && (access.sessions || access.tables) ? `${basePath}/tables` : null;
   const qrSettingsHref = access.settings ? `${basePath}/settings/guest-qr` : null;
+  const branchId = scope === ALL_BRANCHES ? undefined : scope;
+  const scopedKey = JSON.stringify([restaurantId, scope]);
+  const metricsKey = JSON.stringify([restaurantId, scope, range]);
 
-  const { orders: canOrders, sessions: canSessions, tables: canTables, analytics: canAnalytics } = access;
+  const loadOrders = useCallback((signal: AbortSignal) => dashboardReads.readOrders(restaurantId, branchId, signal), [restaurantId, branchId]);
+  const loadBoard = useCallback((signal: AbortSignal) => dashboardReads.readBoard(restaurantId, branchId, signal), [restaurantId, branchId]);
+  const loadMetrics = useCallback((signal: AbortSignal) => dashboardReads.readMetrics(restaurantId, { range, branchId }, signal), [restaurantId, range, branchId]);
+  const loadPrevious = useCallback((signal: AbortSignal) => dashboardReads.readMetrics(restaurantId, { ...previousPeriod(range).query, branchId }, signal), [restaurantId, range, branchId]);
+  const loadQr = useCallback((signal: AbortSignal) => dashboardReads.readQr(restaurantId, signal), [restaurantId]);
 
-  const refresh = useCallback(async () => {
-    const requestId = ++requestRef.current;
-    setRefreshing(true);
-    const branchId = scope === ALL_BRANCHES ? undefined : scope;
-    const comparison = canAnalytics ? previousPeriod(range) : null;
-
-    const results = await Promise.allSettled([
-      canOrders ? ordersApi.listOrders(restaurantId, { branchId }) : Promise.resolve(null),
-      canSessions ? sessionsApi.getBoard(restaurantId, branchId) : Promise.resolve(null),
-      canAnalytics
-        ? dashboardApi.getDashboardMetrics(restaurantId, { range, branchId })
-        : Promise.resolve(null),
-      canAnalytics && comparison
-        ? dashboardApi.getDashboardMetrics(restaurantId, { ...comparison.query, branchId })
-        : Promise.resolve(null),
-      canTables ? qrApi.getGenericQr(restaurantId) : Promise.resolve(undefined),
-    ]);
-    if (requestRef.current !== requestId) return;
-
-    const [ordersResult, boardResult, metricsResult, previousResult, qrResult] = results;
-    const failures = results.filter(
-      (result): result is PromiseRejectedResult => result.status === 'rejected',
-    );
-    if (failures.some((failure) => isUnauthenticatedError(failure.reason))) {
-      redirectToLogin();
-      return;
-    }
-
-    if (ordersResult.status === 'fulfilled' && ordersResult.value) setOrders(ordersResult.value);
-    if (boardResult.status === 'fulfilled' && boardResult.value) setBoard(boardResult.value);
-    if (metricsResult.status === 'fulfilled' && metricsResult.value) setMetrics(metricsResult.value);
-    if (previousResult.status === 'fulfilled' && previousResult.value) setPrevious(previousResult.value);
-    if (qrResult.status === 'fulfilled' && qrResult.value !== undefined) setQr(qrResult.value);
-
-    setError(failures.length > 0 ? describeError(failures[0].reason) : null);
-    setUpdatedAt(Date.now());
-    setRefreshing(false);
-  }, [restaurantId, scope, range, canOrders, canSessions, canTables, canAnalytics]);
-
-  useEffect(() => {
-    queueMicrotask(() => {
-      void refresh();
-    });
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh();
-    }, POLL_MS);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void refresh();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [refresh]);
-
-  function changeScope(next: string) {
-    setScope(next);
-    setOrders(null);
-    setBoard(null);
-    setMetrics(null);
-    setPrevious(null);
-  }
-
-  function changeRange(next: PeriodRange) {
-    setRange(next);
-    setMetrics(null);
-    setPrevious(null);
-  }
+  const ordersSource = useDashboardSource(access.orders ? scopedKey : null, loadOrders, arrayEmpty);
+  const boardSource = useDashboardSource(access.sessions ? scopedKey : null, loadBoard, arrayEmpty);
+  const metricsSource = useDashboardSource(access.analytics ? metricsKey : null, loadMetrics, metricsEmpty);
+  const previousSource = useDashboardSource(access.analytics ? metricsKey : null, loadPrevious, metricsEmpty);
+  const qrSource = useDashboardSource(access.tables ? restaurantId : null, loadQr, qrEmpty);
+  const ordersData = sourceData(ordersSource.state);
+  const boardData = sourceData(boardSource.state);
+  // An old empty read cannot establish that there is still nothing to do.
+  const ordersUncertain = isUncertain(ordersSource.state, ordersSource.busy);
+  const boardUncertain = isUncertain(boardSource.state, boardSource.busy);
+  const metricsUncertain = isUncertain(metricsSource.state, metricsSource.busy);
+  const previousUncertain = isUncertain(previousSource.state, previousSource.busy);
+  const qrUncertain = isUncertain(qrSource.state, qrSource.busy);
+  const orders = ordersUncertain && ordersData?.length === 0 ? null : ordersData ?? null;
+  const board = boardUncertain && boardData?.length === 0 ? null : boardData ?? null;
+  const metrics = metricsUncertain ? null : sourceData(metricsSource.state) ?? null;
+  const previous = metricsUncertain || previousUncertain ? null : sourceData(previousSource.state) ?? null;
+  const qrData = sourceData(qrSource.state);
+  const qr = qrUncertain && qrData === null ? undefined : qrData;
+  const sources = [
+    ...(access.orders ? [{ name: 'orders' as const, ...ordersSource }] : []),
+    ...(access.sessions ? [{ name: 'board' as const, ...boardSource }] : []),
+    ...(access.analytics ? [{ name: 'metrics' as const, ...metricsSource }, { name: 'previous' as const, ...previousSource }] : []),
+    ...(access.tables ? [{ name: 'qr' as const, ...qrSource }] : []),
+  ];
+  const refreshing = sources.some((source) => source.busy);
+  function refresh() { sources.forEach((source) => source.refresh()); }
+  function changeScope(next: string) { setScope(next); }
+  function changeRange(next: PeriodRange) { setRange(next); }
 
   async function toggleOrdering(type: OrderType, next: boolean) {
     if (toggleBusy) return;
@@ -242,10 +205,7 @@ export function OperationsDashboard({
   // ---- derived live state -------------------------------------------------
   const nowDate = new Date(now);
   const pendingOrders = (orders ?? []).filter((order) => order.status === 'PENDING');
-  const staleReady = (orders ?? []).filter(
-    (order) =>
-      order.status === 'READY' && elapsedMinutes(order.createdAt, nowDate) >= READY_LATE_MINUTES,
-  );
+  const readyOrders = (orders ?? []).filter((order) => order.status === 'READY');
   const oldest = (rows: OrderListItem[]) =>
     rows.reduce<OrderListItem | null>(
       (current, order) =>
@@ -265,20 +225,20 @@ export function OperationsDashboard({
       icon: <IconClock />,
       count: pendingOrders.length,
       title: t('ops.attention.pending'),
-      hint: t('ops.attention.oldest', { age: ageLabel(oldestPending.createdAt) }),
+      hint: t('ops.attention.createdAge', { age: ageLabel(oldestPending.createdAt) }),
       href: `${ordersHref}?status=PENDING&sort=oldest`,
       cta: t('ops.attention.review'),
     });
   }
-  const oldestStale = oldest(staleReady);
+  const oldestStale = oldest(readyOrders);
   if (ordersHref && oldestStale) {
     attention.push({
       key: 'ready',
       tone: 'warning',
       icon: <IconOrders />,
-      count: staleReady.length,
+      count: readyOrders.length,
       title: t('ops.attention.ready'),
-      hint: t('ops.attention.oldest', { age: ageLabel(oldestStale.createdAt) }),
+      hint: t('ops.attention.createdAge', { age: ageLabel(oldestStale.createdAt) }),
       href: `${ordersHref}${handoffSearch('', { handoff: true, orderId: null, branchId: scope === ALL_BRANCHES ? null : scope })}`,
       cta: t('ops.attention.review'),
     });
@@ -330,7 +290,13 @@ export function OperationsDashboard({
   }
 
   const attentionLoading =
-    (access.orders && orders === null) || (!access.orders && access.sessions && board === null);
+    (access.orders && ordersSource.state.status === 'loading') ||
+    (access.sessions && boardSource.state.status === 'loading') ||
+    (access.tables && qrSource.state.status === 'loading');
+  const attentionIncomplete = !access.orders || !access.sessions || !access.tables || sources.some((source) =>
+    source.name !== 'metrics' && source.name !== 'previous' &&
+    (source.busy || source.state.status === 'failure' || source.state.status === 'stale'),
+  );
   // Keep urgent warnings (incl. inactive QR) visible; only redundant
   // informational setup reminders are replaced by the active setup guide.
   const attentionItems = setupVisible
@@ -359,9 +325,6 @@ export function OperationsDashboard({
           <span />
         )}
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          {updatedAt !== null ? (
-            <span aria-live="off">{t('ops.updated', { time: formatTime(new Date(updatedAt)) })}</span>
-          ) : null}
           <Button
             type="button"
             variant="ghost"
@@ -376,20 +339,31 @@ export function OperationsDashboard({
         </div>
       </div>
 
-      {error ? (
-        <Alert variant="error">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {sources.map((source) => source.state.status === 'success' || source.state.status === 'empty' ? (
+          <span key={source.name}>{t('ops.source.updated', {
+            source: t(`ops.source.${source.name}`),
+            time: formatDateTime(new Date(source.state.lastSuccess)),
+          })}</span>
+        ) : null)}
+      </div>
+
+      {sources.map((source) => source.state.status === 'failure' || source.state.status === 'stale' ? (
+        <Alert variant="error" key={source.name}>
           <div className="flex items-center justify-between gap-4">
-            <span>{error}</span>
-            <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => void refresh()}>
+            <span>{source.state.status === 'stale'
+              ? t('ops.source.stale', { source: t(`ops.source.${source.name}`), time: formatDateTime(new Date(source.state.lastSuccess)) })
+              : t('ops.source.failure', { source: t(`ops.source.${source.name}`) })}</span>
+            <Button variant="secondary" className="px-2 py-1 text-xs" disabled={source.busy} onClick={source.refresh}>
               {t('common.retry')}
             </Button>
           </div>
         </Alert>
-      ) : null}
+      ) : null)}
 
       {toggleError ? <Alert variant="error">{toggleError}</Alert> : null}
 
-      {showAttention ? <AttentionPanel items={attentionItems} loading={attentionLoading} /> : null}
+      {showAttention ? <AttentionPanel items={attentionItems} loading={attentionLoading} incomplete={attentionIncomplete} /> : null}
 
       {/* High-visibility self-service pairing, not buried under Ordering Settings.
           Server-side entitlement, full-branch scope and member permissions determine visibility. */}
@@ -431,9 +405,10 @@ export function OperationsDashboard({
         busy={toggleBusy}
         onToggle={(type, next) => void toggleOrdering(type, next)}
         qr={access.tables ? qr : undefined}
+        qrAvailability={!access.tables ? 'unauthorized' : qrSource.state.status === 'failure' || qrSource.state.status === 'stale' ? 'failed' : 'loading'}
         qrSettingsHref={qrSettingsHref}
-        openSessions={access.sessions && board !== null ? activeRows.length : null}
-        tableCount={access.sessions && board !== null ? board.length : null}
+        openSessions={access.sessions && board !== null && !(boardUncertain && activeRows.length === 0) ? activeRows.length : null}
+        tableCount={access.sessions && board !== null && !(boardUncertain && activeRows.length === 0) ? board.length : null}
         tablesHref={tablesHref}
       />
 
@@ -443,7 +418,8 @@ export function OperationsDashboard({
           {access.sessions && tablesHref ? (
             <LiveTables
               rows={activeRows}
-              loading={board === null}
+              loading={boardSource.state.status === 'loading' || (boardSource.busy && activeRows.length === 0)}
+              failed={boardSource.state.status === 'failure' || (boardSource.state.status === 'stale' && activeRows.length === 0)}
               now={now}
               tablesHref={tablesHref}
               showMoney={access.money}
@@ -453,7 +429,8 @@ export function OperationsDashboard({
           {access.orders && ordersHref ? (
             <RecentOrders
               orders={latestOrders(orders ?? [])}
-              loading={orders === null}
+              loading={ordersSource.state.status === 'loading' || (ordersSource.busy && orders === null)}
+              failed={ordersSource.state.status === 'failure' || (ordersSource.state.status === 'stale' && orders === null)}
               now={now}
               ordersHref={ordersHref}
               showMoney={access.money}
@@ -462,7 +439,7 @@ export function OperationsDashboard({
         </div>
       ) : null}
 
-      {access.analytics ? <WhatsappOrdersPanel restaurantId={restaurantId} /> : null}
+      {access.whatsappTracking ? <WhatsappOrdersPanel restaurantId={restaurantId} canReadConnection={access.whatsappConnectionView} /> : null}
 
       {access.analytics ? (
         <div className="flex flex-col gap-4">
@@ -470,6 +447,7 @@ export function OperationsDashboard({
             range={range}
             onRangeChange={changeRange}
             metrics={metrics}
+            failed={metricsSource.state.status === 'failure' || (metricsSource.state.status === 'stale' && metrics === null)}
             previous={previous}
             currencyCode={currencyCode}
             comparison={COMPARISON[range]}

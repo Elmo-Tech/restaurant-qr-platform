@@ -30,9 +30,11 @@ function query(params: Record<string, string | number | undefined>): string {
 export async function getBoard(
   restaurantId: string,
   branchId: string | undefined,
+  options: { signal?: AbortSignal } = {},
 ): Promise<TableBoardRow[]> {
   const body = await apiFetch<{ data: TableBoardRow[] }>(
     `${base(restaurantId)}/board${query({ branchId })}`,
+    { signal: options.signal },
   );
   return body.data;
 }

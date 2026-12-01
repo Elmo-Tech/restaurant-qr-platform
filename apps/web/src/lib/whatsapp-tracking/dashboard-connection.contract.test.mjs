@@ -28,11 +28,12 @@ test('Pairing respects server authorization and restaurant phone and channel pre
   assert.match(card, /!canManage \|\| !hasWhatsappNumber \|\| !orderingEnabled/);
   assert.match(card, /connection\.state !== 'NOT_CONFIGURED'/);
   assert.match(card, /connectWhatsapp\(restaurantId\)/);
-  assert.match(card, /getConnection\(restaurantId\)/);
+  assert.match(card, /getDashboardConnection\(restaurantId, controller\.signal\)/);
 });
 
 test('Polling cannot erase the one-time QR before the connection is confirmed', () => {
-  assert.match(card, /const \[pairing, setPairing\] = useState/);
+  assert.match(card, /const \[pairingState, setPairing\] = useState/);
+  assert.match(card, /pairingState\?\.restaurantId === restaurantId \? pairingState : null/);
   assert.match(card, /if \(current\.connected\) setPairing\(null\)/);
   assert.match(card, /const qrSrc = pairing\?\.qrCode/);
   assert.match(card, /document\.visibilityState === 'visible'/);

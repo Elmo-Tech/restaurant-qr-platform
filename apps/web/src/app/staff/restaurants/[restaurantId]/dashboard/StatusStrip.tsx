@@ -58,6 +58,7 @@ export function StatusStrip({
   busy,
   onToggle,
   qr,
+  qrAvailability = 'loading',
   qrSettingsHref,
   openSessions,
   tableCount,
@@ -72,8 +73,10 @@ export function StatusStrip({
   canManage: boolean;
   busy: OrderType | null;
   onToggle: (type: OrderType, next: boolean) => void;
-  /** `undefined` while unknown / not visible to this member. */
+  /** `undefined` when QR state is not known. */
   qr: GenericQr | null | undefined;
+  /** Reason the QR state is unknown, used only while `qr` is undefined. */
+  qrAvailability?: 'loading' | 'unauthorized' | 'failed';
   qrSettingsHref: string | null;
   /** `null` when this member cannot see sessions. */
   openSessions: number | null;
@@ -86,15 +89,17 @@ export function StatusStrip({
     ...(channels.pickupDelivery ? [pickupEnabled, deliveryEnabled] : []),
   ];
   const enabledChannels = shown.filter(Boolean).length;
-  const overall = enabledChannels === shown.length ? 'open' : enabledChannels > 0 ? 'partial' : 'paused';
+  const overall = shown.length === 0 ? 'unavailable' : enabledChannels === shown.length ? 'open' : enabledChannels > 0 ? 'partial' : 'paused';
   const overallTone =
-    overall === 'open'
+    overall === 'unavailable'
+      ? 'bg-muted text-muted-foreground'
+      : overall === 'open'
       ? 'bg-success-soft text-success'
       : overall === 'partial'
         ? 'bg-warning-soft text-warning'
         : 'bg-destructive-soft text-destructive';
   const overallDot =
-    overall === 'open' ? 'bg-success' : overall === 'partial' ? 'bg-warning' : 'bg-destructive';
+    overall === 'unavailable' ? 'bg-muted-foreground' : overall === 'open' ? 'bg-success' : overall === 'partial' ? 'bg-warning' : 'bg-destructive';
 
   const switches: { type: OrderType; enabled: boolean; label: string; icon: ReactNode }[] = [
     ...(channels.table
@@ -108,7 +113,7 @@ export function StatusStrip({
       : []),
   ];
 
-  const qrState = qr === undefined ? null : qr === null ? 'none' : qr.status === 'ACTIVE' ? 'active' : 'inactive';
+  const qrState = qr === undefined ? qrAvailability : qr === null ? 'none' : qr.status === 'ACTIVE' ? 'active' : 'inactive';
 
   return (
     <section aria-label={t('ops.status.title')} className="flex flex-col gap-3">
@@ -122,6 +127,7 @@ export function StatusStrip({
         </span>
       </div>
 
+      <p className="text-sm text-muted-foreground">{t('ops.status.scope')}</p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {switches.map((entry) => (
           <Tile key={entry.type}>
@@ -153,12 +159,12 @@ export function StatusStrip({
               className={`text-sm font-medium ${
                 qrState === 'active'
                   ? 'text-success'
-                  : qrState === null
-                    ? 'text-muted-foreground'
-                    : 'text-warning'
+                  : qrState === 'inactive' || qrState === 'none' || qrState === 'failed'
+                    ? 'text-warning'
+                    : 'text-muted-foreground'
               }`}
             >
-              {qrState === null ? '—' : t(`ops.status.qr.${qrState}` as const)}
+              {t(`ops.status.qr.${qrState}` as const)}
             </p>
           </div>
         </Tile>

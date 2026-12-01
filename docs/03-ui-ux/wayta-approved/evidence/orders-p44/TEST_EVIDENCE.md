@@ -1,5 +1,9 @@
 # Phase 4.4 — Tables and Dashboard Handoff integration: review evidence
 
+## Phase 4.4 closure
+
+On 2026-11-30, PR [#110](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/110) was verified at exact head `df3a2dd36991a7feefcce9ec1662dddd8ecb6240`, with all 11 reported checks completed successfully. After it was marked ready, the head and checks were rechecked; it was merged with `gh pr merge 110 --merge --match-head-commit df3a2dd36991a7feefcce9ec1662dddd8ecb6240`. The PR merge commit and remote `main` were verified as `06041511c4678c743e66f93f49b10ee86bf6df68`, with the approved head as second parent. The successful checks were `onboarding-import-grants (UTC)`, `onboarding-import-grants (Africa/Cairo)`, `postgres-and-feature-qa`, `regression`, `integrated-code-qa`, `web-pairing`, `tables-browser`, `onboarding-postgres`, `database-timezone-postgres (UTC)`, `database-timezone-postgres (Africa/Cairo)`, and `dev-launchers`; individual job links and conclusions remain on PR #110. Phase 4 is complete; merge does not imply deployment. The historical validation, failures and limitations below are unchanged.
+
 ## Phase 4.3 closure and base
 
 PR [#109](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/109) was checked at exact head `5084ef53d94ceab439f07eb6990cc98d327ee3d5`: all 11 reported checks were completed successfully. It was marked ready and merged using `gh pr merge 109 --merge --match-head-commit 5084ef53d94ceab439f07eb6990cc98d327ee3d5`. The PR merge commit and `main` were both verified as `6a092a862da9a4b8bd503212d0d3da15b401a35b`; the merge commit has the approved head as its second parent. Merge does not imply deployment.

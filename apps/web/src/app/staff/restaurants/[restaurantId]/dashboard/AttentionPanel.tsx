@@ -46,7 +46,7 @@ const TONE: Record<AttentionTone, { row: string; icon: string; number: string; c
  * exactly where it can be dealt with. This is the focal point of the page, so
  * it is the loudest thing on it; when there is nothing it says so calmly.
  */
-export function AttentionPanel({ items, loading }: { items: AttentionItem[]; loading: boolean }) {
+export function AttentionPanel({ items, loading, incomplete = false }: { items: AttentionItem[]; loading: boolean; incomplete?: boolean }) {
   const { t } = useStaffI18n();
 
   return (
@@ -55,9 +55,9 @@ export function AttentionPanel({ items, loading }: { items: AttentionItem[]; loa
         {t('ops.attention.title')}
       </h2>
 
-      {loading ? (
+      {loading && items.length === 0 ? (
         <div className="h-[84px] animate-pulse rounded-xl border border-border bg-muted/50" aria-hidden="true" />
-      ) : items.length === 0 ? (
+      ) : items.length === 0 ? incomplete ? null : (
         <div className="flex items-center gap-4 rounded-xl border border-success/30 bg-success-soft/50 px-5 py-4">
           <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-success-soft text-success">
             <IconCheckCircle className="h-6 w-6" />

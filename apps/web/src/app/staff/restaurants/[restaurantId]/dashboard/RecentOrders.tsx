@@ -28,6 +28,7 @@ export function latestOrders(orders: OrderListItem[]): OrderListItem[] {
 export function RecentOrders({
   orders,
   loading,
+  failed = false,
   now,
   ordersHref,
   showMoney,
@@ -35,6 +36,7 @@ export function RecentOrders({
   /** Already limited by `latestOrders`. */
   orders: OrderListItem[];
   loading: boolean;
+  failed?: boolean;
   now: number;
   ordersHref: string;
   showMoney: boolean;
@@ -56,8 +58,9 @@ export function RecentOrders({
         </Link>
       </div>
 
-      {loading ? (
-        <div className="flex flex-col gap-2" aria-hidden="true">
+      {failed && orders.length === 0 ? null : loading ? (
+        <div className="flex flex-col gap-2" role="status">
+          <p className="text-sm text-muted-foreground">{t('ops.source.loading', { source: t('ops.source.orders') })}</p>
           {[0, 1, 2].map((index) => (
             <div key={index} className="h-[60px] animate-pulse rounded-xl border border-border bg-muted/50" />
           ))}
@@ -83,8 +86,8 @@ export function RecentOrders({
                     : `${ordersHref}?order=${encodeURIComponent(order.id)}`}
                   className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-border bg-card px-4 py-3 shadow-sm outline-none transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <span className="w-16 flex-shrink-0 text-sm font-medium text-muted-foreground" dir="auto">
-                    {age(order.createdAt)}
+                  <span className="flex-shrink-0 text-sm font-medium text-muted-foreground" dir="auto">
+                    {t('ops.recent.createdAge', { age: age(order.createdAt) })}
                   </span>
                   <OrderTypeBadge type={order.type} />
                   <span className="min-w-0 flex-1 basis-24 truncate text-base font-semibold text-foreground" dir="auto">
