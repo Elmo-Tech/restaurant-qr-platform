@@ -47,7 +47,7 @@ function Delta({
 
 function Kpi({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 rounded-xl border border-border bg-card p-4 shadow-sm">
+    <div className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-card p-4 shadow-sm">
       <p className="text-sm font-medium text-muted-foreground" title={hint}>
         {label}
       </p>
@@ -97,6 +97,7 @@ export function PeriodNumbers({
           options={rangeOptions}
           value={range}
           onChange={onRangeChange}
+          size="lg"
         />
       </div>
 
@@ -104,13 +105,13 @@ export function PeriodNumbers({
         <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" role="status">
           <p className="col-span-full text-sm text-muted-foreground">{t('ops.source.loading', { source: t('ops.source.metrics') })}</p>
           {[0, 1, 2, 3].map((index) => (
-            <div key={index} className="h-[104px] animate-pulse rounded-xl border border-border bg-muted/50" />
+            <div key={index} className="h-[104px] animate-pulse motion-reduce:animate-none rounded-xl border border-border bg-muted/50" />
           ))}
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <Kpi label={t('ops.kpi.orders')}>
-            <p className="text-3xl font-bold text-foreground">{metrics.kpis.totalOrders}</p>
+            <p className="text-2xl font-bold text-foreground [overflow-wrap:anywhere] sm:text-3xl">{metrics.kpis.totalOrders}</p>
             <Delta
               current={metrics.kpis.totalOrders}
               previous={previous ? previous.kpis.totalOrders : null}
@@ -118,10 +119,10 @@ export function PeriodNumbers({
             />
           </Kpi>
           <Kpi label={t('ops.kpi.value')} hint={t('ops.kpi.valueHint')}>
-            <p className="text-3xl font-bold text-foreground">
-              <bdi dir="ltr" className="whitespace-nowrap">
+            <p className="text-2xl font-bold text-foreground [overflow-wrap:anywhere] sm:text-3xl">
+              <bdi dir="ltr">
                 {metrics.kpis.revenue}{' '}
-                <span className="text-sm font-medium text-muted-foreground">{currencyCode}</span>
+                <span className="whitespace-nowrap text-sm font-medium text-muted-foreground">{currencyCode}</span>
               </bdi>
             </p>
             <Delta
@@ -131,10 +132,10 @@ export function PeriodNumbers({
             />
           </Kpi>
           <Kpi label={t('ops.kpi.average')}>
-            <p className="text-3xl font-bold text-foreground">
-              <bdi dir="ltr" className="whitespace-nowrap">
+            <p className="text-2xl font-bold text-foreground [overflow-wrap:anywhere] sm:text-3xl">
+              <bdi dir="ltr">
                 {metrics.kpis.averageOrderValue}{' '}
-                <span className="text-sm font-medium text-muted-foreground">{currencyCode}</span>
+                <span className="whitespace-nowrap text-sm font-medium text-muted-foreground">{currencyCode}</span>
               </bdi>
             </p>
             <Delta
@@ -144,7 +145,7 @@ export function PeriodNumbers({
             />
           </Kpi>
           <Kpi label={t('ops.kpi.active')}>
-            <p className="text-3xl font-bold text-foreground">{metrics.kpis.activeOrders}</p>
+            <p className="text-2xl font-bold text-foreground [overflow-wrap:anywhere] sm:text-3xl">{metrics.kpis.activeOrders}</p>
             <p className="h-5" aria-hidden="true" />
           </Kpi>
         </div>

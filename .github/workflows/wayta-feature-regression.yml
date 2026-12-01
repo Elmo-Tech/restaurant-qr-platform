@@ -109,6 +109,12 @@ jobs:
           apps/web/src/lib/dashboard/d2-*.test.mjs
           apps/web/src/lib/staff/orders-priority-queue.contract.test.mjs
 
+      - name: Dashboard D3 adaptive layout rules and setup source recovery
+        run: >-
+          node --experimental-strip-types --test
+          apps/web/src/lib/dashboard/d3-*.test.mjs
+          apps/web/src/lib/staff/setup-d1-source.test.mjs
+
       - name: Tables session recovery and branch safety (T1)
         run: >-
           node --experimental-strip-types --test
@@ -398,6 +404,12 @@ jobs:
         env:
           K2_SKIP_BROWSER_INSTALL: '1'
           K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/dashboard-d2
+        run: bash apps/web/e2e/kitchen-k2/run.sh
+      - name: Dashboard D3 responsive and accessibility
+        if: ${{ !cancelled() }}
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+          K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/dashboard-d3
         run: bash apps/web/e2e/kitchen-k2/run.sh
       - name: Keep the browser run logs, traces and RTL / LTR screenshots
         if: always()

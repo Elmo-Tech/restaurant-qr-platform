@@ -70,7 +70,7 @@ export function QuickActions({
       {actions.map((action) => {
         if (action.key === 'kitchen' && action.href) {
           return (
-            <Button key="kitchen" asChild variant="secondary" className="h-11 px-4">
+            <Button key="kitchen" asChild variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-4 py-2 text-start">
               <Link href={action.href}>
                 <IconKitchen />
                 {t('ops.actions.kitchen')}
@@ -80,7 +80,7 @@ export function QuickActions({
         }
         if (action.key === 'soldOut' && onSoldOut) {
           return (
-            <Button key="soldOut" type="button" variant="secondary" className="h-11 px-4" onClick={onSoldOut}>
+            <Button key="soldOut" type="button" variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-4 py-2 text-start" onClick={onSoldOut}>
               <IconBan />
               {t('ops.actions.soldOut')}
             </Button>
@@ -88,7 +88,7 @@ export function QuickActions({
         }
         if (action.key === 'tables' && action.href) {
           return (
-            <Button key="tables" asChild variant="secondary" className="h-11 px-4">
+            <Button key="tables" asChild variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-4 py-2 text-start">
               <Link href={action.href}>
                 <IconTable />
                 {t('ops.actions.tables')}
@@ -98,7 +98,7 @@ export function QuickActions({
         }
         if (action.key === 'copyLink') {
           return (
-            <Button key="copyLink" type="button" variant="secondary" className="h-11 px-4" onClick={() => void copyLink()}>
+            <Button key="copyLink" type="button" variant="secondary" className="h-auto min-h-11 max-w-full whitespace-normal px-4 py-2 text-start" onClick={() => void copyLink()}>
               {copyState === 'copied' ? <IconCheckCircle /> : <IconCopy />}
               <span role="status" aria-live="polite">
                 {copyState === 'copied'

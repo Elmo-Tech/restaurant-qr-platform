@@ -32,7 +32,9 @@ test('initial failure, successful retry, stale refresh and denial are distinct',
   }
 });
 
-test('bounded single-flight read aborts and cannot publish its late result', async () => {
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+test('bounded single-flight read aborts, ends its visible reading at the deadline and cannot publish its late result', async () => {
   let resolve;
   let calls = 0;
   let signal;
@@ -43,13 +45,124 @@ test('bounded single-flight read aborts and cannot publish its late result', asy
   await first;
   assert.equal(signal.aborted, true);
   assert.equal(s.last().status, 'failure');
-  assert.equal(s.updates.at(-1).reading, true);
+  assert.equal(s.updates.at(-1).reading, false, 'a timed-out read is not shown as refreshing forever');
+  resolve({ enrolled: true });
+  await sleep(5);
+  assert.equal(s.last().status, 'failure');
+  assert.equal(calls, 1, 'a settle with no queued retry starts nothing');
+});
+
+test('a never-settling timed-out transport: Retry is bounded, the failure stays explicit, reads never overlap', async () => {
+  let calls = 0;
+  const s = setup(() => { calls++; return new Promise(() => {}); }, 20);
+  await s.source.refresh();
+  const failure = s.last();
+  assert.equal(failure.status, 'failure');
+  assert.equal(s.updates.at(-1).reading, false);
+  await s.source.refresh();
+  assert.equal(s.updates.at(-1).reading, true, 'Retry gives visible, bounded feedback');
   await s.source.refresh();
   assert.equal(calls, 1);
-  resolve({ enrolled: true });
-  await Promise.resolve();
-  assert.equal(s.last().status, 'failure');
+  await sleep(60);
   assert.equal(s.updates.at(-1).reading, false);
+  assert.equal(s.last(), failure);
+  assert.equal(calls, 1);
+  await s.source.refresh();
+  assert.equal(s.updates.at(-1).reading, true);
+  await sleep(60);
+  assert.equal(s.updates.at(-1).reading, false);
+  assert.equal(calls, 1);
+});
+
+test('a never-settling refresh after a success stays stale with its last success, not refreshing', async () => {
+  let calls = 0;
+  const s = setup(() => (++calls === 1 ? Promise.resolve({ enrolled: true }) : new Promise(() => {})), 20);
+  await s.source.refresh();
+  const at = s.last().lastSuccess;
+  await s.source.refresh();
+  const stale = s.last();
+  assert.equal(stale.status, 'stale');
+  assert.deepEqual([stale.data, stale.lastSuccess], [{ enrolled: true }, at]);
+  assert.equal(s.updates.at(-1).reading, false);
+  await s.source.refresh();
+  assert.equal(s.updates.at(-1).reading, true);
+  await sleep(60);
+  assert.equal(s.updates.at(-1).reading, false);
+  assert.equal(s.last(), stale);
+  assert.equal(calls, 2);
+});
+
+test('a Retry queued behind a stuck transport runs once when it settles inside the window; after the drop nothing starts', async () => {
+  const resolvers = [];
+  const s = setup(() => new Promise((done) => { resolvers.push(done); }), 40);
+  await s.source.refresh();
+  await s.source.refresh();
+  await s.source.refresh();
+  resolvers[0]({ enrolled: true });
+  await sleep(5);
+  assert.equal(resolvers.length, 2, 'exactly one retry ran');
+  resolvers[1]({ enrolled: false });
+  await sleep(5);
+  assert.equal(s.last().status, 'success');
+  assert.equal(s.updates.at(-1).reading, false);
+  // After the window closes a late settle starts nothing, and a later explicit Retry performs a real read.
+  const t = setup(() => new Promise((done) => { resolvers.push(done); }), 15);
+  const before = resolvers.length;
+  await t.source.refresh();
+  await t.source.refresh();
+  await sleep(40);
+  assert.equal(t.updates.at(-1).reading, false);
+  resolvers[before]({ enrolled: true });
+  await sleep(5);
+  assert.equal(resolvers.length, before + 1);
+  const count = t.updates.length;
+  await sleep(5);
+  assert.equal(t.updates.length, count);
+  const retry = t.source.refresh();
+  assert.equal(resolvers.length, before + 2);
+  resolvers[before + 1]({ enrolled: true });
+  await retry;
+  assert.equal(t.last().status, 'success');
+});
+
+test('mutation barrier and denied-write latch hold with a stuck transport; reads still never overlap', async () => {
+  let calls = 0;
+  const s = setup(() => { calls++; return new Promise(() => {}); }, 20);
+  await s.source.refresh();
+  assert.equal(s.last().status, 'failure');
+  const token = s.source.beginMutation();
+  assert.notEqual(token, null);
+  assert.equal(s.source.beginMutation(), null, 'one mutation at a time');
+  await s.source.refresh();
+  await s.source.refresh();
+  assert.equal(calls, 1, 'a read during a mutation is only queued');
+  s.source.confirm({ hidden: true }, token);
+  const confirmed = s.last();
+  assert.deepEqual([confirmed.status, confirmed.data], ['success', { hidden: true }]);
+  await sleep(10);
+  // The queued read now waits behind the stuck transport, bounded, and never overwrites the confirmed result.
+  await sleep(60);
+  assert.equal(calls, 1);
+  assert.equal(s.updates.at(-1).reading, false);
+  assert.deepEqual(s.last().data, { hidden: true });
+  const second = s.source.beginMutation();
+  s.source.failMutation(Object.assign(new Error('denied'), { status: 403 }), second);
+  assert.equal(s.updates.at(-1).mutationDenied, true);
+  await s.source.refresh();
+  await sleep(60);
+  assert.equal(s.updates.at(-1).mutationDenied, true, 'the latch survives bounded retries');
+  assert.equal(s.source.beginMutation(), null);
+  assert.equal(calls, 1);
+});
+
+test('disposing clears a pending Retry timer so nothing publishes afterwards', async () => {
+  const s = setup(() => new Promise(() => {}), 20);
+  await s.source.refresh();
+  await s.source.refresh();
+  s.source.dispose();
+  const count = s.updates.length;
+  await sleep(60);
+  assert.equal(s.updates.length, count);
 });
 
 test('scope disposal aborts and discards late responses', async () => {
