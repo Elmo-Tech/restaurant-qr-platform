@@ -84,12 +84,12 @@ export function Analysis({
             <ol className="flex flex-col gap-4">
               {metrics.topProducts.map((row, index) => (
                 <li key={row.productId} className="flex flex-col gap-1.5">
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-accent text-xs font-bold text-accent-foreground">
                       {index + 1}
                     </span>
                     <span
-                      className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+                      className="line-clamp-2 min-w-0 flex-1 basis-32 text-sm font-medium text-foreground [overflow-wrap:anywhere]"
                       dir="auto"
                     >
                       {row.name}
@@ -103,7 +103,7 @@ export function Analysis({
                     </span>
                     <bdi
                       dir="ltr"
-                      className="w-24 flex-shrink-0 text-end text-sm font-semibold text-foreground"
+                      className="ms-auto min-w-[min(6rem,100%)] max-w-full flex-shrink-0 text-end text-sm font-semibold text-foreground [overflow-wrap:anywhere]"
                     >
                       {row.amount} {currencyCode}
                     </bdi>
@@ -222,12 +222,12 @@ function ShareRow({
 }) {
   return (
     <li className="flex flex-col gap-1.5">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="text-sm font-medium text-foreground">{label}</span>
-        <span className="flex items-baseline gap-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <span className="min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere]">{label}</span>
+        <span className="flex min-w-min flex-wrap items-baseline justify-end gap-x-3">
           <span className="text-base font-bold text-foreground">{value}</span>
           {detail ? (
-            <bdi dir="ltr" className="w-24 text-end text-sm text-muted-foreground">
+            <bdi dir="ltr" className="min-w-[min(6rem,100%)] text-end text-sm text-muted-foreground [overflow-wrap:anywhere]">
               {detail}
             </bdi>
           ) : null}
@@ -324,6 +324,10 @@ function TrendChart({
   }));
 
   const axisTick = { fontSize: 12, fill: 'var(--color-muted-foreground)' };
+  // 12000000 -> "12M": a full-width figure is wider than the axis and loses its leading digits. Latin digits, like
+  // every other figure on this screen, and the plot stays left-to-right.
+  const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+  const formatTick = (value: number) => compact.format(value);
   const tooltipStyle = { borderRadius: 8, borderColor: 'var(--color-border)', fontSize: 12 };
   const useArea = metric === 'value' && !singleDay;
 
@@ -347,7 +351,7 @@ function TrendChart({
               interval="preserveStartEnd"
               minTickGap={28}
             />
-            <YAxis tick={axisTick} axisLine={false} tickLine={false} width={44} />
+            <YAxis tick={axisTick} axisLine={false} tickLine={false} width={48} tickFormatter={formatTick} />
             <Tooltip
               formatter={(value) => [`${Number(value).toFixed(2)} ${currencyCode}`, '']}
               contentStyle={tooltipStyle}
@@ -375,8 +379,9 @@ function TrendChart({
               tick={axisTick}
               axisLine={false}
               tickLine={false}
-              width={44}
+              width={48}
               allowDecimals={metric === 'value'}
+              tickFormatter={formatTick}
             />
             <Tooltip
               formatter={(value) => [

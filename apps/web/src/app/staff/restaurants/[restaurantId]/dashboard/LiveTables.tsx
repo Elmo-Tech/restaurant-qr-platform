@@ -72,7 +72,7 @@ export function LiveTables({
         {tablesHref ? (
           <Link
             href={tablesHref}
-            className="rounded-md px-2 py-1 text-sm font-semibold text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center rounded-md px-2 py-1 text-sm font-semibold text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
           >
             {t('ops.tables.viewAll')}
           </Link>
@@ -83,7 +83,7 @@ export function LiveTables({
         <div className="flex flex-col gap-2" role="status">
           <p className="text-sm text-muted-foreground">{t('ops.source.loading', { source: t('ops.source.board') })}</p>
           {[0, 1].map((index) => (
-            <div key={index} className="h-[60px] animate-pulse rounded-xl border border-border bg-muted/50" />
+            <div key={index} className="h-[60px] animate-pulse motion-reduce:animate-none rounded-xl border border-border bg-muted/50" />
           ))}
         </div>
       ) : visible.length === 0 ? (
@@ -108,17 +108,17 @@ export function LiveTables({
             const content = (
               <>
                 <span className="min-w-0 flex-1 basis-32">
-                  <span className="block truncate text-base font-bold text-foreground" dir="auto">
+                  <span className="block text-base font-bold text-foreground [overflow-wrap:anywhere]" dir="auto">
                     {t('orders.card.table', { number: row.table.tableNumber })}
                   </span>
                   {showBranch ? (
-                    <span className="block truncate text-sm text-muted-foreground">
+                    <span className="line-clamp-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">
                       {branch ? localizedName(branch, locale) : row.branch.name}
                     </span>
                   ) : null}
                 </span>
                 <span
-                  className={`inline-flex flex-shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                  className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold [overflow-wrap:anywhere] ${
                     pending ? 'bg-warning-soft text-warning' : 'bg-info-soft text-info'
                   }`}
                 >
@@ -136,7 +136,7 @@ export function LiveTables({
                   {tp('sessions.card.orders', session.orderCount)}
                 </span>
                 {showMoney && session.orderCount > 0 ? (
-                  <span className="flex-shrink-0 text-end text-sm font-bold text-foreground">
+                  <span className="min-w-0 max-w-full text-end text-sm font-bold text-foreground [overflow-wrap:anywhere]">
                     <Money amount={session.totals.acceptedTotal} currency={session.currencyCode} />
                   </span>
                 ) : null}

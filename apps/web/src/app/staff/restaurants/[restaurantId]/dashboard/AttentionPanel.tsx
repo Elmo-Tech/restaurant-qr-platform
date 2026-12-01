@@ -57,7 +57,7 @@ export function AttentionPanel({ items, loading, incomplete = false }: { items: 
       </h2>
 
       {loading && items.length === 0 ? (
-        <div className="h-[84px] animate-pulse rounded-xl border border-border bg-muted/50" aria-hidden="true" />
+        <div className="h-[84px] animate-pulse motion-reduce:animate-none rounded-xl border border-border bg-muted/50" aria-hidden="true" />
       ) : items.length === 0 ? incomplete ? null : (
         <div className="flex items-center gap-4 rounded-xl border border-success/30 bg-success-soft/50 px-5 py-4">
           <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-success-soft text-success">
@@ -69,7 +69,7 @@ export function AttentionPanel({ items, loading, incomplete = false }: { items: 
           </div>
         </div>
       ) : (
-        <ul className={`grid grid-cols-1 gap-3 ${items.length > 1 ? 'lg:grid-cols-2' : ''}`}>
+        <ul className={`grid grid-cols-1 gap-3 ${items.length > 1 ? 'lg:grid-cols-2 lg:[&>li:last-child:nth-child(odd)]:col-span-2' : ''}`}>
           {items.map((item) => {
             const tone = TONE[item.tone];
             const body = (
@@ -80,13 +80,13 @@ export function AttentionPanel({ items, loading, incomplete = false }: { items: 
                   {item.icon}
                 </span>
                 {item.count !== undefined ? (
-                  <span className={`min-w-[2ch] text-center text-4xl font-bold leading-none ${tone.number}`}>
+                  <span className={`min-w-[2ch] max-w-full text-center text-3xl font-bold leading-none [overflow-wrap:anywhere] sm:text-4xl ${tone.number}`}>
                     {item.count}
                   </span>
                 ) : null}
                 <div className="min-w-0 flex-1 basis-40">
-                  <p className="text-base font-semibold text-foreground">{item.title}</p>
-                  {item.hint ? <p className="mt-0.5 text-sm text-muted-foreground">{item.hint}</p> : null}
+                  <p className="text-base font-semibold text-foreground [overflow-wrap:anywhere]">{item.title}</p>
+                  {item.hint ? <p className="mt-0.5 text-sm text-muted-foreground [overflow-wrap:anywhere]">{item.hint}</p> : null}
                 </div>
                 {item.href ? (
                   <span

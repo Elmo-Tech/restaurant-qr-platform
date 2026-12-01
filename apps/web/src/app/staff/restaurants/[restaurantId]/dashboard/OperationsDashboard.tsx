@@ -13,6 +13,7 @@ import { previousPeriod } from '../../../../../lib/dashboard/range';
 import type { DashboardAccess } from '../../../../../lib/dashboard/access';
 import { buildActionQueue, buildQuickActions, type ActionQueueItem } from '../../../../../lib/dashboard/action-queue';
 import { authorizedScopeBranch, dashboardDestinations } from '../../../../../lib/dashboard/destinations';
+import { liveSectionsGrid } from '../../../../../lib/dashboard/layout';
 import { useNow } from '../../../../../lib/table-sessions/use-now';
 import * as settingsApi from '../../../../../lib/settings/api';
 import type { AuthContextBranch } from '../../../../../lib/auth/types';
@@ -249,13 +250,13 @@ export function OperationsDashboard({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="-mt-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="-mt-3 flex items-center justify-between gap-3">
         {branches.length > 1 ? (
           <select
             value={scope}
             onChange={(event) => changeScope(event.target.value)}
             aria-label={t('orders.filter.branch')}
-            className="h-10 rounded-md border border-border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-ring"
+            className="h-11 min-w-0 max-w-full flex-1 rounded-md border border-border bg-card px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-ring sm:max-w-sm sm:flex-initial lg:h-10"
           >
             <option value={ALL_BRANCHES}>{t('orders.filter.allBranches')}</option>
             {branches.map((branch) => (
@@ -274,10 +275,11 @@ export function OperationsDashboard({
             size="icon"
             aria-label={t('ops.refresh')}
             title={t('ops.refresh')}
+            className="max-lg:h-11 max-lg:w-11"
             disabled={refreshing}
             onClick={() => void refresh()}
           >
-            <IconRefresh className={refreshing ? 'animate-spin' : undefined} />
+            <IconRefresh className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
           </Button>
         </div>
       </div>
@@ -293,11 +295,11 @@ export function OperationsDashboard({
 
       {sources.map((source) => source.state.status === 'failure' || source.state.status === 'stale' ? (
         <Alert variant="error" key={source.name}>
-          <div className="flex items-center justify-between gap-4">
-            <span>{source.state.status === 'stale'
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <span className="min-w-0 [overflow-wrap:anywhere]">{source.state.status === 'stale'
               ? t('ops.source.stale', { source: t(`ops.source.${source.name}`), time: formatDateTime(new Date(source.state.lastSuccess)) })
               : t('ops.source.failure', { source: t(`ops.source.${source.name}`) })}</span>
-            <Button variant="secondary" className="px-2 py-1 text-xs" disabled={source.busy} onClick={source.refresh}>
+            <Button variant="secondary" className="px-3 py-1 text-xs max-lg:min-h-11" disabled={source.busy} onClick={source.refresh}>
               {t('common.retry')}
             </Button>
           </div>
@@ -355,7 +357,7 @@ export function OperationsDashboard({
 
 
       {access.sessions || access.orders ? (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <div className={liveSectionsGrid(access.sessions, access.orders)}>
           {access.sessions ? (
             <LiveTables
               rows={activeRows}

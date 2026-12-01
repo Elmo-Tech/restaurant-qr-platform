@@ -5,19 +5,20 @@ import type { ReactNode } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import type { GenericQr } from '../../../../../lib/qr/api';
 import { Switch } from '../../../../../components/ui/Switch';
+import { tileLayout } from '../../../../../lib/dashboard/layout';
 import { IconBag, IconQr, IconTable, IconTruck } from '../../../../../components/staff/icons';
 
 type OrderType = 'pickup' | 'delivery' | 'table';
 
-const TILE = 'flex min-w-0 items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm';
+const TILE = 'flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-4 py-3 shadow-sm';
 
 /** A status tile; with `href` the whole tile is the link (no cramped "Manage" text beside the label). */
-function Tile({ children, href }: { children: ReactNode; href?: string | null }) {
+function Tile({ children, href, className = '' }: { children: ReactNode; href?: string | null; className?: string }) {
   if (href) {
     return (
       <Link
         href={href}
-        className={`${TILE} outline-none transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-ring`}
+        className={`${TILE} ${className} outline-none transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-ring`}
       >
         {children}
         <span aria-hidden="true" className="flex-shrink-0 text-muted-foreground rtl:rotate-180">
@@ -26,7 +27,7 @@ function Tile({ children, href }: { children: ReactNode; href?: string | null })
       </Link>
     );
   }
-  return <div className={TILE}>{children}</div>;
+  return <div className={`${TILE} ${className}`}>{children}</div>;
 }
 
 function Medallion({ on, children }: { on: boolean; children: ReactNode }) {
@@ -113,6 +114,7 @@ export function StatusStrip({
       : []),
   ];
 
+  const tiles = tileLayout(switches.length + 1 + (openSessions !== null ? 1 : 0));
   const qrState = qr === undefined ? qrAvailability : qr === null ? 'none' : qr.status === 'ACTIVE' ? 'active' : 'inactive';
 
   return (
@@ -128,11 +130,11 @@ export function StatusStrip({
       </div>
 
       <p className="text-sm text-muted-foreground">{t('ops.status.scope')}</p>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {switches.map((entry) => (
-          <Tile key={entry.type}>
+      <div className={tiles.grid}>
+        {switches.map((entry, index) => (
+          <Tile key={entry.type} className={tiles.span(index)}>
             <Medallion on={entry.enabled}>{entry.icon}</Medallion>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-24">
               <p className="truncate text-base font-semibold text-foreground">{entry.label}</p>
               <p
                 className={`text-sm font-medium ${entry.enabled ? 'text-success' : 'text-muted-foreground'}`}
@@ -149,11 +151,11 @@ export function StatusStrip({
           </Tile>
         ))}
 
-        <Tile href={qrSettingsHref}>
+        <Tile href={qrSettingsHref} className={tiles.span(switches.length)}>
           <Medallion on={qrState === 'active'}>
             <IconQr />
           </Medallion>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 basis-24">
             <p className="truncate text-base font-semibold text-foreground">{t('ops.status.qr')}</p>
             <p
               className={`text-sm font-medium ${
@@ -170,11 +172,11 @@ export function StatusStrip({
         </Tile>
 
         {openSessions !== null ? (
-          <Tile href={tablesHref}>
+          <Tile href={tablesHref} className={tiles.span(switches.length + 1)}>
             <Medallion on={openSessions > 0}>
               <IconTable />
             </Medallion>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-24">
               <p className="truncate text-base font-semibold text-foreground">
                 {t('ops.status.sessions')}
               </p>

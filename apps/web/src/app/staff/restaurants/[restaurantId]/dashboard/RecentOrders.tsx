@@ -55,7 +55,7 @@ export function RecentOrders({
         </h2>
         <Link
           href={ordersHref}
-          className="rounded-md px-2 py-1 text-sm font-semibold text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex items-center rounded-md px-2 py-1 text-sm font-semibold text-primary outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
         >
           {t('ops.recent.viewAll')}
         </Link>
@@ -65,7 +65,7 @@ export function RecentOrders({
         <div className="flex flex-col gap-2" role="status">
           <p className="text-sm text-muted-foreground">{t('ops.source.loading', { source: t('ops.source.orders') })}</p>
           {[0, 1, 2].map((index) => (
-            <div key={index} className="h-[60px] animate-pulse rounded-xl border border-border bg-muted/50" />
+            <div key={index} className="h-[60px] animate-pulse motion-reduce:animate-none rounded-xl border border-border bg-muted/50" />
           ))}
         </div>
       ) : orders.length === 0 ? (
@@ -91,12 +91,12 @@ export function RecentOrders({
                     {t('ops.recent.createdAge', { age: age(order.createdAt) })}
                   </span>
                   <OrderTypeBadge type={order.type} />
-                  <span className="min-w-0 flex-1 basis-24 truncate text-base font-semibold text-foreground" dir="auto">
+                  <span className="line-clamp-2 min-w-0 flex-1 basis-24 text-base font-semibold text-foreground [overflow-wrap:anywhere]" dir="auto">
                     {where}
                   </span>
                   <StatusBadge status={order.status} type={order.type} />
                   {showMoney ? (
-                    <span className="flex-shrink-0 text-end text-sm font-bold text-foreground">
+                    <span className="min-w-0 max-w-full text-end text-sm font-bold text-foreground [overflow-wrap:anywhere]">
                       <Money amount={order.totalAmount} currency={order.currencyCode} />
                     </span>
                   ) : null}

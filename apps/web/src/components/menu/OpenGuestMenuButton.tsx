@@ -41,12 +41,12 @@ export function OpenGuestMenuButton({
 
   if (link.status === 'ready') {
     return (
-      <div className="relative inline-flex">
+      <div className="relative inline-flex max-w-full">
         <Button
           asChild
           variant={variant}
           title={compactOnPhone ? t('guestMenu.openMenu') : undefined}
-          className={`rounded-e-none font-semibold ${compactOnPhone ? 'max-sm:w-11 max-sm:px-0' : ''}`}
+          className={`h-auto min-h-10 min-w-0 whitespace-normal rounded-e-none py-1.5 text-start font-semibold ${compactOnPhone ? 'max-sm:w-11 max-sm:px-0' : ''}`}
         >
           <a
             href={link.url ?? undefined}
@@ -70,7 +70,7 @@ export function OpenGuestMenuButton({
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
           onClick={() => setOpen((current) => !current)}
-          className={`w-10 rounded-s-none px-0 ${
+          className={`h-auto min-h-10 w-10 flex-shrink-0 rounded-s-none px-0 ${
             variant === 'primary' ? 'border-s border-primary-foreground/30' : 'border-s-0'
           }`}
         >
