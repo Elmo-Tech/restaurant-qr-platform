@@ -36,13 +36,13 @@ test.describe('product list and context', () => {
     await expect(h.row(page, 'Spicy Chicken Burger')).toContainText('95.50 EGP');
     await expect(h.row(page, 'Classic Burger')).toContainText('120.00 EGP');
     await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.badge.featured'));
-    // INACTIVE and SOLD_OUT are different facts: hidden shows the Inactive badge and stays "Available"; sold out is the switch.
-    await expect(h.row(page, 'Veggie Burger')).toContainText(msg('en', 'common.inactive'));
+    // INACTIVE and SOLD_OUT are different facts: hidden says "Hidden from guest menu" and stays "Available"; sold out is the switch.
+    await expect(h.row(page, 'Veggie Burger')).toContainText(msg('en', 'menu.products.state.hidden'));
     await expect(h.availabilitySwitch(page, 'Veggie Burger')).toHaveAttribute('aria-checked', 'true');
-    await expect(h.row(page, 'Double Smash')).toContainText(msg('en', 'menu.badge.soldOut'));
+    await expect(h.row(page, 'Double Smash')).toContainText(msg('en', 'menu.products.state.soldOut'));
     await expect(h.availabilitySwitch(page, 'Double Smash')).toHaveAttribute('aria-checked', 'false');
     await expect(h.availabilitySwitch(page, 'Classic Burger')).toHaveAttribute('aria-checked', 'true');
-    await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.badge.available'));
+    await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.products.state.available'));
     // The other category's product is not listed.
     await expect(h.row(page, 'Mint Lemonade')).toHaveCount(0);
   });

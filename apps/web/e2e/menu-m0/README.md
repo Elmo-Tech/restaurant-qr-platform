@@ -34,6 +34,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `permissions.spec.cjs` | `menu.view` only, Branch-scoped `menu.manage`, full scope, Menu Import entry gating, editor-route guards, suspended / unauthenticated / session-error, mid-session permission loss. |
 | `states.spec.cjs` | No menu, no category, no products, no match, loading, API failure + Retry, offline. |
 | `safe-save.spec.cjs` | **Phase 6A-1**: concurrent availability is never reverted, PATCH carries only changed fields, no-op writes are not sent, the dirty indicator through every transition, failed / partial saves keep unsaved edits, duplicate submits and late responses, the unsaved-navigation guard, save-mode labels, staged Smart Image Matching in the edit save; **review fixes**: a delayed product response never overwrites a newer size-derived price or its baseline, a Save clicked while a size write (or the reload that follows a failed write / delete) runs waits for it, size edits stay immediate, and a confirmed server `null` image is never replaced by an older path. |
+| `list-states.spec.cjs` | **Phase 6A-2**: plain-language hidden / sold out / available (EN + AR, independent facts, no enum names), read-only honesty (static indicators + note, view-only and Branch-scoped), per-product availability locks (slow / failed / double-tap, confirmed state kept through the refresh) that belong to the workspace and survive category / All-products navigation (returning to the same product, independent writes, failure after navigation, a late older list response), All-products empty copy, no-match + Clear filters, why reordering is unavailable (All view, filters), long Latin / Arabic / unbroken names wrapping and 44px touch targets at 320 / 390 / 768 / 1365 px in LTR and RTL. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -42,7 +43,6 @@ These assert what production does now. A later phase that changes them must upda
 
 - A new product is created `ACTIVE` / `AVAILABLE` at `0.00` (`create.spec.cjs`) — Phase 6B-1 / 6B-4 (INACTIVE-first).
 - Returning from the editor restores the category the product belongs to (`list.spec.cjs`) — Phase 6A-4 extends this to the All view and filters.
-- A view-only member has disabled switches and no edit pencil (`permissions.spec.cjs`) — Phase 6A-2 changes the presentation.
 
 ## Changed by Phase 6A-1 (editor save), on purpose
 
@@ -52,12 +52,21 @@ Four 6A-0 assertions described behaviour 6A-1 replaces. Each keeps its outcome a
 - *a category deleted while editing* / *a permission refusal on save*: used to click Save on an untouched form; a Save with nothing changed no longer sends a request, so each now changes the price first.
 - *the product price follows the cheapest size*: used to assert Save re-sent `basePrice`; the Backend already stored the derived price when the size was written, so Save now reports "No changes to save" and a later Save sends only what changed.
 
+## Changed by Phase 6A-2 (list states and copy), on purpose
+
+Only assertions whose behaviour 6A-2 replaces were changed:
+
+- *view-only member*: used to assert **disabled switches**; now asserts **no switch at all**, a static status indicator per row, and the read-only note (`permissions.spec.cjs`). "Clicking a disabled switch sends nothing" became "there is no switch, and tapping the static status sends nothing".
+- *hidden product*: used to look for the generic "Inactive" badge; now looks for "Hidden from guest menu" (`list.spec.cjs`, `availability.spec.cjs`). The availability wording assertions (`menu.badge.*`) now point at the list's own keys (`menu.products.state.*`).
+- `helpers.cjs` `rows` now selects `li[data-product-row]` instead of "a list item that contains a switch" (a read-only row has no switch).
+- The 6A-0 note that tap-target sizes were "deliberately not asserted" in `responsive.spec.cjs` now refers to the editor only.
+
 ## Not asserted (known gaps, owned by later PRs)
 
 Asserting them would pin a defect or block its fix.
 
 - Retrying a create after an *uncertain* failure resubmits and can duplicate (no idempotency) — 6B.
-- Tap-target sizes, sticky Save placement on phones, per-row availability lock — 6A-2 / 6A-5.
+- Tap-target sizes of the editor and sticky Save placement on phones — 6A-5 (the list's tap targets and the per-row availability lock are asserted since 6A-2).
 - Browser Back / Forward inside the app while work is unsaved (the App Router cannot veto a history traversal) — not intercepted; only unload and link clicks are.
 - Real concurrency control: two people editing the *same* field still last-write-wins — Phase 6B.
 - Reorder overlap and `ORDER_MISMATCH` handling beyond "reload and tell the user" — 6A-7.
@@ -119,3 +128,29 @@ Second review round: the size-derived price is now applied against the latest co
 | the size price is read when the save starts instead of when it is applied | 4 failures (generic + availability, availability only, staged image, delayed answer) |
 
 Known limitation: the Save wait covers size writes and the reload that follows them. A size write started *after* a header Save has begun is not queued behind it (it stays immediate); the stale-answer rule above covers that overlap.
+
+## Mutation check for Phase 6A-2 (recorded 2026-12-02, Node 24.23.0)
+
+Each defect was reintroduced in `apps/web/src` one at a time, the matching `list-states` / `permissions` tests were run, and the source was restored byte for byte.
+
+| Defect reintroduced | Caught by (browser) |
+| --- | --- |
+| the list switch is not the 44px `touch` variant | 6 failures (every touch-target check at 320 / 390 / 768, LTR and RTL) |
+| the two-line name clamp is removed | 6 failures (long Latin / Arabic / unbroken names) |
+| a read-only member gets a disabled switch again | 13 failures (view-only, Branch-scoped, empty list, long-name layouts, permissions matrix) |
+| the availability lock is global (`pendingIds.size > 0`) | 1 failure (slow write on one product freezes the others) |
+| the confirmed value is not patched into the list before the refresh | 1 failure (confirmed state flashes back) |
+| the All-products view has no reorder explanation | 2 failures |
+| the no-match state has no Clear filters | 3 failures |
+
+### Review fix: availability writes are owned by the workspace (recorded 2026-12-02, Node 24.23.0)
+
+`ProductList` is keyed by the selected Category, so it remounts on every navigation; its own lock was lost while a write was still running. The lock, the per-product error and the confirmation now live in `MenuWorkspace` (which stays mounted), and a confirmed value is reconciled against the scope that is on screen at that moment.
+
+| Defect reintroduced | Caught by (browser) |
+| --- | --- |
+| the pending set is not shared with the remounted list (lock lost on navigation) | 4 failures |
+| no list reload after the confirmation (an older list response can win) | 1 failure |
+| no workspace-level duplicate-write guard | 1 failure (two taps in one tick) |
+
+Chromium may coalesce identical in-flight GETs, so the late-response test asserts the final state rather than the order the browser delivered the two list requests in.

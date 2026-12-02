@@ -3,14 +3,7 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
-import * as menuApi from '../../../../../lib/menu/api';
 import type { Product, ProductStatus } from '../../../../../lib/menu/types';
-import { ApiError } from '../../../../../lib/api/errors';
-import {
-  describeError,
-  isUnauthenticatedError,
-  redirectToLogin,
-} from '../../../../../lib/menu/error-message';
 import { Alert } from '../../../../../components/ui/Alert';
 import { Button } from '../../../../../components/ui/Button';
 import { SectionCard } from '../../../../../components/ui/SectionCard';
@@ -26,14 +19,14 @@ import {
   IconSearch,
 } from '../../../../../components/staff/icons';
 import { DragGrip, MoveArrows, useDragReorder } from '../../../../../components/menu/reorder';
-import { FeaturedBadge, StatusBadge } from './StatusBadges';
+import { AvailabilityBadge, FeaturedBadge, ProductHiddenBadge } from './StatusBadges';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 
 type StatusFilter = 'ALL' | ProductStatus;
 type AvailabilityFilter = 'ALL' | 'AVAILABLE' | 'SOLD_OUT';
 
 /** One shared column template so the header and every row line up, with the name taking all the slack (and truncating) instead of pushing the other columns off screen. */
-const ROW_GRID = 'xl:grid xl:grid-cols-[24px_44px_minmax(0,1fr)_120px_140px_40px] xl:items-center xl:gap-3';
+const ROW_GRID = 'xl:grid xl:grid-cols-[24px_44px_minmax(0,1fr)_110px_190px_44px] xl:items-center xl:gap-3';
 
 interface ProductListProps {
   restaurantId: string;
@@ -50,8 +43,11 @@ interface ProductListProps {
   onRetry: () => void;
   canManage: boolean;
   currencyCode: string;
-  onAvailabilityChanged: () => void;
-  onProductNotFound: () => void;
+  /** Availability writes are owned by the workspace (this list remounts per Category): products with a write in flight. */
+  pendingProductIds: ReadonlySet<string>;
+  /** Per-product failure text of the last availability write (product id -> message). */
+  availabilityErrors: Record<string, string>;
+  onSetAvailability: (product: Product, available: boolean) => void;
   /** Drag-and-drop / arrow ordering: gets the full new order of this Category's products. */
   onReorder: (productIds: string[]) => void;
 }
@@ -94,7 +90,7 @@ function AddProductButton({
 }) {
   const { t } = useStaffI18n();
   return (
-    <Button asChild variant={variant} size="sm">
+    <Button asChild variant={variant} size="sm" className="max-lg:h-11">
       <Link
         href={`/staff/restaurants/${restaurantId}/menu/products/new${
           categoryId ? `?categoryId=${categoryId}` : ''
@@ -132,14 +128,12 @@ export function ProductList({
   onRetry,
   canManage,
   currencyCode,
-  onAvailabilityChanged,
-  onProductNotFound,
+  pendingProductIds,
+  availabilityErrors,
+  onSetAvailability,
   onReorder,
 }: ProductListProps) {
   const { t } = useStaffI18n();
-  const [availabilityPendingId, setAvailabilityPendingId] = useState<string | null>(null);
-  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
-
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>('ALL');
@@ -161,30 +155,10 @@ export function ProductList({
   const canReorder = canManage && !isAllProducts && !isFiltering && (products?.length ?? 0) > 1;
   const reorder = useDragReorder({ ids: productIds, enabled: canReorder, onReorder });
 
-  async function handleSetAvailability(product: Product, available: boolean) {
-    if (availabilityPendingId) return;
-    setAvailabilityPendingId(product.id);
-    setAvailabilityError(null);
-    try {
-      await menuApi.updateProductAvailability(
-        restaurantId,
-        product.id,
-        available ? 'AVAILABLE' : 'SOLD_OUT',
-      );
-      onAvailabilityChanged();
-    } catch (submitError) {
-      if (isUnauthenticatedError(submitError)) {
-        redirectToLogin();
-        return;
-      }
-      if (submitError instanceof ApiError && submitError.code === 'PRODUCT_NOT_FOUND') {
-        onProductNotFound();
-        return;
-      }
-      setAvailabilityError(describeError(submitError));
-    } finally {
-      setAvailabilityPendingId(null);
-    }
+  function clearFilters() {
+    setSearchQuery('');
+    setStatusFilter('ALL');
+    setAvailabilityFilter('ALL');
   }
 
   const subtitle = isAllProducts
@@ -196,24 +170,27 @@ export function ProductList({
       : undefined;
   const hasScope = isAllProducts || categoryId !== null;
 
-  function availabilitySwitch(product: Product) {
-    const available = product.availability === 'AVAILABLE';
+  /** Managers get the one-tap switch; read-only members get a static indicator -- never a disabled control. */
+  function availabilityControl(product: Product) {
+    const availability = product.availability;
+    if (!canManage) return <AvailabilityBadge availability={availability} />;
+    const available = availability === 'AVAILABLE';
+    const pending = pendingProductIds.has(product.id);
     return (
-      <span className="inline-flex items-center gap-2">
+      <span className="inline-flex items-center gap-1">
         <Switch
+          touch
           checked={available}
           label={t('menu.products.availabilityAria', { name: product.translation.name })}
-          disabled={!canManage || availabilityPendingId !== null}
-          onCheckedChange={(next) => void handleSetAvailability(product, next)}
+          disabled={pending}
+          onCheckedChange={(next) => onSetAvailability(product, next)}
         />
-        <span
-          className={`text-xs font-medium ${available ? 'text-success' : 'text-destructive'}`}
-        >
-          {availabilityPendingId === product.id
+        <span className={`text-xs font-medium ${available ? 'text-success' : 'text-destructive'}`}>
+          {pending
             ? t('menu.products.updating')
             : available
-              ? t('menu.badge.available')
-              : t('menu.badge.soldOut')}
+              ? t('menu.products.state.available')
+              : t('menu.products.state.soldOut')}
         </span>
       </span>
     );
@@ -221,7 +198,7 @@ export function ProductList({
 
   function editLink(product: Product) {
     return (
-      <Button asChild variant="ghost" size="icon">
+      <Button asChild variant="ghost" size="icon" className="max-xl:h-11 max-xl:w-11">
         <Link
           href={`/staff/restaurants/${restaurantId}/menu/products/${product.id}?categoryId=${product.categoryId}`}
           aria-label={t('menu.products.editAria', { name: product.translation.name })}
@@ -254,15 +231,23 @@ export function ProductList({
               </div>
             </Alert>
           ) : null}
-          {availabilityError ? <Alert variant="error">{availabilityError}</Alert> : null}
+          {!canManage && products !== null ? (
+            <Alert variant="info">{t('menu.products.readOnlyNote')}</Alert>
+          ) : null}
 
           {products === null && !error ? <LoadingState label={t('menu.products.loading')} /> : null}
 
           {products !== null && products.length === 0 ? (
             <EmptyState
               icon={<IconImage />}
-              title={t('menu.products.emptyTitle')}
-              description={t('menu.products.emptyHint')}
+              title={isAllProducts ? t('menu.products.emptyAllTitle') : t('menu.products.emptyTitle')}
+              description={
+                !canManage
+                  ? t('menu.products.emptyHintReadOnly')
+                  : isAllProducts
+                    ? t('menu.products.emptyAllHint')
+                    : t('menu.products.emptyHint')
+              }
               action={
                 canManage && hasScope ? (
                   <AddProductButton restaurantId={restaurantId} categoryId={categoryId} variant="secondary" />
@@ -280,38 +265,49 @@ export function ProductList({
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     placeholder={t('menu.products.searchPlaceholder')}
-                    className="ps-8"
+                    className="ps-8 max-lg:min-h-11"
                     aria-label={t('menu.products.searchAria')}
                   />
                 </div>
                 <Select
                   value={statusFilter}
                   onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
-                  className="sm:w-36"
+                  className="max-lg:[&_select]:min-h-11 sm:w-52"
                   aria-label={t('menu.products.filterStatus')}
                 >
                   <option value="ALL">{t('menu.products.allStatuses')}</option>
-                  <option value="ACTIVE">{t('common.active')}</option>
-                  <option value="INACTIVE">{t('common.inactive')}</option>
+                  <option value="ACTIVE">{t('menu.products.state.visible')}</option>
+                  <option value="INACTIVE">{t('menu.products.state.hidden')}</option>
                 </Select>
                 <Select
                   value={availabilityFilter}
                   onChange={(event) => setAvailabilityFilter(event.target.value as AvailabilityFilter)}
-                  className="sm:w-40"
+                  className="max-lg:[&_select]:min-h-11 sm:w-48"
                   aria-label={t('menu.products.filterAvailability')}
                 >
                   <option value="ALL">{t('menu.products.allAvailability')}</option>
-                  <option value="AVAILABLE">{t('menu.badge.available')}</option>
-                  <option value="SOLD_OUT">{t('menu.badge.soldOut')}</option>
+                  <option value="AVAILABLE">{t('menu.products.state.available')}</option>
+                  <option value="SOLD_OUT">{t('menu.products.state.soldOut')}</option>
                 </Select>
               </div>
 
-              {canManage && isFiltering && products.length > 1 ? (
-                <p className="text-xs text-muted-foreground">{t('menu.reorder.filtered')}</p>
+              {canManage && products.length > 1 && (isAllProducts || isFiltering) ? (
+                <p data-testid="reorder-note" className="text-xs text-muted-foreground">
+                  {isAllProducts ? t('menu.reorder.allView') : t('menu.reorder.filtered')}
+                </p>
               ) : null}
 
               {filteredProducts && filteredProducts.length === 0 ? (
-                <EmptyState compact icon={<IconSearch />} title={t('menu.products.noMatch')} />
+                <EmptyState
+                  compact
+                  icon={<IconSearch />}
+                  title={t('menu.products.noMatch')}
+                  action={
+                    <Button variant="secondary" size="sm" className="max-lg:h-11" onClick={clearFilters}>
+                      {t('menu.products.clearFilters')}
+                    </Button>
+                  }
+                />
               ) : null}
 
               {filteredProducts && filteredProducts.length > 0 ? (
@@ -338,6 +334,7 @@ export function ProductList({
                         <li
                           key={product.id}
                           data-reorder-row
+                          data-product-row
                           {...reorder.rowProps(product.id)}
                           className={`rounded-lg border border-border bg-card p-3 transition-colors xl:rounded-none xl:border-0 xl:bg-transparent xl:px-2 xl:py-3 xl:hover:bg-muted/40 ${ROW_GRID} ${
                             isDragging ? 'opacity-50' : ''
@@ -356,13 +353,18 @@ export function ProductList({
                           <div className="flex items-start gap-3 xl:contents">
                             <ProductThumbnail imageAssetPath={product.primaryImageAssetPath} />
                             <div className="min-w-0 flex-1 xl:flex-none">
-                              <p className="flex items-center gap-2 font-medium text-foreground">
-                                <span dir="auto" className="truncate">
-                                  {product.translation.name}
-                                </span>
-                                {product.featured ? <FeaturedBadge /> : null}
-                                {product.status === 'INACTIVE' ? <StatusBadge active={false} /> : null}
+                              <p
+                                dir="auto"
+                                className="line-clamp-2 font-medium text-foreground [overflow-wrap:anywhere]"
+                              >
+                                {product.translation.name}
                               </p>
+                              {product.featured || product.status === 'INACTIVE' ? (
+                                <p className="mt-1 flex flex-wrap items-center gap-1.5">
+                                  {product.featured ? <FeaturedBadge /> : null}
+                                  {product.status === 'INACTIVE' ? <ProductHiddenBadge /> : null}
+                                </p>
+                              ) : null}
                               {isAllProducts || product.translation.description ? (
                                 <p dir="auto" className="truncate text-xs text-muted-foreground">
                                   {isAllProducts && categoryNames[product.categoryId] ? (
@@ -385,7 +387,7 @@ export function ProductList({
                           </span>
 
                           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 xl:mt-0 xl:contents">
-                            {availabilitySwitch(product)}
+                            {availabilityControl(product)}
                             <span className="ms-auto flex items-center gap-1 xl:ms-0 xl:justify-end">
                               {canReorder ? (
                                 <MoveArrows
@@ -393,12 +395,17 @@ export function ProductList({
                                   index={index}
                                   count={productIds.length}
                                   onMove={(delta) => reorder.moveBy(product.id, delta)}
-                                  className="xl:hidden"
+                                  className="xl:hidden [&_button]:h-11 [&_button]:w-11"
                                 />
                               ) : null}
                               {canManage ? editLink(product) : null}
                             </span>
                           </div>
+                          {availabilityErrors[product.id] ? (
+                            <p role="alert" className="mt-2 text-xs text-destructive xl:col-span-full">
+                              {availabilityErrors[product.id]}
+                            </p>
+                          ) : null}
                         </li>
                       );
                     })}

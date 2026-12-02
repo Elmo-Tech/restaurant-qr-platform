@@ -26,7 +26,7 @@ test.describe('sold-out switch', () => {
     parked.release();
 
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
-    await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.badge.soldOut'));
+    await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.products.state.soldOut'));
     await expect(h.row(page, 'Classic Burger')).not.toContainText(msg('en', 'menu.products.updating'));
 
     const patches = stub.writes();
@@ -97,11 +97,11 @@ test.describe('sold-out switch', () => {
   test('hidden (INACTIVE) and sold out are independent: selling out a hidden product keeps it hidden', async ({ page, context }) => {
     await h.openMenu(page, context);
     const veggie = h.row(page, 'Veggie Burger');
-    await expect(veggie).toContainText(msg('en', 'common.inactive'));
-    await expect(veggie).toContainText(msg('en', 'menu.badge.available'));
+    await expect(veggie).toContainText(msg('en', 'menu.products.state.hidden'));
+    await expect(veggie).toContainText(msg('en', 'menu.products.state.available'));
     await h.availabilitySwitch(page, 'Veggie Burger').click();
-    await expect(veggie).toContainText(msg('en', 'menu.badge.soldOut'));
-    await expect(veggie).toContainText(msg('en', 'common.inactive'));
+    await expect(veggie).toContainText(msg('en', 'menu.products.state.soldOut'));
+    await expect(veggie).toContainText(msg('en', 'menu.products.state.hidden'));
     expect(h.saved(pid(3))).toMatchObject({ status: 'INACTIVE', availability: 'SOLD_OUT' });
   });
 
@@ -109,10 +109,10 @@ test.describe('sold-out switch', () => {
     await h.openMenu(page, context);
     const soldOut = h.row(page, 'Double Smash');
     await expect(soldOut.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
-    await expect(soldOut).toContainText(msg('en', 'menu.badge.soldOut'));
+    await expect(soldOut).toContainText(msg('en', 'menu.products.state.soldOut'));
     const available = h.row(page, 'Classic Burger');
     await expect(available.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
-    await expect(available).toContainText(msg('en', 'menu.badge.available'));
+    await expect(available).toContainText(msg('en', 'menu.products.state.available'));
   });
 
   test('the switch is reachable and operable by keyboard', async ({ page, context }) => {

@@ -6,8 +6,8 @@
  * core flows once in Arabic. Screenshots go to the run's `screenshots/` folder (or K2_SHOT_DIR) as review evidence;
  * they are not asserted pixel-by-pixel.
  *
- * Deliberately NOT asserted here: tap-target sizes and sticky-footer density. The audit lists them as known gaps
- * that Phase 6A-2 / 6A-5 fix; pinning today's undersized values would block those fixes.
+ * Tap-target sizes of the product LIST controls are asserted in `list-states.spec.cjs` (Phase 6A-2). Still NOT
+ * asserted here: the editor's tap targets and sticky-footer density (Phase 6A-5 fixes those).
  */
 const { test } = require('@playwright/test');
 const h = require('./helpers.cjs');
@@ -122,7 +122,7 @@ test.describe('core flows in Arabic', () => {
     // Sold out
     await h.availabilitySwitch(page, 'Classic Burger', 'ar').click();
     await expect(h.availabilitySwitch(page, 'Classic Burger', 'ar')).toHaveAttribute('aria-checked', 'false');
-    await expect(h.row(page, 'Classic Burger')).toContainText(msg('ar', 'menu.badge.soldOut'));
+    await expect(h.row(page, 'Classic Burger')).toContainText(msg('ar', 'menu.products.state.soldOut'));
     expect(stub.writes().map((call) => call.body)).toEqual([{ availability: 'SOLD_OUT' }]);
     // Search, with the Arabic no-match copy
     await h.searchBox(page, 'ar').fill('zzzz');
