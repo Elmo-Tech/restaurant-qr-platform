@@ -27,6 +27,11 @@ export interface TranslationDraft {
 
 export type TranslationDrafts = Record<string, TranslationDraft>;
 
+interface SavedText {
+  name: string;
+  description: string;
+}
+
 interface UseTranslationsEditorArgs {
   restaurantId: string;
   /** `null` while creating a not-yet-persisted entity -- there is nothing to attach a translation to yet (FT-1, Section 7/14). */
@@ -85,6 +90,9 @@ export function useTranslationsEditor({
   );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<TranslationDrafts>({});
+  // The text each locale last had on the Backend (Phase 6A-1): lets the caller tell a typed-but-unsaved draft from a
+  // saved one. Additive: nothing that already uses this hook reads it.
+  const [savedText, setSavedText] = useState<Record<string, SavedText>>({});
 
   const requestRef = useRef(0);
   const entityIdRef = useRef(entityId);
@@ -99,6 +107,7 @@ export function useTranslationsEditor({
       setStatus('loaded');
       setLoadError(null);
       setDrafts({});
+      setSavedText({});
       return;
     }
     const requestId = ++requestRef.current;
@@ -111,8 +120,10 @@ export function useTranslationsEditor({
       }
       const rowsByLocale = new Map(rows.map((row) => [row.locale, row]));
       const nextDrafts: TranslationDrafts = {};
+      const nextSaved: Record<string, SavedText> = {};
       for (const locale of locales) {
         const row = rowsByLocale.get(locale);
+        nextSaved[locale] = { name: row?.name ?? '', description: row?.description ?? '' };
         nextDrafts[locale] = row
           ? {
               name: row.name,
@@ -126,6 +137,7 @@ export function useTranslationsEditor({
       }
       setStatus('loaded');
       setDrafts(nextDrafts);
+      setSavedText(nextSaved);
     } catch (error) {
       if (requestRef.current !== requestId || entityIdRef.current !== id) {
         return;
@@ -191,6 +203,7 @@ export function useTranslationsEditor({
           error: null,
         },
       }));
+      setSavedText((prev) => ({ ...prev, [locale]: { name: saved.name, description: saved.description ?? '' } }));
     } catch (error) {
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
@@ -214,6 +227,7 @@ export function useTranslationsEditor({
     try {
       await remove(restaurantId, id, locale);
       setDrafts((prev) => ({ ...prev, [locale]: emptyDraft() }));
+      setSavedText((prev) => ({ ...prev, [locale]: { name: '', description: '' } }));
     } catch (error) {
       if (isUnauthenticatedError(error)) {
         redirectToLogin();
@@ -226,10 +240,19 @@ export function useTranslationsEditor({
     }
   }
 
+  // Locales whose draft text differs from what is saved (whitespace-insensitive, like the save itself).
+  const unsavedLocales = locales.filter((locale) => {
+    const draft = drafts[locale];
+    if (!draft) return false;
+    const savedRow = savedText[locale] ?? { name: '', description: '' };
+    return draft.name.trim() !== savedRow.name.trim() || draft.description.trim() !== savedRow.description.trim();
+  });
+
   return {
     status,
     loadError,
     drafts,
+    unsavedLocales,
     updateDraft,
     save,
     removeTranslation,

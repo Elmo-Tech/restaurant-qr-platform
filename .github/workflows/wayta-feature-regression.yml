@@ -96,6 +96,14 @@ jobs:
           apps/web/src/lib/staff/staff-form-feedback.contract.test.mjs
           apps/web/src/lib/contact/international-phone.test.mjs
 
+      # Phase 6A-1: the Product editor's pure save rules (changed-fields-only writes, exact decimals, availability only
+      # when the user changed it, reconciliation after full / partial success) and the unsaved-navigation decision.
+      - name: Menu editor safe save and unsaved-change guard (unit)
+        run: >-
+          node --experimental-strip-types --test
+          apps/web/src/lib/menu/product-form-diff.test.mjs
+          apps/web/src/lib/menu/unsaved-navigation.test.mjs
+
       - name: Dashboard D1 source recovery and WhatsApp safeguards
         run: >-
           node --experimental-strip-types --test
@@ -307,6 +315,9 @@ jobs:
           src/lib/staff/restaurant-setup.ts
           src/lib/staff/restaurant-setup-api.ts
           src/lib/staff/focus-invalid-field.ts
+          src/lib/menu/product-form-diff.ts
+          src/lib/menu/unsaved-navigation.ts
+          src/lib/menu/use-unsaved-changes-guard.ts
           src/lib/contact/international-phone.ts
           src/lib/kitchen/board-state.ts
           src/lib/kitchen/ticket-view.ts

@@ -33,6 +33,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `create.spec.cjs` | Create & Continue, redirect to the persisted edit route, **partial-create recovery** (translation / image / size failures) with no duplicate create, staged Smart Image Matching choice. |
 | `permissions.spec.cjs` | `menu.view` only, Branch-scoped `menu.manage`, full scope, Menu Import entry gating, editor-route guards, suspended / unauthenticated / session-error, mid-session permission loss. |
 | `states.spec.cjs` | No menu, no category, no products, no match, loading, API failure + Retry, offline. |
+| `safe-save.spec.cjs` | **Phase 6A-1**: concurrent availability is never reverted, PATCH carries only changed fields, no-op writes are not sent, the dirty indicator through every transition, failed / partial saves keep unsaved edits, duplicate submits and late responses, the unsaved-navigation guard, save-mode labels, staged Smart Image Matching in the edit save. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -43,13 +44,22 @@ These assert what production does now. A later phase that changes them must upda
 - Returning from the editor restores the category the product belongs to (`list.spec.cjs`) — Phase 6A-4 extends this to the All view and filters.
 - A view-only member has disabled switches and no edit pencil (`permissions.spec.cjs`) — Phase 6A-2 changes the presentation.
 
+## Changed by Phase 6A-1 (editor save), on purpose
+
+Four 6A-0 assertions described behaviour 6A-1 replaces. Each keeps its outcome assertions and was changed minimally in `editor.spec.cjs`:
+
+- *selling out in the editor*: used to assert the generic write merely did not carry `availability`; now asserts there is **no** generic write at all.
+- *a category deleted while editing* / *a permission refusal on save*: used to click Save on an untouched form; a Save with nothing changed no longer sends a request, so each now changes the price first.
+- *the product price follows the cheapest size*: used to assert Save re-sent `basePrice`; the Backend already stored the derived price when the size was written, so Save now reports "No changes to save" and a later Save sends only what changed.
+
 ## Not asserted (known gaps, owned by later PRs)
 
 Asserting them would pin a defect or block its fix.
 
-- Saving an unrelated field can revert a concurrent sold-out toggle (stale `form.availability`) — 6A-1 adds its own e2e.
 - Retrying a create after an *uncertain* failure resubmits and can duplicate (no idempotency) — 6B.
 - Tap-target sizes, sticky Save placement on phones, per-row availability lock — 6A-2 / 6A-5.
+- Browser Back / Forward inside the app while work is unsaved (the App Router cannot veto a history traversal) — not intercepted; only unload and link clicks are.
+- Real concurrency control: two people editing the *same* field still last-write-wins — Phase 6B.
 - Reorder overlap and `ORDER_MISMATCH` handling beyond "reload and tell the user" — 6A-7.
 
 ## Stub specifics worth knowing
@@ -72,3 +82,19 @@ source was restored (`git status` afterwards: no change under `apps/web/src`).
 | `ProductEditor.tsx`: the saved price goes through `String(Number(price))` instead of the exact string | `editor.spec.cjs` | 4 of 27 failed |
 
 Re-run it any time: apply the one-line change, run the spec file, revert.
+
+## Mutation check for Phase 6A-1 (recorded 2026-12-02)
+
+Each defect was reintroduced in `apps/web/src` one at a time, the matching tests were run (`node --test` for the pure
+module, `safe-save.spec.cjs -g <area>` for the browser), and the source was restored.
+
+| Defect reintroduced | Caught by |
+| --- | --- |
+| availability written whenever the form differs from the server (the original revert bug) | 10 unit + 5 browser failures |
+| every field written on every save | 11 unit + 2 browser |
+| money compared as a literal string | 2 unit + 1 browser |
+| declining the leave confirm still lets the click through | 1 browser |
+| the synchronous submit lock ignored | 1 browser |
+| a create that finishes after the user left still redirects | 1 browser |
+| a failed availability write dropped from the form | 2 unit + 2 browser |
+| unsaved language drafts not counted as unsaved work | 2 browser |

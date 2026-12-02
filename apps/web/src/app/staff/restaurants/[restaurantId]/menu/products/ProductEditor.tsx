@@ -12,7 +12,6 @@ import type {
   ModifierGroup,
   Product,
   ProductAvailability,
-  ProductStatus,
   ProductVariant,
 } from '../../../../../../lib/menu/types';
 import type { RestaurantLocalesResponse } from '../../../../../../lib/settings/types';
@@ -55,7 +54,18 @@ import {
   previewDiscount,
   validateDiscountForm,
 } from '../../../../../../lib/menu/discount';
-import type { ProductDiscountInput } from '../../../../../../lib/menu/api';
+import {
+  EMPTY_FORM,
+  discountNeedsValidation,
+  hasProductChanges,
+  planProductWrite,
+  reconcileAfterSave,
+  shouldWriteAvailability,
+  toDiscountInput,
+  toFormState,
+  type ProductFormState,
+} from '../../../../../../lib/menu/product-form-diff';
+import { useUnsavedChangesGuard } from '../../../../../../lib/menu/use-unsaved-changes-guard';
 
 /** Mirrors the Backend's accepted decimal-string shape (money-decimal.ts) -- helpful client validation only, never authoritative (CLAUDE.md #27). */
 const MONEY_DECIMAL_PATTERN = /^(0|[1-9]\d{0,11})(\.\d{1,2})?$/;
@@ -67,72 +77,6 @@ export interface ProductEditorProps {
   canManage: boolean;
   mode: 'create' | 'edit';
   productId?: string;
-}
-
-interface ProductFormState {
-  categoryId: string;
-  name: string;
-  description: string;
-  status: ProductStatus;
-  availability: ProductAvailability;
-  basePrice: string;
-  displayOrder: string;
-  allowCustomerNotes: boolean;
-  featured: boolean;
-  /** Product Discounts V1: NONE = no discount configured. */
-  discountMode: 'NONE' | 'PERCENTAGE' | 'FIXED_AMOUNT';
-  discountEnabled: boolean;
-  discountValue: string;
-  discountStartsOn: string;
-  discountEndsOn: string;
-}
-
-const EMPTY_FORM: ProductFormState = {
-  categoryId: '',
-  name: '',
-  description: '',
-  status: 'ACTIVE',
-  availability: 'AVAILABLE',
-  basePrice: '0.00',
-  displayOrder: '0',
-  allowCustomerNotes: false,
-  featured: false,
-  discountMode: 'NONE',
-  discountEnabled: true,
-  discountValue: '',
-  discountStartsOn: '',
-  discountEndsOn: '',
-};
-
-/** The write shape for the form's discount section (`null` removes the discount). */
-function toDiscountInput(form: ProductFormState): ProductDiscountInput | null {
-  if (form.discountMode === 'NONE') return null;
-  return {
-    enabled: form.discountEnabled,
-    type: form.discountMode,
-    value: form.discountValue.trim(),
-    startsOn: form.discountStartsOn === '' ? null : form.discountStartsOn,
-    endsOn: form.discountEndsOn === '' ? null : form.discountEndsOn,
-  };
-}
-
-function toFormState(product: Product): ProductFormState {
-  return {
-    categoryId: product.categoryId,
-    name: product.translation.name,
-    description: product.translation.description ?? '',
-    status: product.status,
-    availability: product.availability,
-    basePrice: product.basePrice,
-    displayOrder: String(product.displayOrder),
-    allowCustomerNotes: product.allowCustomerNotes,
-    featured: product.featured,
-    discountMode: product.discount ? product.discount.type : 'NONE',
-    discountEnabled: product.discount ? product.discount.enabled : true,
-    discountValue: product.discount ? product.discount.value : '',
-    discountStartsOn: product.discount?.startsOn ?? '',
-    discountEndsOn: product.discount?.endsOn ?? '',
-  };
 }
 
 /** A product added to (or moved into) a Category goes to the end of it. Drag-and-drop ordering in the Menu workspace is the way to place it elsewhere. */
@@ -169,6 +113,16 @@ type SecondaryDrafts = Record<string, SecondaryDraft>;
  * succeeds, and a failure there is surfaced without pretending the whole
  * Save failed (Section 18/19) -- the generic fields the first call
  * persisted stay persisted and reflected in the form.
+ *
+ * Phase 6A-1 (safe save): `baseline` is the authoritative server snapshot the
+ * form was loaded from (and is reconciled to after every write). Save sends
+ * only the fields the user changed against it (`planProductWrite`), writes
+ * availability only through its own endpoint and only when the user changed
+ * it (so a sold-out toggle made elsewhere is never reverted by saving an
+ * unrelated field), skips writes that would be no-ops, and keeps every
+ * unsaved or failed edit in the form. `useUnsavedChangesGuard` protects the
+ * unsaved state against unload and in-app links. This narrows the overwrite
+ * window; it is NOT optimistic concurrency (Phase 6B).
  */
 export function ProductEditor({
   restaurantId,
@@ -194,8 +148,24 @@ export function ProductEditor({
   const [product, setProduct] = useState<Product | null>(null);
 
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
+  // The authoritative server snapshot of the form fields (create mode: the initial empty form). Never edited by the user.
+  const [baseline, setBaseline] = useState<ProductFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Synchronous submit lock: `isSubmitting` is state and lags one render behind a fast double click / Enter + click.
+  const submitLockRef = useRef(false);
+  // Late-response protection: a save only applies its result while this page instance is mounted and no newer load
+  // has replaced the snapshot it started from.
+  const mountedRef = useRef(true);
+  const saveGenerationRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Suggestions save with their own button; the section reports whether it holds unsaved changes.
+  const [suggestionsDirty, setSuggestionsDirty] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [secondaryDrafts, setSecondaryDrafts] = useState<SecondaryDrafts>({});
   // The content language tab being edited: shared with the preview so it shows (in the right
@@ -235,6 +205,9 @@ export function ProductEditor({
       toMinorUnits(variant.price) < toMinorUnits(best.price) ? variant : best,
     );
     setForm((prev) => (prev.basePrice === cheapest.price ? prev : { ...prev, basePrice: cheapest.price }));
+    // The price field is derived (read-only) while sizes exist and the Backend stored it when the size was written, so
+    // it is not an unsaved edit: the snapshot follows it, and Save never re-sends it.
+    setBaseline((prev) => (prev.basePrice === cheapest.price ? prev : { ...prev, basePrice: cheapest.price }));
   }, []);
 
   const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
@@ -291,6 +264,8 @@ export function ProductEditor({
 
   const load = useCallback(async () => {
     const requestId = ++requestRef.current;
+    // A reload replaces the snapshot a running save started from: that save's late response must not apply.
+    saveGenerationRef.current += 1;
     setStatus('loading');
     setLoadError(null);
     try {
@@ -316,6 +291,7 @@ export function ProductEditor({
         }
         setProduct(found);
         setForm(toFormState(found));
+        setBaseline(toFormState(found));
         if (translationErrorParam || imageErrorParam || sizeErrorParam) {
           // Redirected here straight after Create because one or more
           // secondary-locale translations and/or the image upload failed
@@ -351,11 +327,13 @@ export function ProductEditor({
           initialCategoryIdParam && categoriesData.some((category) => category.id === initialCategoryIdParam)
             ? initialCategoryIdParam
             : (categoriesData[0]?.id ?? '');
-        setForm({
+        const initialForm: ProductFormState = {
           ...EMPTY_FORM,
           categoryId: preselected,
           displayOrder: String(nextDisplayOrder(productsData, preselected)),
-        });
+        };
+        setForm(initialForm);
+        setBaseline(initialForm);
       }
       setStatus('loaded');
     } catch (error) {
@@ -491,9 +469,28 @@ export function ProductEditor({
     ? `/staff/restaurants/${restaurantId}/menu?menuId=${selectedCategory.menuId}&categoryId=${selectedCategory.id}`
     : `/staff/restaurants/${restaurantId}/menu`;
 
+  // ---- unsaved state (Phase 6A-1) -------------------------------------------------------------------------------
+  // What the header Save would write: field changes against the server snapshot, plus a staged image choice. In
+  // create mode the whole form is unsaved work, so typed secondary-language text, size drafts and a picked image count.
+  const headerDirty =
+    hasProductChanges(baseline, form) ||
+    suggestions.pending !== null ||
+    suggestions.stale ||
+    (mode === 'create' &&
+      (pendingImageFile !== null ||
+        sizeDrafts.length > 0 ||
+        Object.values(secondaryDrafts).some((draft) => draft.name.trim() !== '' || draft.description.trim() !== '')));
+  // Sections that save with their own button but hold typed text that has not been saved yet (edit mode).
+  const unsavedSections: string[] = [];
+  if (mode === 'edit' && translations.unsavedLocales.length > 0) unsavedSections.push(t('menu.form.contentLanguages'));
+  if (mode === 'edit' && suggestionsDirty) unsavedSections.push(t('suggestions.product.title'));
+  const hasUnsavedWork = headerDirty || unsavedSections.length > 0;
+  // A save in flight is also something not to walk away from.
+  useUnsavedChangesGuard(hasUnsavedWork || isSubmitting, t('product.leaveConfirm'));
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitting || imageUploadBusy) return;
+    if (isSubmitting || imageUploadBusy || submitLockRef.current) return;
     if (suggestions.stale) { setImageError(t('menu.image.selectionStale')); return; }
 
     if (form.categoryId === '') {
@@ -513,7 +510,9 @@ export function ProductEditor({
       setFormError(t('product.priceInvalid'));
       return;
     }
-    if (form.discountMode !== 'NONE') {
+    // Edit mode writes only what changed (`plan`); an untouched discount is not re-judged against an untouched price.
+    const plan = mode === 'edit' ? planProductWrite(baseline, form) : null;
+    if (form.discountMode !== 'NONE' && (plan === null || discountNeedsValidation(plan, form))) {
       const discountError = validateDiscountForm({
         type: form.discountMode,
         value: form.discountValue,
@@ -527,6 +526,16 @@ export function ProductEditor({
       }
     }
 
+    // Nothing to write: say so instead of sending a request that changes nothing.
+    if (plan !== null && plan.fields.length === 0 && plan.availability === null && suggestions.pending === null) {
+      setFormError(null);
+      setSaveNotice(t('product.noChanges'));
+      return;
+    }
+
+    submitLockRef.current = true;
+    const generation = ++saveGenerationRef.current;
+    const isCurrent = () => mountedRef.current && saveGenerationRef.current === generation;
     setIsSubmitting(true);
     setFormError(null);
     setSaveNotice(null);
@@ -632,6 +641,8 @@ export function ProductEditor({
         // The `created=1` param drives an explicit "Product created"
         // notice (above) so this still reads as an intentional landing,
         // never a silent, unexplained screen switch.
+        // The user may have left while the follow-up writes ran: never pull them back to the new product's page.
+        if (!isCurrent()) return;
         const failureParams = new URLSearchParams();
         if (translationFailures.length > 0) {
           failureParams.set('translationError', translationFailures.join(','));
@@ -651,29 +662,23 @@ export function ProductEditor({
         return;
       }
 
-      if (!productId) return;
-      const updated = await menuApi.updateProduct(restaurantId, productId, {
-        categoryId: form.categoryId,
-        name: form.name,
-        description: form.description.trim() === '' ? null : form.description,
-        status: form.status,
-        basePrice: form.basePrice,
-        displayOrder,
-        allowCustomerNotes: form.allowCustomerNotes,
-        featured: form.featured,
-        discount: toDiscountInput(form),
-      });
+      if (!productId || plan === null) return;
 
-      let finalAvailability = updated.availability;
+      // 1. Only the fields the user changed. No generic write at all when only availability / an image changed.
+      let updated: Product | null = null;
+      if (plan.fields.length > 0) {
+        updated = await menuApi.updateProduct(restaurantId, productId, plan.patch);
+      }
+
+      // 2. Availability: only through its own endpoint, only when the user changed it, and not when the server
+      //    already holds that value. An availability the user did not touch is never written.
+      const availabilityToWrite = shouldWriteAvailability(plan, updated?.availability ?? null);
+      let writtenAvailability: ProductAvailability | null = null;
       let availabilityWarning: string | null = null;
-      if (form.availability !== updated.availability) {
+      if (availabilityToWrite !== null) {
         try {
-          const availabilityResult = await menuApi.updateProductAvailability(
-            restaurantId,
-            productId,
-            form.availability,
-          );
-          finalAvailability = availabilityResult.availability;
+          const availabilityResult = await menuApi.updateProductAvailability(restaurantId, productId, availabilityToWrite);
+          writtenAvailability = availabilityResult.availability;
         } catch (availabilityError) {
           if (isUnauthenticatedError(availabilityError)) {
             redirectToLogin();
@@ -681,9 +686,11 @@ export function ProductEditor({
           }
           availabilityWarning = describeError(availabilityError);
         }
+      } else if (plan.availability !== null) {
+        writtenAvailability = plan.availability; // the generic write's response already shows the requested value
       }
 
-      let finalImageAssetPath = updated.primaryImageAssetPath;
+      let finalImageAssetPath = updated?.primaryImageAssetPath ?? product?.primaryImageAssetPath ?? null;
       let imageAssignmentFailed = false;
       if (suggestions.pending) {
         try {
@@ -691,27 +698,52 @@ export function ProductEditor({
             restaurantId, 'PRODUCT', productId, suggestions.pending, product?.primaryImageAssetPath ?? null,
           );
           finalImageAssetPath = image.assetPath;
-          setImageError(null);
+          if (isCurrent()) setImageError(null);
         } catch (error) {
           if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
           imageAssignmentFailed = true;
-          setImageError(describeError(error));
+          if (isCurrent()) setImageError(describeError(error));
         }
-        suggestions.reset();
+        if (isCurrent()) suggestions.reset();
       }
-      const finalProduct: Product = { ...updated, availability: finalAvailability, primaryImageAssetPath: finalImageAssetPath };
-      setProduct(finalProduct);
-      setForm(toFormState(finalProduct));
+
+      // 3. Late response: the user left, or a reload replaced the snapshot this save started from.
+      if (!isCurrent()) return;
+
+      // 4. Reconcile: every server-confirmed value becomes the new baseline; what the server did not confirm (a failed
+      //    availability write) stays in the form, still unsaved.
+      const reconciled = reconcileAfterSave(baseline, form, {
+        updated,
+        availability: { requested: plan.availability, written: writtenAvailability, failed: availabilityWarning !== null },
+      });
+      const row = updated ?? product;
+      if (row) {
+        const finalProduct: Product = {
+          ...row,
+          availability: reconciled.baseline.availability,
+          primaryImageAssetPath: finalImageAssetPath,
+        };
+        setProduct(finalProduct);
+      }
+      setBaseline(reconciled.baseline);
+      setForm(reconciled.form);
       setSaveNotice(
         availabilityWarning
           ? t('product.availabilityFailed', { reason: availabilityWarning })
-          : imageAssignmentFailed ? t('menu.image.savedWithoutSuggested') : t('product.saved'),
+          : imageAssignmentFailed
+            ? t('menu.image.savedWithoutSuggested')
+            : reconciled.availabilityChangedElsewhere
+              ? t('product.savedAvailabilityElsewhere', {
+                  state: reconciled.baseline.availability === 'SOLD_OUT' ? t('menu.badge.soldOut') : t('menu.badge.available'),
+                })
+              : t('product.saved'),
       );
     } catch (submitError) {
       if (isUnauthenticatedError(submitError)) {
         redirectToLogin();
         return;
       }
+      if (!isCurrent()) return;
       if (submitError instanceof ApiError) {
         if (submitError.code === 'PRODUCT_NOT_FOUND') {
           setFormError(t('product.gone'));
@@ -724,7 +756,8 @@ export function ProductEditor({
       }
       setFormError(describeError(submitError));
     } finally {
-      setIsSubmitting(false);
+      submitLockRef.current = false;
+      if (mountedRef.current) setIsSubmitting(false);
     }
   }
 
@@ -839,8 +872,8 @@ export function ProductEditor({
       categoryId,
       // Moving a product to another Category puts it at the end of that Category.
       displayOrder:
-        categoryId === (product?.categoryId ?? '')
-          ? String(product?.displayOrder ?? 0)
+        categoryId === baseline.categoryId
+          ? baseline.displayOrder
           : String(nextDisplayOrder(allProducts, categoryId)),
     }));
   }
@@ -869,7 +902,19 @@ export function ProductEditor({
                   })}
             </h1>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+            {/* Truthful save state: always mounted (a live region must exist before its text changes). */}
+            <span aria-live="polite" data-testid="product-save-state" className="flex flex-col text-xs font-medium text-warning">
+              {headerDirty ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span aria-hidden="true" className="size-2 rounded-full bg-warning" />
+                  {t('product.unsaved.header')}
+                </span>
+              ) : null}
+              {unsavedSections.length > 0 ? (
+                <span>{t('product.unsaved.in', { sections: unsavedSections.join(' · ') })}</span>
+              ) : null}
+            </span>
             {saveNotice ? (
               <span role="status" className="text-sm text-success">
                 {saveNotice}
@@ -925,6 +970,7 @@ export function ProductEditor({
                     : t('menu.form.imageHint')
                 }
               />
+              {mode === 'edit' ? <SaveModeNote kind="immediate" /> : null}
             </FormSection>
 
             {mode === 'create' ? (
@@ -955,6 +1001,7 @@ export function ProductEditor({
           {/* 2. Pricing and discount. */}
           <Card id="product-section-pricing" className="scroll-mt-40">
             <FormSection title={t('product.section.pricing')}>
+              {mode === 'edit' ? <SaveModeNote kind="header" /> : null}
               <FormField label={t('product.price', { currency: currencyCode })} htmlFor="product-basePrice">
                 <Input
                   id="product-basePrice"
@@ -1062,6 +1109,7 @@ export function ProductEditor({
 
           {/* 3. Sizes: configured on the saved product, in this same page (DEC-041). */}
           <Card id="product-section-sizes" className="scroll-mt-40 flex flex-col gap-6">
+            {mode === 'edit' && productId ? <SaveModeNote kind="immediate" /> : null}
             {mode === 'edit' && productId ? (
               <VariantsSection
                 restaurantId={restaurantId}
@@ -1088,6 +1136,7 @@ export function ProductEditor({
           {/* 4. Where it lives and who sees it: one place, switches for the on/off facts. */}
           <Card id="product-section-visibility" className="scroll-mt-40">
             <FormSection title={t('product.section.visibility')}>
+              {mode === 'edit' ? <SaveModeNote kind="header" /> : null}
               <FormField label={t('product.category')} htmlFor="product-category">
                 <Select
                   id="product-category"
@@ -1148,6 +1197,7 @@ export function ProductEditor({
 
           {/* 5. Add-ons: configured on the saved product, in this same page. */}
           <Card id="product-section-addons" className="scroll-mt-40 flex flex-col gap-6">
+            {mode === 'edit' && productId ? <SaveModeNote kind="immediate" /> : null}
             {mode === 'edit' && productId ? (
               <ModifiersSection
                 restaurantId={restaurantId}
@@ -1167,12 +1217,14 @@ export function ProductEditor({
 
           {/* 6. Suggestions: which dishes the Guest cart suggests with this product (saved on its own). */}
           <Card id="product-section-suggestions" className="scroll-mt-40 flex flex-col gap-6">
+            {mode === 'edit' && productId ? <SaveModeNote kind="own" /> : null}
             {mode === 'edit' && productId ? (
               <SuggestionsSection
                 restaurantId={restaurantId}
                 productId={productId}
                 allProducts={sameMenuProducts}
                 canManage={canManage}
+                onDirtyChange={setSuggestionsDirty}
               />
             ) : (
               <FormSection title={t('suggestions.product.title')}>
@@ -1207,6 +1259,22 @@ export function ProductEditor({
         </aside>
       </div>
     </form>
+  );
+}
+
+/**
+ * Phase 6A-1: says how a part of the editor is saved, so nobody assumes the header "Save changes" covers a section that
+ * saves on its own (or the reverse). Plain text, not a live region.
+ */
+function SaveModeNote({ kind }: { kind: 'header' | 'immediate' | 'own' }) {
+  const { t } = useStaffI18n();
+  return (
+    <p
+      data-save-mode={kind}
+      className="inline-flex w-fit self-end rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+    >
+      {t(`product.saveMode.${kind}` as const)}
+    </p>
   );
 }
 
@@ -1394,6 +1462,7 @@ function ProductTranslationSection({
   return (
     <FormSection title={t('menu.form.contentLanguages')}>
       <LanguageTabs options={tabOptions} activeLocale={activeLocale} onSelect={onActiveLocaleChange} />
+      <SaveModeNote kind={isDefaultTab ? 'header' : 'own'} />
 
       {isDefaultTab ? (
         <>
