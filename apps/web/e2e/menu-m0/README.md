@@ -154,4 +154,3 @@ Each defect was reintroduced in `apps/web/src` one at a time, the matching `list
 | no workspace-level duplicate-write guard | 1 failure (two taps in one tick) |
 
 Chromium may coalesce identical in-flight GETs, so the late-response test asserts the final state rather than the order the browser delivered the two list requests in.
-
