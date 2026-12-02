@@ -27,12 +27,15 @@ export function SuggestionsSection({
   productId,
   allProducts,
   canManage,
+  onDirtyChange,
 }: {
   restaurantId: string;
   productId: string;
   /** Every product of the Restaurant (for the names and the picker). */
   allProducts: readonly Product[];
   canManage: boolean;
+  /** Phase 6A-1: tells the editor whether this section holds unsaved changes (it saves with its own button). Must be stable. */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t } = useStaffI18n();
   const [saved, setSaved] = useState<string[] | null>(null);
@@ -86,6 +89,11 @@ export function SuggestionsSection({
   );
 
   const dirty = saved !== null && (saved.length !== draft.length || saved.some((id, i) => id !== draft[i]));
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
 
   function move(index: number, by: -1 | 1) {
     setNotice(null);

@@ -32,6 +32,7 @@
  *                                                              (`after`: let that many matching requests through first)
  *   hold(method, pattern)                                      park matching requests until `rule.release()`; the whole
  *                                                              request is processed at release time (like the Orders fixture)
+ *   delayResponse(method, pattern)                             process the first matching request at once, answer it only on `rule.release()`
  *   clearRules()                                               drop every fail / hold rule (parked requests are released)
  *   setPermissions / setAllBranches / setRestaurant           change the member's authority
  *   product(id), variants(id)                                  read the stored rows (a test's source of truth for "what was saved")
@@ -182,8 +183,17 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     state.rules.push(rule);
     return rule;
   };
+  /** Processes the first matching request NOW (the write and the response snapshot are taken at arrival) but parks the answer until `rule.release()`: a slow network, not a slow server. */
+  const delayResponse = (method, pattern) => {
+    const rule = { kind: 'delay', method, pattern, used: false, parked: [], release() {
+      state.rules = state.rules.filter((candidate) => candidate !== rule);
+      rule.parked.splice(0).forEach((run) => run());
+    } };
+    state.rules.push(rule);
+    return rule;
+  };
   const clearRules = () => {
-    const holds = state.rules.filter((rule) => rule.kind === 'hold');
+    const holds = state.rules.filter((rule) => rule.kind !== 'fail');
     state.rules = [];
     holds.forEach((rule) => rule.parked.splice(0).forEach((run) => run()));
   };
@@ -227,7 +237,7 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     const denied = () => error(403, 'PERMISSION_DENIED', 'You do not have permission to perform this action.');
 
     // Rules decide at ARRIVAL; a held request is processed (checks and write) when it is released.
-    const rule = state.rules.find((candidate) => candidate.method === req.method && candidate.pattern.test(url.pathname) && (candidate.kind === 'hold' || candidate.left > 0));
+    const rule = state.rules.find((candidate) => candidate.method === req.method && candidate.pattern.test(url.pathname) && (candidate.kind === 'hold' || (candidate.kind === 'delay' ? !candidate.used : candidate.left > 0)));
     if (rule?.kind === 'fail' && rule.pass > 0) {
       rule.pass -= 1; // let the first `after` matching requests through
     } else if (rule?.kind === 'fail') {
@@ -237,6 +247,16 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     if (rule?.kind === 'hold') {
       rule.parked.push(() => route(url, req, body, { send, data, error, denied }));
       return undefined;
+    }
+    if (rule?.kind === 'delay') {
+      rule.used = true;
+      const parkedSend = (status, payload) => { rule.parked.push(() => send(status, payload)); };
+      return route(url, req, body, {
+        send: parkedSend,
+        data: (value, status = 200) => parkedSend(status, { data: value }),
+        error: (status, code, message, details) => parkedSend(status, { error: { code, message, ...(details ? { details } : {}) } }),
+        denied,
+      });
     }
     return route(url, req, body, { send, data, error, denied });
   }
@@ -465,7 +485,7 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
   }
 
   return {
-    state, fail, hold, clearRules,
+    state, fail, hold, delayResponse, clearRules,
     setPermissions: (list) => { state.permissions = [...list]; },
     setAllBranches: (value) => { state.allBranches = value; },
     setRestaurant: (value) => { state.restaurant = value; },

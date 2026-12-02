@@ -107,7 +107,9 @@ test.describe('status and availability in the editor', () => {
     await h.saveButton(page).click();
     await expect(savedNotice(page)).toBeVisible();
     expect(availabilityPatches(stub).map((call) => call.body)).toEqual([{ availability: 'SOLD_OUT' }]);
-    expect(productPatches(stub)[0].body).not.toHaveProperty('availability');
+    // 6A-1: nothing but availability changed, so no generic write at all (this used to assert that the generic write
+    // merely did not carry availability).
+    expect(productPatches(stub)).toHaveLength(0);
     expect(h.saved(pid(2))).toMatchObject({ status: 'ACTIVE', availability: 'SOLD_OUT' });
   });
 
@@ -174,6 +176,7 @@ test.describe('save failure and recovery', () => {
   test('a category deleted while editing is reported on save', async ({ page, context }) => {
     const stub = await h.openEditor(page, context, pid(2));
     stub.fail('PATCH', /\/products\/[^/]+$/, { status: 404, code: 'CATEGORY_NOT_FOUND', message: 'Category not found.' });
+    await price(page).fill('88.00'); // 6A-1: a Save with nothing changed no longer sends a request
     await h.saveButton(page).click();
     await expect(h.alerts(page).filter({ hasText: msg('en', 'product.categoryGone') })).toBeVisible();
   });
@@ -181,6 +184,7 @@ test.describe('save failure and recovery', () => {
   test('a permission refusal on save is shown in the Staff language', async ({ page, context }) => {
     const stub = await h.openEditor(page, context, pid(2));
     stub.fail('PATCH', /\/products\/[^/]+$/, { status: 403, code: 'PERMISSION_DENIED', message: 'You do not have permission to perform this action.' });
+    await price(page).fill('88.00'); // 6A-1: a Save with nothing changed no longer sends a request
     await h.saveButton(page).click();
     await expect(h.alerts(page).filter({ hasText: msg('en', 'error.PERMISSION_DENIED') })).toBeVisible();
   });
@@ -256,9 +260,17 @@ test.describe('size-priced product', () => {
     // Medium (55.00) is now the cheapest.
     await expect(price(page)).toHaveValue('55.00');
     expect(h.saved(pid(7)).price).toBe('55.00');
+    // 6A-1: the Backend already stored the derived price when the size was written, so it is not an unsaved edit and a
+    // Save never re-sends it (this used to assert that the Save re-sent basePrice 55.00).
+    await h.saveButton(page).click();
+    await expect(page.getByRole('status').filter({ hasText: msg('en', 'product.noChanges') })).toBeVisible();
+    expect(productPatches(stub)).toHaveLength(0);
+    await page.getByRole('switch', { name: msg('en', 'menu.badge.featured') }).click();
     await h.saveButton(page).click();
     await expect(savedNotice(page)).toBeVisible();
-    expect(productPatches(stub).at(-1).body.basePrice).toBe('55.00');
+    expect(productPatches(stub)).toHaveLength(1);
+    expect(productPatches(stub)[0].body).toEqual({ featured: true });
+    expect(h.saved(pid(7)).price).toBe('55.00');
   });
 
   test('an invalid size price is refused locally and nothing is sent', async ({ page, context }) => {
