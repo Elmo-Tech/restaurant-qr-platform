@@ -1,16 +1,9 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
-import * as menuApi from '../../../../../lib/menu/api';
-import type { Product, ProductAvailability, ProductStatus } from '../../../../../lib/menu/types';
-import { ApiError } from '../../../../../lib/api/errors';
-import {
-  describeError,
-  isUnauthenticatedError,
-  redirectToLogin,
-} from '../../../../../lib/menu/error-message';
+import type { Product, ProductStatus } from '../../../../../lib/menu/types';
 import { Alert } from '../../../../../components/ui/Alert';
 import { Button } from '../../../../../components/ui/Button';
 import { SectionCard } from '../../../../../components/ui/SectionCard';
@@ -50,9 +43,11 @@ interface ProductListProps {
   onRetry: () => void;
   canManage: boolean;
   currencyCode: string;
-  /** A write was confirmed by the Backend: the product's new availability, to show now while the list refreshes. */
-  onAvailabilityChanged: (productId: string, availability: ProductAvailability) => void;
-  onProductNotFound: () => void;
+  /** Availability writes are owned by the workspace (this list remounts per Category): products with a write in flight. */
+  pendingProductIds: ReadonlySet<string>;
+  /** Per-product failure text of the last availability write (product id -> message). */
+  availabilityErrors: Record<string, string>;
+  onSetAvailability: (product: Product, available: boolean) => void;
   /** Drag-and-drop / arrow ordering: gets the full new order of this Category's products. */
   onReorder: (productIds: string[]) => void;
 }
@@ -133,17 +128,12 @@ export function ProductList({
   onRetry,
   canManage,
   currencyCode,
-  onAvailabilityChanged,
-  onProductNotFound,
+  pendingProductIds,
+  availabilityErrors,
+  onSetAvailability,
   onReorder,
 }: ProductListProps) {
   const { t } = useStaffI18n();
-  // Availability writes are locked PER PRODUCT: one product's in-flight (or failed) write never freezes the others.
-  // The ref is the synchronous lock (state lags one render behind a fast double tap); the state drives the UI.
-  const pendingRef = useRef<Set<string>>(new Set());
-  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
-  const [availabilityErrors, setAvailabilityErrors] = useState<Record<string, string>>({});
-
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>('ALL');
@@ -165,46 +155,6 @@ export function ProductList({
   const canReorder = canManage && !isAllProducts && !isFiltering && (products?.length ?? 0) > 1;
   const reorder = useDragReorder({ ids: productIds, enabled: canReorder, onReorder });
 
-  async function handleSetAvailability(product: Product, available: boolean) {
-    if (!canManage || pendingRef.current.has(product.id)) return;
-    pendingRef.current.add(product.id);
-    setPendingIds(new Set(pendingRef.current));
-    setAvailabilityErrors((current) => {
-      const next = { ...current };
-      delete next[product.id];
-      return next;
-    });
-    try {
-      const result = await menuApi.updateProductAvailability(
-        restaurantId,
-        product.id,
-        available ? 'AVAILABLE' : 'SOLD_OUT',
-      );
-      // The server-confirmed value goes into the list at once (the parent then refreshes it), so a row never flashes
-      // back to the old state while the refresh is in flight.
-      onAvailabilityChanged(product.id, result.availability);
-    } catch (submitError) {
-      if (isUnauthenticatedError(submitError)) {
-        redirectToLogin();
-        return;
-      }
-      if (submitError instanceof ApiError && submitError.code === 'PRODUCT_NOT_FOUND') {
-        onProductNotFound();
-        return;
-      }
-      setAvailabilityErrors((current) => ({
-        ...current,
-        [product.id]: t('menu.products.availabilityFailed', {
-          name: `\u2068${product.translation.name}\u2069`,
-          reason: describeError(submitError),
-        }),
-      }));
-    } finally {
-      pendingRef.current.delete(product.id);
-      setPendingIds(new Set(pendingRef.current));
-    }
-  }
-
   function clearFilters() {
     setSearchQuery('');
     setStatusFilter('ALL');
@@ -225,7 +175,7 @@ export function ProductList({
     const availability = product.availability;
     if (!canManage) return <AvailabilityBadge availability={availability} />;
     const available = availability === 'AVAILABLE';
-    const pending = pendingIds.has(product.id);
+    const pending = pendingProductIds.has(product.id);
     return (
       <span className="inline-flex items-center gap-1">
         <Switch
@@ -233,7 +183,7 @@ export function ProductList({
           checked={available}
           label={t('menu.products.availabilityAria', { name: product.translation.name })}
           disabled={pending}
-          onCheckedChange={(next) => void handleSetAvailability(product, next)}
+          onCheckedChange={(next) => onSetAvailability(product, next)}
         />
         <span className={`text-xs font-medium ${available ? 'text-success' : 'text-destructive'}`}>
           {pending

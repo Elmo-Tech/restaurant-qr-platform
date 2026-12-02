@@ -34,7 +34,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `permissions.spec.cjs` | `menu.view` only, Branch-scoped `menu.manage`, full scope, Menu Import entry gating, editor-route guards, suspended / unauthenticated / session-error, mid-session permission loss. |
 | `states.spec.cjs` | No menu, no category, no products, no match, loading, API failure + Retry, offline. |
 | `safe-save.spec.cjs` | **Phase 6A-1**: concurrent availability is never reverted, PATCH carries only changed fields, no-op writes are not sent, the dirty indicator through every transition, failed / partial saves keep unsaved edits, duplicate submits and late responses, the unsaved-navigation guard, save-mode labels, staged Smart Image Matching in the edit save; **review fixes**: a delayed product response never overwrites a newer size-derived price or its baseline, a Save clicked while a size write (or the reload that follows a failed write / delete) runs waits for it, size edits stay immediate, and a confirmed server `null` image is never replaced by an older path. |
-| `list-states.spec.cjs` | **Phase 6A-2**: plain-language hidden / sold out / available (EN + AR, independent facts, no enum names), read-only honesty (static indicators + note, view-only and Branch-scoped), per-product availability locks (slow / failed / double-tap, confirmed state kept through the refresh), All-products empty copy, no-match + Clear filters, why reordering is unavailable (All view, filters), long Latin / Arabic / unbroken names wrapping and 44px touch targets at 320 / 390 / 768 / 1365 px in LTR and RTL. |
+| `list-states.spec.cjs` | **Phase 6A-2**: plain-language hidden / sold out / available (EN + AR, independent facts, no enum names), read-only honesty (static indicators + note, view-only and Branch-scoped), per-product availability locks (slow / failed / double-tap, confirmed state kept through the refresh) that belong to the workspace and survive category / All-products navigation (returning to the same product, independent writes, failure after navigation, a late older list response), All-products empty copy, no-match + Clear filters, why reordering is unavailable (All view, filters), long Latin / Arabic / unbroken names wrapping and 44px touch targets at 320 / 390 / 768 / 1365 px in LTR and RTL. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -142,3 +142,16 @@ Each defect was reintroduced in `apps/web/src` one at a time, the matching `list
 | the confirmed value is not patched into the list before the refresh | 1 failure (confirmed state flashes back) |
 | the All-products view has no reorder explanation | 2 failures |
 | the no-match state has no Clear filters | 3 failures |
+
+### Review fix: availability writes are owned by the workspace (recorded 2026-12-02, Node 24.23.0)
+
+`ProductList` is keyed by the selected Category, so it remounts on every navigation; its own lock was lost while a write was still running. The lock, the per-product error and the confirmation now live in `MenuWorkspace` (which stays mounted), and a confirmed value is reconciled against the scope that is on screen at that moment.
+
+| Defect reintroduced | Caught by (browser) |
+| --- | --- |
+| the pending set is not shared with the remounted list (lock lost on navigation) | 4 failures |
+| no list reload after the confirmation (an older list response can win) | 1 failure |
+| no workspace-level duplicate-write guard | 1 failure (two taps in one tick) |
+
+Chromium may coalesce identical in-flight GETs, so the late-response test asserts the final state rather than the order the browser delivered the two list requests in.
+

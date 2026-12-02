@@ -7,7 +7,8 @@ import { OpenGuestMenuButton } from '../../../../../components/menu/OpenGuestMen
 import { MenuSectionTabs } from './MenuSectionTabs';
 import * as menuApi from '../../../../../lib/menu/api';
 import * as settingsApi from '../../../../../lib/settings/api';
-import type { Category, Menu, Product } from '../../../../../lib/menu/types';
+import type { Category, Menu, Product, ProductAvailability } from '../../../../../lib/menu/types';
+import { ApiError } from '../../../../../lib/api/errors';
 import { ALL_PRODUCTS } from '../../../../../lib/menu/all-products';
 import type { RestaurantLocalesResponse } from '../../../../../lib/settings/types';
 import {
@@ -103,6 +104,13 @@ export function MenuWorkspace({
   // whole Restaurant and refreshed after ordering; it never gates anything.
   const [productCounts, setProductCounts] = useState<Record<string, number> | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
+
+  // Product availability writes are owned HERE, not by the list: `ProductList` is keyed by the selected Category and
+  // remounts on every navigation, so a lock kept inside it would be lost while its request is still running. The ref is
+  // the synchronous lock (state lags a render behind a fast double tap); the state drives the rows.
+  const pendingAvailabilityRef = useRef<Set<string>>(new Set());
+  const [pendingAvailabilityIds, setPendingAvailabilityIds] = useState<ReadonlySet<string>>(new Set());
+  const [availabilityErrors, setAvailabilityErrors] = useState<Record<string, string>>({});
 
   // Restaurant Languages (FT-1, Section 4): the sole authority for which
   // secondary-locale translation tabs the Menu/Category editors show. Loaded
@@ -418,6 +426,61 @@ export function MenuWorkspace({
     }
   }
 
+  async function handleSetAvailability(product: Product, available: boolean) {
+    if (!canManage || pendingAvailabilityRef.current.has(product.id)) return;
+    pendingAvailabilityRef.current.add(product.id);
+    setPendingAvailabilityIds(new Set(pendingAvailabilityRef.current));
+    setAvailabilityErrors((current) => {
+      const next = { ...current };
+      delete next[product.id];
+      return next;
+    });
+    try {
+      const result = await menuApi.updateProductAvailability(
+        restaurantId,
+        product.id,
+        available ? 'AVAILABLE' : 'SOLD_OUT',
+      );
+      reconcileAvailability(product.id, result.availability);
+    } catch (error) {
+      if (isUnauthenticatedError(error)) {
+        redirectToLogin();
+        return;
+      }
+      if (error instanceof ApiError && error.code === 'PRODUCT_NOT_FOUND') {
+        const scope = selectedCategoryIdRef.current;
+        if (scope) void loadProducts(scope);
+        return;
+      }
+      setAvailabilityErrors((current) => ({
+        ...current,
+        [product.id]: t('menu.products.availabilityFailed', {
+          name: `\u2068${product.translation.name}\u2069`,
+          reason: describeError(error),
+        }),
+      }));
+    } finally {
+      pendingAvailabilityRef.current.delete(product.id);
+      setPendingAvailabilityIds(new Set(pendingAvailabilityRef.current));
+    }
+  }
+
+  /**
+   * A write was confirmed by the Backend. Reconcile against the scope that is on screen NOW (the ref, not the Category
+   * the tap came from): the confirmed value goes into the list if the product is listed there, and a fresh load of the
+   * current scope follows -- it supersedes every older in-flight list request, so none of those can put the old state
+   * back. A scope that does not list the product is left alone and simply loads the new value when it is next opened.
+   */
+  function reconcileAvailability(productId: string, availability: ProductAvailability) {
+    setProducts((current) =>
+      current
+        ? current.map((product) => (product.id === productId ? { ...product, availability } : product))
+        : current,
+    );
+    const scope = selectedCategoryIdRef.current;
+    if (scope) void loadProducts(scope);
+  }
+
   function handleCategoryMoved(movedCategory: Category) {
     if (movedCategory.menuId === selectedMenuId) {
       // Defensive: the "move to" control excludes the current Menu, so this
@@ -560,18 +623,9 @@ export function MenuWorkspace({
           }}
           canManage={canManage}
           currencyCode={currencyCode}
-          onAvailabilityChanged={(productId, availability) => {
-            // Show the confirmed value now; the refresh below supersedes any older in-flight list request.
-            setProducts((current) =>
-              current
-                ? current.map((product) => (product.id === productId ? { ...product, availability } : product))
-                : current,
-            );
-            if (selectedCategoryId) void loadProducts(selectedCategoryId);
-          }}
-          onProductNotFound={() => {
-            if (selectedCategoryId) void loadProducts(selectedCategoryId);
-          }}
+          pendingProductIds={pendingAvailabilityIds}
+          availabilityErrors={availabilityErrors}
+          onSetAvailability={(product, available) => void handleSetAvailability(product, available)}
           onReorder={(productIds) => void handleReorderProducts(productIds)}
         />
       </div>

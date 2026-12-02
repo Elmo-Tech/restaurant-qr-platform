@@ -227,6 +227,143 @@ test.describe('availability is locked per product, not for the whole list', () =
   });
 });
 
+test.describe('an availability write belongs to the workspace, not to the list that started it', () => {
+  const classic = (page) => h.availabilitySwitch(page, 'Classic Burger');
+  const cola = (page) => h.availabilitySwitch(page, 'Cola');
+  const updating = msg('en', 'menu.products.updating');
+
+  test('navigating away and back while the write is pending keeps the product locked, and the one write is never duplicated', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    const slow = stub.hold('PATCH', availabilityPath(1)); // Classic Burger
+    await classic(page).click();
+    await expect.poll(() => slow.parked.length).toBe(1);
+
+    await h.categoryButton(page, 'Drinks').click(); // the list is replaced by a fresh one
+    await expect.poll(() => h.rowNames(page)).toEqual(['Mint Lemonade', 'Cola', 'Iced Coffee']);
+    await h.allProductsButton(page).click(); // ... and back: the same product again
+    await expect(h.row(page, 'Classic Burger')).toContainText(updating);
+    await expect(classic(page)).toBeDisabled();
+    await h.categoryButton(page, 'Burgers').click(); // and in its own category
+    await expect(h.row(page, 'Classic Burger')).toContainText(updating);
+    await expect(classic(page)).toBeDisabled();
+    await classic(page).evaluate((el) => { el.click(); el.click(); }); // nothing can start a second write
+    expect(availabilityPatches(stub)).toHaveLength(1);
+
+    slow.release();
+    await expect(classic(page)).toBeEnabled();
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.products.state.soldOut'));
+    expect(availabilityPatches(stub)).toHaveLength(1);
+    expect(h.saved(pid(1)).availability).toBe('SOLD_OUT');
+  });
+
+  test('a write confirmed while another category is on screen changes nothing there, and shows up when its product is listed again', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    const slow = stub.hold('PATCH', availabilityPath(1));
+    await classic(page).click();
+    await expect.poll(() => slow.parked.length).toBe(1);
+    await h.categoryButton(page, 'Drinks').click();
+    await expect.poll(() => h.rowNames(page)).toEqual(['Mint Lemonade', 'Cola', 'Iced Coffee']);
+
+    slow.release();
+    await expect.poll(() => h.saved(pid(1)).availability).toBe('SOLD_OUT');
+    expect(await h.rowNames(page)).toEqual(['Mint Lemonade', 'Cola', 'Iced Coffee']); // scope untouched
+    await expect(h.alerts(page)).toHaveCount(0);
+    await h.allProductsButton(page).click();
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(classic(page)).toBeEnabled();
+  });
+
+  test('independent products stay operable across navigation, and each write completes on its own', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    const slow = stub.hold('PATCH', availabilityPath(1)); // Classic Burger stays in flight
+    await classic(page).click();
+    await expect.poll(() => slow.parked.length).toBe(1);
+
+    await h.categoryButton(page, 'Drinks').click();
+    await expect.poll(() => h.rowNames(page)).toEqual(['Mint Lemonade', 'Cola', 'Iced Coffee']);
+    for (const name of ['Mint Lemonade', 'Cola', 'Iced Coffee']) await expect(h.availabilitySwitch(page, name)).toBeEnabled();
+    await cola(page).click(); // an independent write from the other category
+    await expect(cola(page)).toHaveAttribute('aria-checked', 'false');
+
+    await h.categoryButton(page, 'Burgers').click();
+    await expect(h.row(page, 'Classic Burger')).toContainText(updating); // still the original write
+    await expect(classic(page)).toBeDisabled();
+    await expect(h.availabilitySwitch(page, 'Spicy Chicken Burger')).toBeEnabled();
+
+    slow.release();
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+    await h.allProductsButton(page).click();
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(cola(page)).toHaveAttribute('aria-checked', 'false');
+    expect(availabilityPatches(stub).map((call) => call.path.split('/').slice(-2, -1)[0]).sort()).toEqual([pid(1), pid(6)].sort());
+  });
+
+  test('an older list response that arrives after the confirmation never puts the old state back', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    const slowWrite = stub.hold('PATCH', availabilityPath(1));
+    await classic(page).click();
+    await expect.poll(() => slowWrite.parked.length).toBe(1);
+
+    // A list read made BEFORE the write is applied on the server: it carries "available" and is answered late.
+    const lateList = stub.delayResponse('GET', /\/products$/);
+    await h.categoryButton(page, 'Burgers').click();
+    await expect.poll(() => lateList.parked.length).toBe(1);
+
+    slowWrite.release(); // the write is applied and confirmed meanwhile
+    await expect.poll(() => availabilityPatches(stub)[0]?.answer?.status).toBe(200);
+
+    lateList.release(); // the older answer (still "available") finally arrives, after the confirmation
+    // Whatever order the browser delivers the requests in, the older answer must lose: the confirmed state is what stays.
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.products.state.soldOut'));
+    await expect(classic(page)).toBeEnabled();
+    await page.waitForTimeout(500);
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+    expect(await h.rowNames(page)).toEqual(['Classic Burger', 'Spicy Chicken Burger', 'Veggie Burger', 'Double Smash']);
+    expect(h.saved(pid(1)).availability).toBe('SOLD_OUT');
+  });
+
+  test('a failure after navigation is reported on the product row where it is listed, and releases the lock for a retry', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    const slow = stub.hold('PATCH', availabilityPath(1));
+    await classic(page).click();
+    await expect.poll(() => slow.parked.length).toBe(1);
+    await h.categoryButton(page, 'Drinks').click();
+    await h.categoryButton(page, 'Burgers').click();
+    await expect(classic(page)).toBeDisabled();
+
+    stub.setPermissions(['menu.view']); // the Backend refuses the write when it is processed
+    slow.release();
+    const failed = h.row(page, 'Classic Burger').getByRole('alert');
+    await expect(failed).toContainText(msg('en', 'error.PERMISSION_DENIED'));
+    await expect(failed).toContainText('Classic Burger');
+    await expect(classic(page)).toBeEnabled();
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'true'); // the confirmed state
+    expect(h.saved(pid(1)).availability).toBe('AVAILABLE');
+    await expect(h.row(page, 'Spicy Chicken Burger').getByRole('alert')).toHaveCount(0);
+
+    stub.setPermissions(['menu.view', 'menu.manage']);
+    await classic(page).click(); // retry
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(h.row(page, 'Classic Burger').getByRole('alert')).toHaveCount(0);
+  });
+
+  test('moving between categories while a write is pending keeps the lock, and the category filter reset still works as before', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    await h.searchBox(page).fill('burger');
+    const slow = stub.hold('PATCH', availabilityPath(1));
+    await classic(page).click();
+    await expect.poll(() => slow.parked.length).toBe(1);
+    await h.categoryButton(page, 'Drinks').click();
+    await expect(h.searchBox(page)).toHaveValue(''); // the existing category-specific filter reset is unchanged
+    await h.categoryButton(page, 'Burgers').click();
+    await expect(classic(page)).toBeDisabled();
+    slow.release();
+    await expect(classic(page)).toHaveAttribute('aria-checked', 'false');
+  });
+});
+
 test.describe('empty states and filters', () => {
   test('the All products view of an empty menu says so in its own words; a category keeps the category wording', async ({ page, context }) => {
     await h.openMenu(page, context, { permissions: MANAGE, catalogue: withoutProducts(), wait: 'none' });
