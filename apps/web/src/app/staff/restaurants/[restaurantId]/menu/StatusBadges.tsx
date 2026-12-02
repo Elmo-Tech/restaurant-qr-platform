@@ -24,14 +24,24 @@ export function StatusBadge({ active }: { active: boolean }) {
   );
 }
 
+/**
+ * A Product's availability in plain words: "Available" / "Sold out temporarily". It says nothing about whether
+ * guests can SEE the product -- that is the separate visibility fact (`ProductHiddenBadge`).
+ */
 export function AvailabilityBadge({ availability }: { availability: ProductAvailability }) {
   const { t } = useStaffI18n();
   const isAvailable = availability === 'AVAILABLE';
   return (
     <Badge variant={isAvailable ? 'success' : 'destructive'} dot>
-      {isAvailable ? t('menu.badge.available') : t('menu.badge.soldOut')}
+      {isAvailable ? t('menu.products.state.available') : t('menu.products.state.soldOut')}
     </Badge>
   );
+}
+
+/** An INACTIVE Product is hidden from the guest menu whatever its availability is. Shown only when hidden. */
+export function ProductHiddenBadge() {
+  const { t } = useStaffI18n();
+  return <Badge variant="neutral" dot>{t('menu.products.state.hidden')}</Badge>;
 }
 
 export function FeaturedBadge() {

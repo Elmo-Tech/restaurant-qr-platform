@@ -26,6 +26,7 @@ const startFresh = (page) => page.getByText(msg('en', 'menu.fresh.action'));
 const importEntry = (page) => page.getByRole('link', { name: msg('en', 'import.entry') });
 const anyEditLink = (page) => page.getByRole('link', { name: /^Edit / });
 const needsScope = (page) => page.getByText(msg('en', 'menu.needsFullScope'));
+const readOnlyNote = (page) => page.getByText(msg('en', 'menu.products.readOnlyNote'));
 
 /** Asserts the whole workspace is read-only for this member. */
 async function expectReadOnly(page) {
@@ -37,7 +38,12 @@ async function expectReadOnly(page) {
   await expect(editMenu(page)).toHaveCount(0);
   await expect(startFresh(page)).toHaveCount(0);
   await expect(importEntry(page)).toHaveCount(0);
-  for (const name of ['Classic Burger', 'Double Smash', 'Cola']) await expect(h.availabilitySwitch(page, name)).toBeDisabled();
+  // Read-only means static status indicators, never disabled switches, plus an explanation.
+  await expect(h.rows(page).getByRole('switch')).toHaveCount(0);
+  await expect(h.rows(page).getByRole('button')).toHaveCount(0);
+  await expect(readOnlyNote(page)).toBeVisible();
+  await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.products.state.available'));
+  await expect(h.row(page, 'Double Smash')).toContainText(msg('en', 'menu.products.state.soldOut'));
   // Search and filters are reads: they stay usable for a read-only member.
   await h.searchBox(page).fill('cola');
   expect(await h.rowNames(page)).toEqual(['Cola']);
@@ -60,14 +66,15 @@ test.describe('menu workspace permissions', () => {
     // Read-only is not the "needs full scope" case: that note is for members who hold menu.manage.
     await expect(needsScope(page)).toHaveCount(0);
     // Sold-out state is still visible as text.
-    await expect(h.row(page, 'Double Smash')).toContainText(msg('en', 'menu.badge.soldOut'));
+    await expect(h.row(page, 'Double Smash')).toContainText(msg('en', 'menu.products.state.soldOut'));
   });
 
-  test('menu.view only: clicking a disabled switch sends nothing', async ({ page, context }) => {
+  test('menu.view only: there is no switch to operate, and tapping the static status sends nothing', async ({ page, context }) => {
     const stub = await h.openMenu(page, context, { permissions: VIEW_ONLY });
-    await h.availabilitySwitch(page, 'Classic Burger').click({ force: true }).catch(() => {});
+    await expect(h.availabilitySwitch(page, 'Classic Burger')).toHaveCount(0);
+    await h.row(page, 'Classic Burger').getByText(msg('en', 'menu.products.state.available')).click();
     expect(stub.writes()).toHaveLength(0);
-    await expect(h.availabilitySwitch(page, 'Classic Burger')).toHaveAttribute('aria-checked', 'true');
+    await expect(h.row(page, 'Classic Burger')).toContainText(msg('en', 'menu.products.state.available'));
   });
 
   test('menu.manage on a Branch-scoped membership: read-only, with the full-scope explanation', async ({ page, context }) => {

@@ -560,7 +560,13 @@ export function MenuWorkspace({
           }}
           canManage={canManage}
           currencyCode={currencyCode}
-          onAvailabilityChanged={() => {
+          onAvailabilityChanged={(productId, availability) => {
+            // Show the confirmed value now; the refresh below supersedes any older in-flight list request.
+            setProducts((current) =>
+              current
+                ? current.map((product) => (product.id === productId ? { ...product, availability } : product))
+                : current,
+            );
             if (selectedCategoryId) void loadProducts(selectedCategoryId);
           }}
           onProductNotFound={() => {

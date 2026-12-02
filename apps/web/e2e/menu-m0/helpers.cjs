@@ -90,8 +90,8 @@ async function openNew(page, context, { query = '', wait = true, ...options } = 
 
 /* ---------------------------------------------------------------- selectors */
 
-/** Every product row of the list (the real `<li data-reorder-row>`). */
-const rows = (page) => page.locator('li[data-reorder-row]').filter({ has: page.getByRole('switch') });
+/** Every product row of the list (the real `<li data-product-row>`; a read-only member's row has a static indicator, not a switch). */
+const rows = (page) => page.locator('li[data-product-row]');
 const row = (page, name) => rows(page).filter({ hasText: name });
 const rowNames = (page) => rows(page).evaluateAll((els) => els.map((el) => el.querySelector('[dir="auto"]')?.textContent?.trim() ?? ''));
 const availabilitySwitch = (page, name, locale = 'en') =>
