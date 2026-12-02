@@ -33,7 +33,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `create.spec.cjs` | Create & Continue, redirect to the persisted edit route, **partial-create recovery** (translation / image / size failures) with no duplicate create, staged Smart Image Matching choice. |
 | `permissions.spec.cjs` | `menu.view` only, Branch-scoped `menu.manage`, full scope, Menu Import entry gating, editor-route guards, suspended / unauthenticated / session-error, mid-session permission loss. |
 | `states.spec.cjs` | No menu, no category, no products, no match, loading, API failure + Retry, offline. |
-| `safe-save.spec.cjs` | **Phase 6A-1**: concurrent availability is never reverted, PATCH carries only changed fields, no-op writes are not sent, the dirty indicator through every transition, failed / partial saves keep unsaved edits, duplicate submits and late responses, the unsaved-navigation guard, save-mode labels, staged Smart Image Matching in the edit save. |
+| `safe-save.spec.cjs` | **Phase 6A-1**: concurrent availability is never reverted, PATCH carries only changed fields, no-op writes are not sent, the dirty indicator through every transition, failed / partial saves keep unsaved edits, duplicate submits and late responses, the unsaved-navigation guard, save-mode labels, staged Smart Image Matching in the edit save; **review fixes**: a delayed product response never overwrites a newer size-derived price or its baseline, a Save clicked while a size write (or the reload that follows a failed write / delete) runs waits for it, size edits stay immediate, and a confirmed server `null` image is never replaced by an older path. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -68,6 +68,7 @@ Asserting them would pin a defect or block its fix.
   request. Use a persistent rule and `clearRules()` before the retry.
 - `fail(...)` answers an error and applies **no** write. `hold(...)` parks a request and processes it on `release()`.
 - The image-suggestion lookup is a `POST` but a read; the specs exclude it when counting persisted writes.
+- `delayResponse(...)` processes the first matching request at once and answers it only on `release()` (a slow network); `hold(...)` instead processes it at release time. A *stale answer* needs the former.
 
 ## Mutation check (recorded 2026-12-02, against `e888615a`)
 
@@ -98,3 +99,16 @@ module, `safe-save.spec.cjs -g <area>` for the browser), and the source was rest
 | a create that finishes after the user left still redirects | 1 browser |
 | a failed availability write dropped from the form | 2 unit + 2 browser |
 | unsaved language drafts not counted as unsaved work | 2 browser |
+
+## Mutation check for the 6A-1 review fixes (recorded 2026-12-02, Node 24.23.0)
+
+Each defect was reintroduced in `apps/web/src` one at a time, `safe-save.spec.cjs -g "size writes|confirmed server image"` was run, and the source was restored byte for byte.
+
+| Defect reintroduced | Caught by (browser) |
+| --- | --- |
+| the product answer's price is not replaced by the size-confirmed price | 1 failure (delayed answer overwrites the size-derived price) |
+| Save does not wait for a running size write | 3 failures (running write, delete + reload, failed write + reload) |
+| the reload that follows a failed write / delete is not part of the size write | 2 failures (delete + reload, failed write + reload) |
+| a confirmed `null` image falls back to the older path | 2 failures (removed elsewhere, staged choice) |
+
+Known limitation: the Save wait covers size writes and the reload that follows them. A size write started *after* a header Save has begun is not queued behind it (it stays immediate); the stale-answer rule above covers that overlap.

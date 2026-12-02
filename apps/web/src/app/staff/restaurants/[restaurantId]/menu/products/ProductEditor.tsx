@@ -60,6 +60,7 @@ import {
   hasProductChanges,
   planProductWrite,
   reconcileAfterSave,
+  sameDecimal,
   shouldWriteAvailability,
   toDiscountInput,
   toFormState,
@@ -164,6 +165,20 @@ export function ProductEditor({
       mountedRef.current = false;
     };
   }, []);
+  // Size writes save immediately from the Sizes section and the Backend re-derives the Product price from them, so the
+  // header Save is coordinated with them (Phase 6A-1 review): `sizeWritesRef` counts size writes still running, and a Save
+  // clicked meanwhile waits (`savePending`) and then runs against the settled state; `sizePriceRef` is the latest price the
+  // sizes confirmed (null without active sizes), the one authority over an older product response.
+  const formRef = useRef<HTMLFormElement>(null);
+  const sizeWritesRef = useRef(0);
+  const sizePriceRef = useRef<string | null>(null);
+  const [sizeWriteBusy, setSizeWriteBusy] = useState(false);
+  const [savePhase, setSavePhase] = useState<'idle' | 'waiting' | 'ready'>('idle');
+  const savePending = savePhase !== 'idle';
+  const handleSizeWrite = useCallback((running: boolean) => {
+    sizeWritesRef.current = Math.max(0, sizeWritesRef.current + (running ? 1 : -1));
+    setSizeWriteBusy(sizeWritesRef.current > 0);
+  }, []);
   // Suggestions save with their own button; the section reports whether it holds unsaved changes.
   const [suggestionsDirty, setSuggestionsDirty] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
@@ -200,10 +215,14 @@ export function ProductEditor({
   const handleVariantsChange = useCallback((list: ProductVariant[]) => {
     setVariants(list);
     const active = list.filter((variant) => variant.status === 'ACTIVE');
-    if (active.length === 0) return;
+    if (active.length === 0) {
+      sizePriceRef.current = null;
+      return;
+    }
     const cheapest = active.reduce((best, variant) =>
       toMinorUnits(variant.price) < toMinorUnits(best.price) ? variant : best,
     );
+    sizePriceRef.current = cheapest.price;
     setForm((prev) => (prev.basePrice === cheapest.price ? prev : { ...prev, basePrice: cheapest.price }));
     // The price field is derived (read-only) while sizes exist and the Backend stored it when the size was written, so
     // it is not an unsaved edit: the snapshot follows it, and Save never re-sends it.
@@ -486,11 +505,33 @@ export function ProductEditor({
   if (mode === 'edit' && suggestionsDirty) unsavedSections.push(t('suggestions.product.title'));
   const hasUnsavedWork = headerDirty || unsavedSections.length > 0;
   // A save in flight is also something not to walk away from.
-  useUnsavedChangesGuard(hasUnsavedWork || isSubmitting, t('product.leaveConfirm'));
+  useUnsavedChangesGuard(hasUnsavedWork || isSubmitting || savePending, t('product.leaveConfirm'));
+
+  // When the running size writes have settled the Save is released (`ready`) in a later task, so the size write's own
+  // state updates (the derived price, the new snapshot) are committed first; the submit then reads them, not stale ones.
+  useEffect(() => {
+    if (savePhase !== 'waiting' || sizeWriteBusy) return;
+    const timer = setTimeout(() => setSavePhase((phase) => (phase === 'waiting' ? 'ready' : phase)), 0);
+    return () => clearTimeout(timer);
+  }, [savePhase, sizeWriteBusy]);
+  useEffect(() => {
+    if (savePhase !== 'ready') return;
+    formRef.current?.requestSubmit(); // `handleSubmit` leaves `ready` at once
+    // A form the browser refuses to submit never reaches it: do not stay disabled.
+    const timer = setTimeout(() => setSavePhase((phase) => (phase === 'ready' ? 'idle' : phase)), 0);
+    return () => clearTimeout(timer);
+  }, [savePhase]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isSubmitting || imageUploadBusy || submitLockRef.current) return;
+    if (sizeWritesRef.current > 0) {
+      // A size write is still running: it changes the Product price on the Backend. Hold this Save (nothing typed is
+      // lost) and submit again from the settled state once it finishes (the effects above `handleSubmit`).
+      setSavePhase('waiting');
+      return;
+    }
+    setSavePhase('idle');
     if (suggestions.stale) { setImageError(t('menu.image.selectionStale')); return; }
 
     if (form.categoryId === '') {
@@ -668,6 +709,12 @@ export function ProductEditor({
       let updated: Product | null = null;
       if (plan.fields.length > 0) {
         updated = await menuApi.updateProduct(restaurantId, productId, plan.patch);
+        // This answer can be older than a size write confirmed while it was in flight: while the Product has active
+        // sizes its price is the one they last confirmed, never the price in this (possibly stale) response.
+        const sizePrice = sizePriceRef.current;
+        if (sizePrice !== null && !sameDecimal(updated.basePrice, sizePrice)) {
+          updated = { ...updated, basePrice: sizePrice };
+        }
       }
 
       // 2. Availability: only through its own endpoint, only when the user changed it, and not when the server
@@ -690,12 +737,15 @@ export function ProductEditor({
         writtenAvailability = plan.availability; // the generic write's response already shows the requested value
       }
 
-      let finalImageAssetPath = updated?.primaryImageAssetPath ?? product?.primaryImageAssetPath ?? null;
+      // A confirmed server answer is the truth about the image, including an explicit `null` (removed elsewhere): only
+      // when the server was not asked (no generic write) does the editor's own last-known path stand.
+      const confirmedImageAssetPath = updated ? updated.primaryImageAssetPath : (product?.primaryImageAssetPath ?? null);
+      let finalImageAssetPath = confirmedImageAssetPath;
       let imageAssignmentFailed = false;
       if (suggestions.pending) {
         try {
           const image = await assignFoodImage(
-            restaurantId, 'PRODUCT', productId, suggestions.pending, product?.primaryImageAssetPath ?? null,
+            restaurantId, 'PRODUCT', productId, suggestions.pending, confirmedImageAssetPath,
           );
           finalImageAssetPath = image.assetPath;
           if (isCurrent()) setImageError(null);
@@ -787,7 +837,7 @@ export function ProductEditor({
     );
   }
 
-  const isBusy = isSubmitting || !canManage || imageUploadBusy;
+  const isBusy = isSubmitting || savePending || !canManage || imageUploadBusy;
   const displayImageUrl = pendingImagePreviewUrl ?? resolveAssetUrl(suggestions.pending?.assetPath ?? product?.primaryImageAssetPath);
   const hasRemovableImage = Boolean(suggestions.pending || suggestions.stale) ||
     (mode === 'create' ? pendingImageFile !== null : product?.primaryImageAssetPath != null);
@@ -879,7 +929,7 @@ export function ProductEditor({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+    <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-5">
       {/* Always-visible header: where you are, what you can jump to, and Save. */}
       <div className="sticky top-2 z-20 flex flex-col gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -921,7 +971,7 @@ export function ProductEditor({
               </span>
             ) : null}
             <Button type="submit" disabled={isBusy}>
-              {isSubmitting
+              {isSubmitting || savePending
                 ? t('common.saving')
                 : mode === 'create'
                   ? t('product.createContinue')
@@ -1120,6 +1170,7 @@ export function ProductEditor({
                 locales={locales}
                 contentLocale={activeLocale}
                 onVariantsChange={handleVariantsChange}
+                onWriteStateChange={handleSizeWrite}
                 onNamesChange={handleVariantNames}
               />
             ) : (

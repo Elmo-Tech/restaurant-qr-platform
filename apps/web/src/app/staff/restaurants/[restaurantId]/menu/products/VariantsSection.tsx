@@ -42,6 +42,8 @@ export interface VariantsSectionProps {
   contentLocale: string;
   /** Called with the current sizes whenever they load or change, so the editor can follow them. */
   onVariantsChange?: (variants: ProductVariant[]) => void;
+  /** Called with `true` when a size write starts and `false` when it settles, so the editor's Save can wait for it. */
+  onWriteStateChange?: (running: boolean) => void;
   /** Called with each size's name in the content language being edited (secondary languages only), for the preview. */
   onNamesChange?: (locale: string | null, names: Record<string, string>) => void;
 }
@@ -63,6 +65,7 @@ export function VariantsSection({
   locales,
   contentLocale,
   onVariantsChange,
+  onWriteStateChange,
   onNamesChange,
 }: VariantsSectionProps) {
   const { t } = useStaffI18n();
@@ -135,6 +138,7 @@ export function VariantsSection({
   /** Runs one mutation; on failure shows the Backend's message. */
   const run = useCallback(async (action: () => Promise<unknown>): Promise<boolean> => {
     setActionError(null);
+    onWriteStateChange?.(true);
     try {
       await action();
       return true;
@@ -145,16 +149,24 @@ export function VariantsSection({
       }
       setActionError(describeError(err));
       return false;
+    } finally {
+      onWriteStateChange?.(false);
     }
-  }, []);
+  }, [onWriteStateChange]);
 
+  // Always the follow-up of a write (after a failure, a delete or a reorder): it is part of that write, so the editor's
+  // Save keeps waiting through it. It starts in the same microtask chain as the write's own settle, so the count never
+  // visibly drops to zero in between.
   const reload = useCallback(async () => {
+    onWriteStateChange?.(true);
     try {
       setVariants(await menuApi.listProductVariants(restaurantId, productId));
     } catch (err) {
       if (isUnauthenticatedError(err)) redirectToLogin();
+    } finally {
+      onWriteStateChange?.(false);
     }
-  }, [restaurantId, productId]);
+  }, [restaurantId, productId, onWriteStateChange]);
 
   async function move(index: number, direction: -1 | 1) {
     const target = index + direction;

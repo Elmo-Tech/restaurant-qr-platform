@@ -580,6 +580,163 @@ test.describe('Smart Image Matching is preserved in the edit save', () => {
   });
 });
 
+test.describe('header Save versus immediate size writes', () => {
+  const sizePrice = (page, index) => page.locator('[id^="variant-price-"]').nth(index);
+  const variantPatches = (stub) => stub.writes().filter((call) => call.method === 'PATCH' && /\/variants\/[^/]+$/.test(call.path));
+  const editSizePrice = async (page, index, value) => {
+    await sizePrice(page, index).fill(value);
+    await sizePrice(page, index).blur();
+  };
+
+  test('a delayed product response cannot overwrite a newer size-derived price or its baseline', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7)); // sizes 40.00 / 55.00 / 70.00: the price follows the cheapest
+    await expect(price(page)).toHaveValue('40.00');
+    const late = stub.delayResponse('PATCH', /\/products\/[^/]+$/);
+    await nameInput(page).fill('Iced Coffee XL');
+    await save(page).click(); // the server takes the rename at once; its answer (price 40.00) is slow
+    await expect.poll(() => generalPatches(stub).length).toBe(1);
+
+    await editSizePrice(page, 0, '35.00'); // an immediate size write meanwhile: the server price is now 35.00
+    await expect(price(page)).toHaveValue('35.00');
+    expect(stub.product(pid(7)).basePrice).toBe('35.00');
+
+    late.release(); // the OLDER answer arrives last
+    await expect(savedNotice(page)).toBeVisible();
+    await expect(price(page)).toHaveValue('35.00');
+    await expect(nameInput(page)).toHaveValue('Iced Coffee XL');
+    await expect(unsavedHeader(page)).toHaveCount(0);
+
+    // The baseline is the size-derived price too: nothing to save, and the next real edit sends only itself.
+    await save(page).click();
+    await expect(noChanges(page)).toBeVisible();
+    await toggle(page, 'menu.badge.featured').click();
+    await save(page).click();
+    await expect.poll(() => generalPatches(stub).length).toBe(2);
+    expect(generalPatches(stub).map((call) => call.body)).toEqual([{ name: 'Iced Coffee XL' }, { featured: true }]);
+    expect(stub.product(pid(7)).basePrice).toBe('35.00');
+    expect(h.saved(pid(7)).name).toBe('Iced Coffee XL');
+  });
+
+  test('a size write already running when Save is clicked finishes first; the typed edits stay and are then saved against the settled state', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(2)); // no sizes: the price is typed
+    await price(page).fill('50.00');
+    const heldSize = stub.hold('POST', /\/products\/[^/]+\/variants$/);
+    await page.locator('#variant-new-name').fill('Small');
+    await page.locator('#variant-new-price').fill('60.00');
+    await page.getByRole('button', { name: msg('en', 'variants.add'), exact: true }).click();
+    await expect.poll(() => heldSize.parked.length).toBe(1);
+
+    await nameInput(page).fill('Spicy Chicken Burger 2');
+    await save(page).click(); // the size write is still running
+    await expect(price(page)).toHaveValue('50.00'); // nothing typed is lost while it waits
+    await expect(nameInput(page)).toHaveValue('Spicy Chicken Burger 2');
+    await expect(unsavedHeader(page)).toBeVisible();
+    expect(generalPatches(stub)).toHaveLength(0); // no product write races the size write
+
+    heldSize.release();
+    await expect(savedNotice(page)).toBeVisible();
+    // The price is now derived from the new size, so the stale typed 50.00 is never written over it.
+    expect(generalPatches(stub).map((call) => call.body)).toEqual([{ name: 'Spicy Chicken Burger 2' }]);
+    await expect(price(page)).toHaveValue('60.00');
+    expect(h.saved(pid(2))).toMatchObject({ name: 'Spicy Chicken Burger 2', price: '60.00' });
+    await expect(unsavedHeader(page)).toHaveCount(0);
+  });
+
+  test('delete then reload: a Save clicked while the size list is still reloading waits for it, so the price it shows is the settled one', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7)); // 40.00 / 55.00 / 70.00
+    answerDialogs(page, true);
+    const reloading = stub.hold('GET', /\/products\/[^/]+\/variants$/); // the list read that follows the delete
+    await page.getByRole('button', { name: msg('en', 'variants.delete'), exact: true }).first().click(); // the cheapest size
+    await expect.poll(() => reloading.parked.length).toBe(1);
+    expect(stub.product(pid(7)).basePrice).toBe('55.00'); // the Backend already re-derived the price
+
+    await nameInput(page).fill('Iced Coffee XL');
+    await save(page).click();
+    await expect(nameInput(page)).toHaveValue('Iced Coffee XL'); // nothing typed is lost while it waits
+    expect(generalPatches(stub)).toHaveLength(0); // no product write races the unfinished reload
+
+    reloading.release();
+    await expect(savedNotice(page)).toBeVisible();
+    expect(generalPatches(stub).map((call) => call.body)).toEqual([{ name: 'Iced Coffee XL' }]);
+    await expect(price(page)).toHaveValue('55.00'); // never the deleted size's 40.00
+    await expect(unsavedHeader(page)).toHaveCount(0);
+    expect(stub.variants(pid(7)).map((variant) => variant.price)).toEqual(['55.00', '70.00']);
+  });
+
+  test('a failed size write is followed by a reload: a Save clicked meanwhile waits for that reload too', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7));
+    stub.fail('PATCH', /\/variants\/[^/]+$/);
+    const reloading = stub.hold('GET', /\/products\/[^/]+\/variants$/);
+    await editSizePrice(page, 0, '35.00');
+    await expect.poll(() => reloading.parked.length).toBe(1);
+
+    await nameInput(page).fill('Iced Coffee XL');
+    await save(page).click();
+    expect(generalPatches(stub)).toHaveLength(0);
+
+    reloading.release();
+    await expect(savedNotice(page)).toBeVisible();
+    expect(generalPatches(stub).map((call) => call.body)).toEqual([{ name: 'Iced Coffee XL' }]);
+    await expect(price(page)).toHaveValue('40.00'); // the failed edit changed nothing
+    expect(variantPatches(stub)).toHaveLength(1);
+  });
+
+  test('size edits stay immediate while a header save is in flight and are never queued behind it', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7));
+    const late = stub.delayResponse('PATCH', /\/products\/[^/]+$/);
+    await nameInput(page).fill('Iced Coffee XL');
+    await save(page).click();
+    await expect.poll(() => generalPatches(stub).length).toBe(1);
+    await editSizePrice(page, 1, '58.00'); // a size that is not the cheapest
+    await expect.poll(() => variantPatches(stub).length).toBe(1);
+    expect(variantPatches(stub)[0].body).toEqual({ price: '58.00' });
+    late.release();
+    await expect(savedNotice(page)).toBeVisible();
+    await expect(price(page)).toHaveValue('40.00');
+    expect(stub.variants(pid(7)).map((variant) => variant.price)).toEqual(['40.00', '58.00', '70.00']);
+    await expect(unsavedHeader(page)).toHaveCount(0);
+  });
+});
+
+test.describe('a confirmed server image state is never replaced by an older path', () => {
+  const withImage = (s) => { s.product(pid(2)).primaryImageAssetPath = '/media/old-photo.png'; };
+  const photo = (page) => page.locator('img[src$="/media/old-photo.png"]');
+
+  test('the image was removed elsewhere: the next save confirms "no image" and the editor stops showing the old one', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(2), { before: withImage });
+    await expect(photo(page)).toHaveCount(1);
+    stub.moveExternally(pid(2), { primaryImageAssetPath: null }); // another user removed the photo after this editor loaded
+    await price(page).fill('99.90');
+    await save(page).click();
+    await expect(savedNotice(page)).toBeVisible();
+    await expect(photo(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: msg('en', 'menu.image.remove') })).toHaveCount(0);
+    expect(generalPatches(stub)[0].body).toEqual({ basePrice: '99.90' });
+  });
+
+  test('a staged choice is assigned against the confirmed (empty) image state, not the stale one', async ({ page, context }) => {
+    const candidate = { imageId: 'img-1', expectedRevision: 3, assetPath: '/media/library-1.png' };
+    const stub = await h.openEditor(page, context, pid(2), { before: (s) => { withImage(s); s.state.foodImageCandidates = [candidate]; } });
+    await page.getByRole('button', { name: msg('en', 'menu.image.suggestOther'), exact: true }).click();
+    await page.getByRole('button', { name: msg('en', 'menu.image.choice', { count: 1 }) }).click();
+    stub.moveExternally(pid(2), { primaryImageAssetPath: null });
+    await price(page).fill('99.90');
+    await save(page).click();
+    await expect(savedNotice(page)).toBeVisible();
+    const assign = stub.writes().find((call) => call.method === 'PUT' && /food-image-suggestions\/PRODUCT\//.test(call.path));
+    expect(assign.body.expectedCurrentImageAssetPath).toBeNull();
+  });
+
+  test('a save with no product write keeps the image the editor already shows', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(2), { before: withImage });
+    await availableSwitch(page).click();
+    await save(page).click();
+    await expect(savedNotice(page)).toBeVisible();
+    expect(generalPatches(stub)).toHaveLength(0);
+    await expect(photo(page)).toHaveCount(1);
+  });
+});
+
 test.describe('RTL and small screens', () => {
   test.use({ viewport: { width: 320, height: 640 } });
 
