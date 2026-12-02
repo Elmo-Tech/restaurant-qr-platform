@@ -111,4 +111,11 @@ Each defect was reintroduced in `apps/web/src` one at a time, `safe-save.spec.cj
 | the reload that follows a failed write / delete is not part of the size write | 2 failures (delete + reload, failed write + reload) |
 | a confirmed `null` image falls back to the older path | 2 failures (removed elsewhere, staged choice) |
 
+Second review round: the size-derived price is now applied against the latest confirmed state when the save is *applied* (after its availability / image writes), and only when a size write confirmed a different price during the save (`sizePriceConfirmedDuring`); otherwise the answers stand, so a fresh server price is never replaced by an older loaded size snapshot. Five more browser regressions plus two unit tests.
+
+| Defect reintroduced | Caught by (browser) |
+| --- | --- |
+| the local size price overrides unconditionally (even with no newer size confirmation) | 1 failure (fresh server price replaced by the older loaded snapshot) |
+| the size price is read when the save starts instead of when it is applied | 4 failures (generic + availability, availability only, staged image, delayed answer) |
+
 Known limitation: the Save wait covers size writes and the reload that follows them. A size write started *after* a header Save has begun is not queued behind it (it stays immediate); the stale-answer rule above covers that overlap.

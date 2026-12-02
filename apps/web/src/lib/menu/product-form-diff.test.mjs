@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EMPTY_FORM, toFormState, toDiscountInput, sameDecimal, planProductWrite, hasProductChanges,
-  discountNeedsValidation, shouldWriteAvailability, reconcileAfterSave,
+  discountNeedsValidation, shouldWriteAvailability, reconcileAfterSave, sizePriceConfirmedDuring,
 } from './product-form-diff.ts';
 
 const product = (overrides = {}) => ({
@@ -202,4 +202,19 @@ test('the form of a new product starts clean against its own initial snapshot', 
   const initial = { ...EMPTY_FORM, categoryId: 'cat-a', displayOrder: '4' };
   assert.equal(hasProductChanges(initial, { ...initial }), false);
   assert.equal(hasProductChanges(initial, { ...initial, name: 'X' }), true);
+});
+
+test('a size price confirmed during the save wins; an unchanged snapshot never overrides a fresh answer', () => {
+  assert.equal(sizePriceConfirmedDuring('40.00', '35.00'), '35.00'); // a newer local size confirmation
+  assert.equal(sizePriceConfirmedDuring('40.00', '40.00'), null); // nothing newer: the answers stand
+  assert.equal(sizePriceConfirmedDuring(null, '35.00'), '35.00'); // sizes first confirmed during the save
+  assert.equal(sizePriceConfirmedDuring('40.00', null), null); // no active sizes: the Product's own price
+  assert.equal(sizePriceConfirmedDuring(null, null), null);
+});
+
+test('the size price is compared as an exact decimal and returned exactly as the sizes confirmed it', () => {
+  assert.equal(sizePriceConfirmedDuring('40', '40.00'), null); // same amount, different spelling: not newer
+  assert.equal(sizePriceConfirmedDuring('0.10', '0.1'), null);
+  assert.equal(sizePriceConfirmedDuring('1234567890.12', '1234567890.13'), '1234567890.13'); // beyond float precision
+  assert.equal(sizePriceConfirmedDuring('40.00', '35.5'), '35.5'); // never reformatted
 });

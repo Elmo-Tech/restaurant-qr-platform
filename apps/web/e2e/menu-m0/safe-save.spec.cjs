@@ -681,6 +681,93 @@ test.describe('header Save versus immediate size writes', () => {
     expect(variantPatches(stub)).toHaveLength(1);
   });
 
+  test('a size price confirmed while the availability write is still running survives the final reconciliation', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7)); // 40.00 / 55.00 / 70.00
+    const slowAvailability = stub.delayResponse('PATCH', /\/availability$/);
+    await nameInput(page).fill('Iced Coffee XL');
+    await availableSwitch(page).click();
+    await save(page).click();
+    await expect.poll(() => availabilityPatches(stub).length).toBe(1); // the generic write is done, availability is in flight
+
+    await editSizePrice(page, 0, '35.00'); // a newer size-derived price, confirmed before Save finishes
+    await expect(price(page)).toHaveValue('35.00');
+
+    slowAvailability.release();
+    await expect(savedNotice(page)).toBeVisible();
+    await expect(price(page)).toHaveValue('35.00');
+    await expect(unsavedHeader(page)).toHaveCount(0);
+    await save(page).click();
+    await expect(noChanges(page)).toBeVisible(); // the baseline is the newer price too
+    expect(stub.product(pid(7)).basePrice).toBe('35.00');
+  });
+
+  test('an availability-only save does not put the old price back over a size price confirmed meanwhile', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7));
+    const slowAvailability = stub.delayResponse('PATCH', /\/availability$/);
+    await availableSwitch(page).click();
+    await save(page).click(); // no generic write at all
+    await expect.poll(() => availabilityPatches(stub).length).toBe(1);
+    expect(generalPatches(stub)).toHaveLength(0);
+
+    await editSizePrice(page, 0, '35.00');
+    await expect(price(page)).toHaveValue('35.00');
+
+    slowAvailability.release();
+    await expect(savedNotice(page)).toBeVisible();
+    await expect(price(page)).toHaveValue('35.00');
+    await expect(unsavedHeader(page)).toHaveCount(0);
+    await save(page).click();
+    await expect(noChanges(page)).toBeVisible();
+  });
+
+  test('a size price confirmed while a staged image choice is being assigned survives the final reconciliation', async ({ page, context }) => {
+    const candidate = { imageId: 'img-1', expectedRevision: 3, assetPath: '/media/library-1.png' };
+    const stub = await h.openEditor(page, context, pid(7), { before: (s) => { s.state.foodImageCandidates = [candidate]; } });
+    await page.getByRole('button', { name: msg('en', 'menu.image.suggest'), exact: true }).click();
+    await page.getByRole('button', { name: msg('en', 'menu.image.choice', { count: 1 }) }).click();
+    const slowAssign = stub.delayResponse('PUT', /food-image-suggestions\/PRODUCT\//);
+    await toggle(page, 'menu.badge.featured').click();
+    await save(page).click();
+    await expect.poll(() => stub.writes().filter((call) => /food-image-suggestions\/PRODUCT\//.test(call.path)).length).toBe(1);
+
+    await editSizePrice(page, 0, '35.00');
+    await expect(price(page)).toHaveValue('35.00');
+
+    slowAssign.release();
+    await expect(savedNotice(page)).toBeVisible();
+    await expect(price(page)).toHaveValue('35.00');
+    await expect(unsavedHeader(page)).toHaveCount(0);
+  });
+
+  test('with no newer local size change, the fresh server price from the answer is kept, not the older loaded size snapshot', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7)); // the editor loaded the sizes at 40.00 / 55.00 / 70.00
+    // Someone else cheapened the first size after this editor loaded: the Backend price is now 38.00.
+    stub.variants(pid(7))[0].price = '38.00';
+    stub.moveExternally(pid(7), { basePrice: '38.00' });
+    await nameInput(page).fill('Iced Coffee XL');
+    await save(page).click();
+    await expect(savedNotice(page)).toBeVisible();
+    expect(generalPatches(stub)[0].body).toEqual({ name: 'Iced Coffee XL' });
+    await expect(price(page)).toHaveValue('38.00');
+    await expect(unsavedHeader(page)).toHaveCount(0);
+    await save(page).click();
+    await expect(noChanges(page)).toBeVisible();
+  });
+
+  test('a size edit that confirms the same price changes nothing: the fresh answer still stands', async ({ page, context }) => {
+    const stub = await h.openEditor(page, context, pid(7));
+    const late = stub.delayResponse('PATCH', /\/products\/[^/]+$/);
+    await nameInput(page).fill('Iced Coffee XL');
+    await save(page).click();
+    await expect.poll(() => generalPatches(stub).length).toBe(1);
+    await editSizePrice(page, 1, '58.00'); // not the cheapest: the derived price stays 40.00
+    await expect.poll(() => variantPatches(stub).length).toBe(1);
+    late.release();
+    await expect(savedNotice(page)).toBeVisible();
+    await expect(price(page)).toHaveValue('40.00');
+    await expect(unsavedHeader(page)).toHaveCount(0);
+  });
+
   test('size edits stay immediate while a header save is in flight and are never queued behind it', async ({ page, context }) => {
     const stub = await h.openEditor(page, context, pid(7));
     const late = stub.delayResponse('PATCH', /\/products\/[^/]+$/);

@@ -60,7 +60,7 @@ import {
   hasProductChanges,
   planProductWrite,
   reconcileAfterSave,
-  sameDecimal,
+  sizePriceConfirmedDuring,
   shouldWriteAvailability,
   toDiscountInput,
   toFormState,
@@ -576,6 +576,8 @@ export function ProductEditor({
 
     submitLockRef.current = true;
     const generation = ++saveGenerationRef.current;
+    // What the Sizes section had confirmed when this save began (see `sizePriceConfirmedDuring`).
+    const sizePriceAtStart = sizePriceRef.current;
     const isCurrent = () => mountedRef.current && saveGenerationRef.current === generation;
     setIsSubmitting(true);
     setFormError(null);
@@ -709,12 +711,6 @@ export function ProductEditor({
       let updated: Product | null = null;
       if (plan.fields.length > 0) {
         updated = await menuApi.updateProduct(restaurantId, productId, plan.patch);
-        // This answer can be older than a size write confirmed while it was in flight: while the Product has active
-        // sizes its price is the one they last confirmed, never the price in this (possibly stale) response.
-        const sizePrice = sizePriceRef.current;
-        if (sizePrice !== null && !sameDecimal(updated.basePrice, sizePrice)) {
-          updated = { ...updated, basePrice: sizePrice };
-        }
       }
 
       // 2. Availability: only through its own endpoint, only when the user changed it, and not when the server
@@ -766,17 +762,24 @@ export function ProductEditor({
         updated,
         availability: { requested: plan.availability, written: writtenAvailability, failed: availabilityWarning !== null },
       });
+      // Applied now, against the latest confirmed state: a size write confirmed while the writes above were running is
+      // newer than every answer this save received (and than the snapshot it started from), so its price wins. With no
+      // such write the answers stand, so a fresh server price is never replaced by an older loaded size snapshot.
+      const sizePrice = sizePriceConfirmedDuring(sizePriceAtStart, sizePriceRef.current);
+      const withSizePrice = (state: ProductFormState): ProductFormState =>
+        sizePrice === null ? state : { ...state, basePrice: sizePrice };
       const row = updated ?? product;
       if (row) {
         const finalProduct: Product = {
           ...row,
+          basePrice: sizePrice ?? row.basePrice,
           availability: reconciled.baseline.availability,
           primaryImageAssetPath: finalImageAssetPath,
         };
         setProduct(finalProduct);
       }
-      setBaseline(reconciled.baseline);
-      setForm(reconciled.form);
+      setBaseline(withSizePrice(reconciled.baseline));
+      setForm(withSizePrice(reconciled.form));
       setSaveNotice(
         availabilityWarning
           ? t('product.availabilityFailed', { reason: availabilityWarning })

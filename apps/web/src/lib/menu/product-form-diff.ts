@@ -212,6 +212,21 @@ export function shouldWriteAvailability(
   return plan.availability;
 }
 
+/**
+ * The size-derived price a save must keep over its own (possibly older) server answers, or `null` when the answers
+ * stand.
+ *
+ * `atStart` is the price the Sizes section had confirmed when the save began, `latest` what it has confirmed at the
+ * moment the save is applied. Only a price confirmed by a size write DURING the save is newer than the save's answers;
+ * an unchanged snapshot (even an older one the user loaded, while someone else changed the Backend price) must never
+ * override a fresh answer. Money is compared exactly, and the returned value is the sizes' own string, unchanged.
+ */
+export function sizePriceConfirmedDuring(atStart: string | null, latest: string | null): string | null {
+  if (latest === null) return null; // no active sizes: the price is the Product's own
+  if (atStart !== null && sameDecimal(atStart, latest)) return null;
+  return latest;
+}
+
 export interface SaveOutcome {
   /** The server product returned by the generic write, or `null` when no generic write was needed. */
   updated: Product | null;
