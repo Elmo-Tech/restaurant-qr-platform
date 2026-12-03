@@ -103,6 +103,7 @@ jobs:
           node --experimental-strip-types --test
           apps/web/src/lib/menu/product-form-diff.test.mjs
           apps/web/src/lib/menu/unsaved-navigation.test.mjs
+          apps/web/src/lib/menu/daily-operations.test.mjs
 
       - name: Dashboard D1 source recovery and WhatsApp safeguards
         run: >-
@@ -317,6 +318,7 @@ jobs:
           src/lib/staff/focus-invalid-field.ts
           src/lib/menu/product-form-diff.ts
           src/lib/menu/unsaved-navigation.ts
+          src/lib/menu/daily-operations.ts
           src/lib/menu/use-unsaved-changes-guard.ts
           src/lib/contact/international-phone.ts
           src/lib/kitchen/board-state.ts
