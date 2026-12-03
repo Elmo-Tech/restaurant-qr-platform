@@ -152,14 +152,18 @@ Browse eligible library images (same eligibility filter). `limit` 1..48 (default
 
 ## 4. Publication (provisioning) behaviour
 
-Unchanged saga; the writer additionally, inside its transaction and before writing:
+The writer validates inside the menu transaction and before writing:
 1. every STAGED ref must exist, belong to this case and be unexpired, and its bytes pass an integrity (sha-256) check;
 2. every LIBRARY ref must still be eligible AT THE SAME revision, with intact bytes.
 Otherwise publication is refused (nothing written) with code **`ONBOARDING_MENU_IMAGE_UNAVAILABLE`** and
 `problems: ["menus[0].categories[1].products[2].image", …]` (entity paths). Nothing is dropped or substituted.
-Staged images are copied to the tenant media location as `/media/<stagedImageId>.<ext>` (deterministic: a retry after an
-interruption rewrites the same file, never a duplicate) and written to `products.primary_image_asset_path` /
-`categories.image_asset_path`; library images are assigned by the same authorized shared-path assignment as Staff.
+The committed menu stores deterministic `/media/<stagedImageId>.<ext>` paths without exposing staged bytes before commit.
+After commit, the writer atomically links each still-referenced staged file into the same media volume, checks its
+fingerprint and only then removes its staging record. This requires hard-link support on the uploads filesystem.
+A failure leaves the committed menu and staging records for retry, reports `ONBOARDING_MENU_IMAGE_UNAVAILABLE`, and
+prevents the saga from marking the case READY. Retry and the hourly sweep finish interrupted promotion without a second
+menu or duplicate file. Until recovery a committed image URL can temporarily return 404; staging itself is never public.
+Library images are assigned by the same authorized shared-path assignment as Staff.
 Existing menu-publication problem paths for the rest of the draft are the writer's current ones (translations/locale/
 price/…); the image problems always end in `.image`.
 

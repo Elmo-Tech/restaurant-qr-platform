@@ -1,6 +1,9 @@
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { createMenuImagesHarness } from './support/onboarding-menu-images-harness';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { fork } from 'node:child_process';
+import { access, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../src/database/prisma.service';
 import { Prisma } from '../src/generated/prisma/client';
@@ -51,6 +54,7 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
   let prisma: PrismaService;
   let audit: PlatformAuditService;
   let writer: OnboardingMenuWriterService;
+  let imageHarness: ReturnType<typeof createMenuImagesHarness>;
   let admin: PlatformAdminPrincipal;
   const caseIds: string[] = [];
   const restaurantIds: string[] = [];
@@ -62,10 +66,11 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
     );
     await assertSandboxIdentity(prisma);
     audit = new PlatformAuditService(prisma);
+    imageHarness = createMenuImagesHarness(prisma, audit);
     writer = new OnboardingMenuWriterService(
       prisma,
       audit,
-      createMenuImagesHarness(prisma, audit).images,
+      imageHarness.images,
     );
     const email = `menu-writer-${randomUUID()}@example.test`;
     const row = await prisma.platformAdmin.create({
@@ -109,6 +114,8 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
       await prisma.platformAdmin.delete({ where: { id: admin.adminId } });
     } finally {
       await prisma?.$disconnect();
+      if (imageHarness)
+        await rm(imageHarness.uploadDir, { recursive: true, force: true });
     }
   });
 
@@ -167,6 +174,251 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
       packageId: pkg.id,
     };
   }
+
+  async function stagedFixture() {
+    const id = randomUUID();
+    const bytes = Buffer.from(`private staged image ${id}`);
+    const stagedDraft = structuredClone(draft);
+    stagedDraft.menus[0].categories[0].products[0].image = {
+      source: 'STAGED',
+      imageId: id,
+    };
+    const target = await fixture({ menuDraft: stagedDraft });
+    await imageHarness.staging.write(id, 'image/png', bytes);
+    await prisma.onboardingCaseMenuImage.create({
+      data: {
+        id,
+        caseId: target.caseId,
+        mimeType: 'image/png',
+        sizeBytes: bytes.length,
+        width: 1,
+        height: 1,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        expiresAt: new Date(Date.now() + 3600000),
+      },
+    });
+    return { ...target, id, bytes };
+  }
+
+  it('keeps staged bytes private while the real publication transaction is uncommitted', async () => {
+    const target = await stagedFixture();
+    let entered!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const spy = jest.spyOn(audit, 'record').mockImplementationOnce(async () => {
+      entered();
+      await blocked;
+      throw new Error('rollback');
+    });
+    const publishing = writer.publish(admin, {
+      caseId: target.caseId,
+      provisioningKey: target.provisioningKey,
+    });
+    const failure = expect(publishing).rejects.toThrow('rollback');
+    try {
+      await reached;
+      expect(
+        await prisma.product.count({
+          where: { restaurantId: target.restaurantId },
+        }),
+      ).toBe(0);
+      await expect(
+        access(join(imageHarness.uploadDir, `${target.id}.png`)),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      release();
+      await failure;
+      spy.mockRestore();
+    }
+    expect(
+      await writer.publish(admin, {
+        caseId: target.caseId,
+        provisioningKey: target.provisioningKey,
+      }),
+    ).toEqual({ outcome: 'published' });
+  });
+
+  it('fails closed on a conflicting public file and retries after storage is repaired', async () => {
+    const target = await stagedFixture();
+    const path = join(imageHarness.uploadDir, `${target.id}.png`);
+    await writeFile(path, 'unrelated existing file');
+    const result = await writer.publish(admin, {
+      caseId: target.caseId,
+      provisioningKey: target.provisioningKey,
+    });
+    expect(result).toMatchObject({
+      outcome: 'refused',
+      code: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+    });
+    if (result.outcome !== 'refused') throw new Error('Expected refusal');
+    expect(typeof result.checkpointRevision).toBe('number');
+    expect(await readFile(path, 'utf8')).toBe('unrelated existing file');
+    expect(
+      await prisma.onboardingCaseMenuImage.count({
+        where: { caseId: target.caseId },
+      }),
+    ).toBe(1);
+    await unlink(path);
+    expect(
+      await writer.publish(admin, {
+        caseId: target.caseId,
+        provisioningKey: target.provisioningKey,
+      }),
+    ).toEqual({ outcome: 'alreadyPublished' });
+    expect(await readFile(path)).toEqual(target.bytes);
+  });
+
+  it('serializes concurrent Staff image removal with post-commit promotion', async () => {
+    const target = await stagedFixture();
+    let entered!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = imageHarness.staging.promote.bind(imageHarness.staging);
+    const spy = jest
+      .spyOn(imageHarness.staging, 'promote')
+      .mockImplementationOnce(async (row) => {
+        entered();
+        await blocked;
+        return original(row);
+      });
+    const publishing = writer.publish(admin, {
+      caseId: target.caseId,
+      provisioningKey: target.provisioningKey,
+    });
+    try {
+      await reached;
+      const product = await prisma.product.findFirstOrThrow({
+        where: { restaurantId: target.restaurantId },
+      });
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SET LOCAL lock_timeout = '200ms'`;
+          await tx.product.update({
+            where: { id: product.id },
+            data: { primaryImageAssetPath: null },
+          });
+        }),
+      ).rejects.toThrow();
+      release();
+      expect(await publishing).toEqual({ outcome: 'published' });
+      await prisma.product.update({
+        where: { id: product.id },
+        data: { primaryImageAssetPath: null },
+      });
+      if (!product.primaryImageAssetPath) throw new Error('Expected published image path');
+      await imageHarness.files.deleteImage(product.primaryImageAssetPath);
+      await expect(
+        access(join(imageHarness.uploadDir, `${target.id}.png`)),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['before-commit', 'after-commit', 'after-link'] as const)(
+    'recovers after a real process crash at %s without publishing staged bytes early',
+    async (phase) => {
+      const target = await stagedFixture();
+      const publicFile = join(imageHarness.uploadDir, `${target.id}.png`);
+      const worker = fork(
+        join(__dirname, 'support/onboarding-menu-crash-worker.ts'),
+        [],
+        {
+          cwd: process.cwd(),
+          execArgv: [
+            '-r',
+            require.resolve('ts-node/register/transpile-only'),
+            '-r',
+            join(process.cwd(), 'scripts/nodenext-require-shim.js'),
+          ],
+          env: {
+            ...process.env,
+            ONBOARDING_CRASH_FIXTURE: JSON.stringify({
+              ...target,
+              uploadDir: imageHarness.uploadDir,
+              admin,
+              phase,
+            }),
+          },
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        },
+      );
+      let errors = '';
+      worker.stderr?.on('data', (chunk: Buffer) => {
+        errors += chunk.toString();
+      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(
+            () => reject(new Error(`worker checkpoint timed out: ${errors}`)),
+            20000,
+          );
+          worker.once('message', () => {
+            clearTimeout(timeout);
+            resolve();
+          });
+          worker.once('exit', (code) => {
+            clearTimeout(timeout);
+            reject(new Error(`worker exited ${code}: ${errors}`));
+          });
+        });
+        const checkpoint = await prisma.onboardingCase.findUniqueOrThrow({
+          where: { id: target.caseId },
+        });
+        if (phase === 'before-commit')
+          expect(checkpoint.menuPublishedAt).toBeNull();
+        else expect(checkpoint.menuPublishedAt).not.toBeNull();
+        if (phase !== 'after-link')
+          await expect(access(publicFile)).rejects.toMatchObject({
+            code: 'ENOENT',
+          });
+        else await access(publicFile);
+      } finally {
+        if (worker.exitCode === null && worker.signalCode === null) {
+          const exited = new Promise<void>((resolve) =>
+            worker.once('exit', () => resolve()),
+          );
+          worker.kill('SIGKILL');
+          await exited;
+        }
+      }
+      if (phase === 'after-commit') {
+        await imageHarness.images.sweep();
+        await access(publicFile);
+      }
+      expect(
+        await writer.publish(admin, {
+          caseId: target.caseId,
+          provisioningKey: target.provisioningKey,
+        }),
+      ).toEqual({
+        outcome: phase === 'before-commit' ? 'published' : 'alreadyPublished',
+      });
+      await access(publicFile);
+      expect(
+        await prisma.product.count({
+          where: { restaurantId: target.restaurantId },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.onboardingCaseMenuImage.count({
+          where: { caseId: target.caseId },
+        }),
+      ).toBe(0);
+    },
+    30000,
+  );
 
   it('concurrent retries commit one scoped graph, marker, revision bump and audit', async () => {
     const target = await fixture();

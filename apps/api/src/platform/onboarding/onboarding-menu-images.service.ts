@@ -797,47 +797,59 @@ export class OnboardingMenuImagesService
     return good;
   }
 
-  /** Promotes staged bytes to the tenant media location. Returns the public paths keyed by slot path. */
-  async promote(
-    staged: Map<string, StagedRow>,
-    promoted: string[],
-  ): Promise<Map<string, string>> {
-    const paths = new Map<string, string>();
-    for (const [slot, row] of staged) {
-      const path = await this.storage.promote(row.id, row.mimeType);
-      promoted.push(path);
-      paths.set(slot, path);
-    }
-    return paths;
+  /** Reserve deterministic paths in the menu transaction without exposing private bytes. */
+  pathsForPublish(staged: Map<string, StagedRow>): Map<string, string> {
+    return new Map(
+      [...staged].map(([slot, row]) => [
+        slot,
+        this.storage.publicPath(row.id, row.mimeType),
+      ]),
+    );
   }
 
-  /** Removes tenant copies after a failed publication. Ownership-checked: a still-referenced path is retained. */
-  async discardPromoted(paths: Iterable<string>) {
-    for (const path of paths) await this.files.deleteImageBestEffort(path);
-  }
-
-  // ------------------------------------------------------------------- cleanup
-
-  /** Removes every staged image of a case (after publication, cancellation or delivery). Idempotent, best effort. */
-  async purgeCase(caseId: string): Promise<number> {
-    const rows = await this.prisma.onboardingCaseMenuImage.findMany({
-      where: { caseId },
-    });
-    return this.deleteRows(rows);
-  }
-
-  private async deleteRows(rows: StagedRow[]): Promise<number> {
-    if (!rows.length) return 0;
-    await this.prisma.onboardingCaseMenuImage.deleteMany({
-      where: { id: { in: rows.map((row) => row.id) } },
-    });
-    for (const row of rows) {
+  /** Complete committed publication; a crash leaves rows for an idempotent retry. */
+  async finalizePublished(caseId: string): Promise<number> {
+    const removed = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM onboarding_cases WHERE id = ${caseId}::uuid FOR UPDATE`;
+        const current = await tx.onboardingCase.findUnique({
+          where: { id: caseId },
+          select: { menuPublishedAt: true, restaurantId: true },
+        });
+        if (!current?.menuPublishedAt)
+          throw new Error('Published onboarding case unavailable.');
+        const rows = await tx.onboardingCaseMenuImage.findMany({
+          where: { caseId },
+          orderBy: { id: 'asc' },
+        });
+        for (const row of rows) {
+          if (!current.restaurantId) continue;
+          const path = this.storage.publicPath(row.id, row.mimeType);
+          // Serialize with Staff replacing or removing a committed image. An unreferenced
+          // staged upload must never be made public merely because the case was published.
+          const products = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM products WHERE restaurant_id = ${current.restaurantId}::uuid
+          AND primary_image_asset_path = ${path} ORDER BY id FOR UPDATE`;
+          const categories = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM categories WHERE restaurant_id = ${current.restaurantId}::uuid
+          AND image_asset_path = ${path} ORDER BY id FOR UPDATE`;
+          if (products.length || categories.length)
+            await this.storage.promote(row);
+        }
+        if (rows.length)
+          await tx.onboardingCaseMenuImage.deleteMany({ where: { caseId } });
+        return rows;
+      },
+      { timeout: 45_000 },
+    );
+    for (const row of removed)
       await this.storage
         .remove(row.id, row.mimeType)
         .catch(() => this.logger.warn('Staged image file cleanup failed.'));
-    }
-    return rows.length;
+    return removed.length;
   }
+
+  // ------------------------------------------------------------------- cleanup
 
   /**
    * Expired images; images of published, cancelled or delivered cases; images the saved draft no longer
@@ -845,6 +857,17 @@ export class OnboardingMenuImagesService
    */
   async sweep(now = new Date()): Promise<{ rows: number; files: number }> {
     const unreferencedBefore = new Date(now.getTime() - LIMITS.unreferencedMs);
+    const pending = await this.prisma.$queryRaw<{ caseId: string }[]>`
+      SELECT DISTINCT i.case_id AS "caseId" FROM onboarding_case_menu_images i
+      JOIN onboarding_cases c ON c.id = i.case_id
+      WHERE c.menu_published_at IS NOT NULL`;
+    let recoveredRows = 0;
+    for (const { caseId } of pending) {
+      recoveredRows += await this.finalizePublished(caseId).catch(() => {
+        this.logger.warn('Published menu image recovery failed.');
+        return 0;
+      });
+    }
     const expired = await this.prisma.onboardingCaseMenuImage.findMany({
       where: { expiresAt: { lte: now } },
     });
@@ -875,7 +898,7 @@ export class OnboardingMenuImagesService
       ids.push(row.id);
       byCase.set(row.caseId, ids);
     }
-    let removedRows = 0;
+    let removedRows = recoveredRows;
     for (const [caseId, candidateIds] of byCase) {
       // Candidates are only a hint: PATCH or publication may have changed the case since the scan.
       const removed = await this.prisma.$transaction(async (tx) => {
@@ -901,13 +924,13 @@ export class OnboardingMenuImagesService
         });
         const deletable = candidates.filter(
           (image) =>
-            image.expiresAt <= now ||
-            current.status === 'CANCELLED' ||
-            current.status === 'DELIVERED' ||
-            current.menuPublishedAt !== null ||
-            (image.createdAt < unreferencedBefore &&
-              (!current.menuDraft || draft?.ok) &&
-              !referenced.has(image.id)),
+            !current.menuPublishedAt &&
+            (image.expiresAt <= now ||
+              current.status === 'CANCELLED' ||
+              current.status === 'DELIVERED' ||
+              (image.createdAt < unreferencedBefore &&
+                (!current.menuDraft || draft?.ok) &&
+                !referenced.has(image.id))),
         );
         if (deletable.length)
           await tx.onboardingCaseMenuImage.deleteMany({

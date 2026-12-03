@@ -128,7 +128,10 @@ export class OnboardingProvisioningService {
         caseId: id,
         provisioningKey: key,
       });
-      if (menu.outcome === 'refused') throw new StepFailure(menu.code);
+      if (menu.outcome === 'refused') {
+        expectedRevision = menu.checkpointRevision ?? expectedRevision;
+        throw new StepFailure(menu.code);
+      }
       const checkpoint = await this.prisma.onboardingCase.findUnique({
         where: { id },
       });
