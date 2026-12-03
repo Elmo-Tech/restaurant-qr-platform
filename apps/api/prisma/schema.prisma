@@ -2908,6 +2908,7 @@ model MenuImportJob {
   targetMenu Menu                 @relation(fields: [targetMenuId], references: [id], onDelete: Restrict)
   createdBy  User                 @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
   categories MenuImportCategory[]
+  imageUploads MenuImportImageUpload[]
 
   @@index([restaurantId, createdAt])
   @@map("menu_import_jobs")
@@ -3270,4 +3271,27 @@ model FoodImageTag {
   @@id([imageId, tagId])
   @@index([tagId])
   @@map("food_image_tags")
+}
+
+
+// Private restaurant-owned media staged for an import; never part of the
+// platform catalogue. A durable reservation precedes writing a file.
+model MenuImportImageUpload {
+  id          String   @id @default(uuid()) @db.Uuid
+  jobId       String   @map("job_id") @db.Uuid
+  rowId       String   @map("row_id") @db.Uuid
+  assetPath   String   @unique @map("asset_path")
+  mimeType    String   @map("mime_type") @db.VarChar(40)
+  sizeBytes   Int      @map("size_bytes")
+  sha256      String   @db.VarChar(64)
+  contextKey  String   @map("context_key") @db.VarChar(64)
+  state       String   @db.VarChar(16)
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  job MenuImportJob @relation(fields: [jobId], references: [id], onDelete: Restrict)
+
+  @@index([jobId, rowId, state])
+  @@index([state, expiresAt])
+  @@map("menu_import_image_uploads")
 }

@@ -1,18 +1,21 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Req,
+  UploadedFile,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FilesInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -36,6 +39,9 @@ import type { RestaurantAuthorizedRequest } from '../auth/guard/restaurant-autho
 import { CsrfGuard } from '../auth/csrf/csrf.guard';
 import { PERMISSIONS } from '../auth/permission/permission';
 import { RequirePermission } from '../auth/permission/require-permission.decorator';
+import { MAX_IMAGE_BYTES } from '../storage/image-storage.service';
+import type { UploadedImageFile } from '../storage/uploaded-image-file';
+import { FoodImagePickerDto } from '../menu/food-image-picker.dto';
 import { MAX_IMAGE_MATCH_ROWS } from '../menu/food-image-matching.service';
 import { MenuImportFeatureGuard } from './menu-import-feature.guard';
 import { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_FILES } from './menu-import-file';
@@ -100,6 +106,14 @@ class DraftImageSelectionDto {
   @IsString()
   @Matches(/^[a-f0-9]{64}$/)
   contextKey!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  manual?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  upload?: boolean;
 }
 
 class ApproveImportDto {
@@ -256,6 +270,46 @@ export class MenuImportController {
     @Req() request: RestaurantAuthorizedRequest,
   ) {
     return { data: await this.service.suggestImages(request.restaurantAccess.restaurantId, importId) };
+  }
+
+  @Post(':importId/images/:rowId/picker')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(...WRITE_GUARDS, MenuImportFeatureGuard)
+  @RequirePermission(PERMISSIONS.MENU_MANAGE)
+  async imagePicker(
+    @Param('importId') importId: string,
+    @Param('rowId') rowId: string,
+    @Body() dto: FoodImagePickerDto,
+    @Req() request: RestaurantAuthorizedRequest,
+  ) {
+    return { data: await this.service.imagePicker(request.restaurantAccess.restaurantId, importId, rowId, dto) };
+  }
+
+  @Post(':importId/images/:rowId/upload')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(...WRITE_GUARDS, MenuImportFeatureGuard)
+  @RequirePermission(PERMISSIONS.MENU_MANAGE)
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: MAX_IMAGE_BYTES * 2, files: 1 } }))
+  async uploadImage(
+    @Param('importId') importId: string,
+    @Param('rowId', ParseUUIDPipe) rowId: string,
+    @UploadedFile() file: UploadedImageFile | undefined,
+    @Req() request: RestaurantAuthorizedRequest,
+  ) {
+    return { data: await this.service.uploadDraftImage(request.restaurantAccess.restaurantId, importId, rowId, file) };
+  }
+
+  @Delete(':importId/images/:rowId/uploads/:uploadId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(...WRITE_GUARDS, MenuImportFeatureGuard)
+  @RequirePermission(PERMISSIONS.MENU_MANAGE)
+  async removeDraftImage(
+    @Param('importId') importId: string,
+    @Param('rowId', ParseUUIDPipe) rowId: string,
+    @Param('uploadId', ParseUUIDPipe) uploadId: string,
+    @Req() request: RestaurantAuthorizedRequest,
+  ): Promise<void> {
+    await this.service.removeDraftImage(request.restaurantAccess.restaurantId, importId, rowId, uploadId);
   }
 
   @Post(':importId/approve')

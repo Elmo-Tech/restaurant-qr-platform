@@ -91,6 +91,33 @@ export class ImageStorageService {
     return { assetPath: `${MEDIA_PUBLIC_PATH_PREFIX}${filename}` };
   }
 
+  /** Reserve a fresh server-owned canonical path before creating a staged
+   * import upload record. No file is written until that reservation commits. */
+  reserveImagePath(mimeType: string): string {
+    const extension = EXTENSION_BY_MIME_TYPE[mimeType];
+    if (!extension) throw new Error('Unsupported image MIME type.');
+    return `${MEDIA_PUBLIC_PATH_PREFIX}${randomUUID()}.${extension}`;
+  }
+
+  async writeReservedImage(assetPath: string, buffer: Buffer, mimeType: string): Promise<void> {
+    const extension = EXTENSION_BY_MIME_TYPE[mimeType];
+    if (!extension || !isFoodLibraryDeletionPath(assetPath) ||
+        !assetPath.endsWith('.' + extension) || buffer.length < 1 || buffer.length > MAX_IMAGE_BYTES)
+      throw new Error('Invalid reserved image.');
+    await mkdir(this.uploadDir, { recursive: true });
+    await writeFile(join(this.uploadDir, this.filenameFromAssetPath(assetPath)!), buffer, { flag: 'wx' });
+  }
+
+  /** Retryable cleanup for a server-reserved, terminal import upload. The
+   * same all-reference/ownership guard used by ordinary media cleanup
+   * must permit deletion. An unavailable mount is not a successful cleanup. */
+  async deleteStagedImage(input: StoredImageFingerprint): Promise<boolean> {
+    // Do not unlink a different file at a reserved filename. An incomplete
+    // write or a changed mount keeps the durable record for investigation.
+    await this.assertFoodLibraryDeletionTarget(input);
+    return this.deleteUnreferencedImage(input.assetPath);
+  }
+
   /** Verify a previously validated upload, without trusting its file path or
    * reading unbounded bytes. Missing, changed or inaccessible files fail closed. */
   async verifyImageIntegrity(input: {
@@ -191,8 +218,12 @@ export class ImageStorageService {
 
   /** Throws on a genuine I/O failure -- callers decide whether that must fail the request (a brand-new orphaned upload) or only be logged (an old file being replaced, FT-2 Section 10). A missing file is treated as already-deleted, not an error. */
   async deleteImage(assetPath: string): Promise<void> {
+    await this.deleteUnreferencedImage(assetPath);
+  }
+
+  private async deleteUnreferencedImage(assetPath: string): Promise<boolean> {
     const filename = this.filenameFromAssetPath(assetPath);
-    if (!filename) return;
+    if (!filename) return false;
     // No ordinary upload, replacement, or maintenance caller may unlink
     // a centrally owned path (including a durable deletion reservation).
     // Also retain any still-referenced file after an uncertain DB outcome.
@@ -202,8 +233,9 @@ export class ImageStorageService {
         ${assetPath}, ${filename.toLowerCase()}
       ) AS allowed
     `;
-    if (rows.length !== 1 || rows[0].allowed !== true) return;
+    if (rows.length !== 1 || rows[0].allowed !== true) return false;
     await this.unlinkFile(filename);
+    return true;
   }
 
   private async unlinkFile(filename: string): Promise<void> {

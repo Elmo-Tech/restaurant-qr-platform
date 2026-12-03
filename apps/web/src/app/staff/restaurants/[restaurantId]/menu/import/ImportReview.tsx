@@ -4,10 +4,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as importApi from '../../../../../../lib/menu-import/api';
-import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
+import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage, restoreStagedUploads, forgetStagedUpload, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
 import { ApiError } from '../../../../../../lib/api/errors';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
-import { Dialog } from '../../../../../../components/ui/Dialog';
+import { FoodImagePicker } from '../../../../../../components/menu/FoodImagePicker';
 import type {
   ApproveResult,
   DraftCategory,
@@ -65,7 +65,7 @@ export function ImportReview({
   const [imageReview, setImageReview] = useState<DraftImageReview>({});
   const [matchingBusy, setMatchingBusy] = useState(false);
   const [savingEdits, setSavingEdits] = useState(0);
-  const [alternative, setAlternative] = useState<{ rowId: string; imageId: string } | null>(null);
+  const [alternative, setAlternative] = useState<{ rowId: string; context: string } | null>(null);
   const editQueue = useRef<Promise<boolean>>(Promise.resolve(true));
   const storageKey = `wayta:import-images:v1:${restaurantId}:${publicId}`;
 
@@ -79,7 +79,9 @@ export function ImportReview({
 
   const reload = useCallback(async () => {
     try {
-      setDraft(await importApi.getDraft(restaurantId, publicId));
+      const loaded = await importApi.getDraft(restaurantId, publicId);
+      setDraft(loaded);
+      setImageReview(previous => restoreStagedUploads(previous, loaded));
     } catch (caught) {
       fail(caught);
     }
@@ -92,7 +94,7 @@ export function ImportReview({
       .then((loaded) => {
         if (!cancelled) {
           const saved = restoreReview(storageKey);
-          setImageReview(saved?.images ?? {});
+          setImageReview(restoreStagedUploads(saved?.images ?? {}, loaded));
           setProductStatus(saved?.productStatus ?? 'ACTIVE');
           setDraft(loaded);
         }
@@ -153,7 +155,7 @@ export function ImportReview({
       setDraft(fresh);
       const freshContexts = importImageContexts(fresh);
       const changed = rows.some((row) => contexts[row.rowId]?.key !== freshContexts[row.rowId]?.key);
-      setImageReview((previous) => mergeImageReview(previous, rows, contexts));
+      setImageReview((previous) => mergeImageReview(restoreStagedUploads(previous, snapshot), rows, contexts));
       if (changed) setError(t('import.images.changed'));
     } catch (caught) {
       fail(caught);
@@ -245,15 +247,14 @@ export function ImportReview({
   function photoForRow(rowId: string) {
     const choice = imageReview[rowId];
     const context = contexts[rowId];
-    if (!choice || !context) return null;
+    if (!context) return null;
     return <ImportPhoto choice={choice} context={context}
       onSelect={(imageId) => chooseImage(rowId, imageId)}
-      onAlternatives={(imageId) => setAlternative({ rowId, imageId })}
-      disabled={busy || matchingBusy}
+      onAlternatives={() => setAlternative({ rowId, context: context.key })}
+      disabled={busy || matchingBusy || savingEdits > 0}
     />;
   }
 
-  const alternateRow = alternative ? imageReview[alternative.rowId] : undefined;
   const alternateContext = alternative ? contexts[alternative.rowId] : undefined;
 
   return (
@@ -351,37 +352,29 @@ export function ImportReview({
         </div>
       </Card>
 
-      <Dialog
-        open={Boolean(alternative && alternateRow && alternateContext && alternateRow.context === alternateContext.key)}
-        title={alternateContext?.name ?? t('import.images.alternatives')}
-        mobileSheet
-        isSubmitting={false}
-        submitDisabled={!alternative || !alternateRow?.candidates.some((candidate) => candidate.imageId === alternative.imageId)}
-        submitLabel={t('import.images.use')}
-        onClose={() => setAlternative(null)}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (alternative) chooseImage(alternative.rowId, alternative.imageId);
-          setAlternative(null);
-        }}
-      >
-        <div className="grid grid-cols-3 gap-3">
-          {alternateRow?.candidates.map((candidate, index) => {
-            const selected = alternative?.imageId === candidate.imageId;
-            return <button
-              type="button" key={candidate.imageId}
-              aria-label={t('menu.image.choice', { count: index + 1 })}
-              aria-pressed={selected}
-              onClick={() => setAlternative((previous) => previous ? { ...previous, imageId: candidate.imageId } : null)}
-              className={`relative aspect-square overflow-hidden rounded-lg border-2 outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? 'border-primary' : 'border-border'}`}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element -- runtime media path */}
-              <img src={resolveAssetUrl(candidate.assetPath) ?? ''} alt="" className="h-full w-full object-cover" />
-              {selected ? <span aria-hidden="true" className="absolute end-1 top-1 rounded bg-primary px-1 text-xs text-primary-foreground">✓</span> : null}
-            </button>;
-          })}
-        </div>
-      </Dialog>
+      {alternative && alternateContext && alternative.context === alternateContext.key ? (
+        <FoodImagePicker
+          key={alternative.rowId + ':' + alternative.context}
+          source={{ restaurantId, importId: publicId, rowId: alternative.rowId }}
+          title={alternateContext.name}
+          onClose={() => setAlternative(null)}
+          onChoose={choice => {
+            setImageReview(previous => chooseManualImage(previous, alternative.rowId, alternateContext, choice));
+            setAlternative(null);
+          }}
+          onRemoveUpload={async imageId => {
+            await importApi.removeDraftImage(restaurantId, publicId, alternative.rowId, imageId);
+            setImageReview(previous => forgetStagedUpload(previous, alternative.rowId, imageId));
+            await reload();
+          }}
+          onUpload={async file => {
+            const choice = await importApi.uploadDraftImage(restaurantId, publicId, alternative.rowId, file);
+            setImageReview(previous => chooseManualImage(previous, alternative.rowId, alternateContext, choice));
+            setAlternative(null);
+            await reload();
+          }}
+        />
+      ) : null}
       <ConfirmDialog
         open={confirmDiscard}
         title={t('import.discard.title')}
@@ -656,20 +649,19 @@ function ProductRow({
 
 
 function ImportPhoto({ choice, context, onSelect, onAlternatives, disabled }: {
-  choice: DraftImageChoice;
+  choice: DraftImageChoice | undefined;
   context: DraftImageContext;
   onSelect: (imageId: string | null) => void;
-  onAlternatives: (imageId: string) => void;
+  onAlternatives: () => void;
   disabled: boolean;
 }) {
   const { t } = useStaffI18n();
-  const stale = isStaleChoice(choice, context);
-  const sameContext = choice.context === context.key;
-  const candidate = sameContext
+  const stale = Boolean(choice && isStaleChoice(choice, context));
+  const sameContext = choice?.context === context.key;
+  const candidate = choice && sameContext
     ? choice.candidates.find((image) => image.imageId === choice.selectedId) ?? choice.candidates[0]
     : undefined;
-  if (!candidate && !stale && !sameContext) return null;
-  const checked = Boolean(candidate && !stale && choice.selectedId === candidate.imageId);
+  const checked = Boolean(candidate && !stale && choice?.selectedId === candidate.imageId);
   return (
     <div className="flex w-20 shrink-0 flex-col gap-1.5">
       {candidate ? (
@@ -686,13 +678,15 @@ function ImportPhoto({ choice, context, onSelect, onAlternatives, disabled }: {
               onChange={(event) => onSelect(event.target.checked ? candidate.imageId : null)}
             />
           </label>
-          {choice.candidates.length > 1 ? (
-            <button type="button" disabled={disabled} onClick={() => onAlternatives(candidate.imageId)} className="rounded text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-              {t('import.images.alternatives')}
-            </button>
-          ) : null}
         </>
-      ) : !stale ? <span className="text-xs text-muted-foreground">{t('import.images.noMatch')}</span> : null}
+      ) : <button type="button" disabled={disabled} onClick={onAlternatives}
+        aria-label={t('menu.picker.choose') + ': ' + context.name}
+        className="flex h-20 w-20 items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <span aria-hidden="true" className="text-2xl">+</span>
+      </button>}
+      <button type="button" disabled={disabled} onClick={onAlternatives} className="rounded text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        {t(candidate ? 'menu.picker.more' : 'menu.picker.choose')}
+      </button>
       {stale ? (
         <div className="text-xs text-muted-foreground">
           <p>{t('import.images.stale')}</p>
@@ -717,6 +711,8 @@ function restoreReview(key: string): { images: DraftImageReview; productStatus: 
       Array.isArray(row.candidates) && row.candidates.length <= 3 &&
       row.candidates.every((candidate) => candidate && uuid.test(candidate.imageId) &&
         Number.isInteger(candidate.expectedRevision) && candidate.expectedRevision >= 0 &&
+        (candidate.manual === undefined || typeof candidate.manual === 'boolean') &&
+        (candidate.upload === undefined || typeof candidate.upload === 'boolean') &&
         /^\/media\/[0-9a-f-]{36}\.(jpg|png|webp)$/.test(candidate.assetPath)),
     );
     if (!valid || Object.keys(saved.images).length > 880) return null;

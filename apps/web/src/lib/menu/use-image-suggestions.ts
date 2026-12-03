@@ -53,9 +53,9 @@ export function useImageSuggestions({
       if (controller.signal.aborted) return;
       setResult({ key, row, error: null });
       setSelected((previous) => previous?.key === key &&
-        row.candidates.some((candidate) =>
+        (previous.image.manual && previous.image.contextKey === row.contextKey || row.candidates.some((candidate) =>
           candidate.imageId === previous.image.imageId &&
-          candidate.expectedRevision === previous.image.expectedRevision) ? previous : null);
+          candidate.expectedRevision === previous.image.expectedRevision)) ? previous : null);
     } catch (error) {
       if (controller.signal.aborted) return;
       if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
@@ -72,7 +72,16 @@ export function useImageSuggestions({
     setSelected({ key, image: { ...candidate, contextKey: current.row.contextKey } });
   }
 
-  return { current, pending, stale, busy, canSuggest, suggest, choose, reset, clearChoice };
+  function chooseManual(choice: ChosenFoodImage) {
+    if (!canSuggest) return;
+    onChoose();
+    setSelected({ key, image: { ...choice, manual: true } });
+  }
+
+  return {
+    current, pending, stale, busy, canSuggest, suggest, choose, reset, clearChoice,
+    chooseManual, pickerSource: { restaurantId, editor: query }, pickerKey: key,
+  };
 }
 
 export type ImageSuggestionsState = ReturnType<typeof useImageSuggestions>;
