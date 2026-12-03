@@ -1,5 +1,8 @@
 # Owner Onboarding Workflow (Platform Console)
 
+> **Onboarding V2:** REAL / TRIAL add optional Branding and Branches-and-operations steps between Customer details and Menu management; see `docs/02-technical/ONBOARDING_V2_OVERVIEW.md`. DEMO is unchanged.
+
+
 **Status:** PROPOSED, with Product Owner decisions of **2026-11-21** applied (initial Owner password, lead ↔ demo
 association, package selection — section 7). Milestones **A1 + A2 implemented** on branch `feat/onboarding-wizard`;
 A3 / A4 are planned only. Technical contract: `docs/02-technical/ONBOARDING_API_AND_PERSISTENCE.md`.
