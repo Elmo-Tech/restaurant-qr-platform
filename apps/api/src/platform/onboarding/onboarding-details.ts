@@ -30,6 +30,12 @@ import {
 import { normalizePlatformLocale } from '../../restaurants/platform-locales';
 import { validateAcquisitionInput } from '../restaurant-acquisition';
 import { validateOwnerContact } from '../restaurant-owner-contact';
+import {
+  emptyOperations,
+  readOperations,
+  sanitizeOperationsPatch,
+  type OperationsDraft,
+} from './onboarding-operations';
 
 /**
  * Step order (Product Owner request 2026-11-23, "choose mode first"): the operator first chooses how the customer
@@ -126,6 +132,8 @@ export interface OnboardingDetails {
   restaurant: RestaurantDraft;
   owner: OwnerDraft;
   acquisition: AcquisitionDraft | null;
+  /** Onboarding V2: additional branches and operational settings (`onboarding-operations.ts`). */
+  operations: OperationsDraft;
 }
 
 export interface ModeConfig {
@@ -210,6 +218,7 @@ export const emptyDetails = (): OnboardingDetails => ({
   restaurant: emptyRestaurant(),
   owner: emptyOwner(),
   acquisition: null,
+  operations: emptyOperations(),
 });
 
 export const emptyModeConfig = (): ModeConfig => ({
@@ -307,9 +316,14 @@ export function sanitizeDetailsPatch(
     restaurant: current.restaurant,
     owner: current.owner,
     acquisition: current.acquisition,
+    operations: current.operations,
   };
   for (const [key, value] of Object.entries(raw)) {
-    if (key === 'restaurant') {
+    if (key === 'operations') {
+      const result = sanitizeOperationsPatch(value, current.operations);
+      if (result.ok) next.operations = result.value;
+      else problems.push(...result.problems);
+    } else if (key === 'restaurant') {
       next.restaurant = patchSection(
         value,
         'details.restaurant',
@@ -461,6 +475,7 @@ export function readDetails(stored: unknown): OnboardingDetails {
     acquisition: isPlainObject(source.acquisition)
       ? pick(source.acquisition, emptyAcquisition())
       : null,
+    operations: readOperations(source.operations),
   };
 }
 
