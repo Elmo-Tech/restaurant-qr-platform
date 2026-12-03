@@ -6,6 +6,7 @@ export interface FoodImageCandidate {
   imageId: string;
   expectedRevision: number;
   assetPath: string;
+  manual?: boolean;
 }
 
 export interface FoodImageSuggestionRow {
@@ -19,6 +20,7 @@ export interface FoodImageSelection {
   imageId: string;
   expectedRevision: number;
   contextKey: string;
+  manual?: boolean;
 }
 
 export interface FoodImageQuery {
@@ -52,8 +54,56 @@ export async function assignFoodImage(
       imageId: choice.imageId,
       expectedRevision: choice.expectedRevision,
       contextKey: choice.contextKey,
+      ...(choice.manual ? { manual: true } : {}),
       expectedCurrentImageAssetPath,
     },
   });
   return response.data;
+}
+
+export type PickerSource =
+  | { restaurantId: string; editor: FoodImageQuery }
+  | { restaurantId: string; importId: string; rowId: string };
+
+export interface PickerQuery {
+  mode: 'ALTERNATIVES' | 'LIBRARY';
+  page?: number;
+  search?: string;
+  groupId?: string;
+  categoryId?: string;
+  subcategoryId?: string;
+  tagIds?: string[];
+}
+
+export interface PickerCandidate extends FoodImageCandidate {
+  name: string;
+  tier: 'EXACT' | 'CONTEXTUAL' | 'CATEGORY' | 'LIBRARY';
+  manual: true;
+}
+
+export interface PickerPage {
+  contextKey: string;
+  page: number;
+  hasMore: boolean;
+  candidates: PickerCandidate[];
+}
+
+export interface PickerLabel { id: string; nameAr: string; nameEn: string; nameIt: string }
+export interface PickerOptions {
+  groups: PickerLabel[];
+  categories: (PickerLabel & { groupId: string })[];
+  subcategories: (PickerLabel & { categoryId: string })[];
+  tags: PickerLabel[];
+}
+
+export async function getPickerOptions(restaurantId: string, signal?: AbortSignal) {
+  return (await apiFetch<{data: PickerOptions}>(base(restaurantId) + '/picker-options', { signal })).data;
+}
+
+export async function getPickerPage(source: PickerSource, picker: PickerQuery, signal?: AbortSignal) {
+  const url = 'editor' in source ? base(source.restaurantId) + '/picker'
+    : `/restaurants/${source.restaurantId}/menu-imports/${source.importId}/images/${source.rowId}/picker`;
+  return (await apiFetch<{ data: PickerPage }>(url, {
+    method: 'POST', body: 'editor' in source ? { ...source.editor, picker } : picker, signal,
+  })).data;
 }

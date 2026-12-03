@@ -2,12 +2,14 @@
 
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { IconClose } from '../staff/icons';
 import { Button } from './Button';
 import { useStaffI18n } from '../../lib/i18n/client';
@@ -25,6 +27,9 @@ export interface DialogProps {
   hideCancel?: boolean;
   /** Optional compact bottom sheet on phones; existing dialogs stay unchanged. */
   mobileSheet?: boolean;
+  /** A child picker inside an editor must not nest HTML forms. */
+  portal?: boolean;
+  wide?: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   /** Fires for the close (X) button, backdrop click, and Escape -- never while `isSubmitting`. */
   onClose: () => void;
@@ -39,6 +44,7 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
       'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
     ),
   );
+  return portal ? createPortal(content, document.body) : content;
 }
 
 /**
@@ -73,12 +79,15 @@ export function Dialog({
   submitVariant = 'primary',
   hideCancel = false,
   mobileSheet = false,
+  portal = false,
+  wide = false,
   onSubmit,
   onClose,
   initialFocusRef,
   children,
 }: DialogProps) {
   const { t } = useStaffI18n();
+  const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
   const [isVisible, setIsVisible] = useState(false);
@@ -106,6 +115,8 @@ export function Dialog({
     if (!open) return;
 
     function handleKeyDown(event: KeyboardEvent) {
+      const dialogs = document.querySelectorAll('[data-staff-dialog]');
+      if (dialogs[dialogs.length - 1] !== panelRef.current) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         requestClose();
@@ -140,8 +151,8 @@ export function Dialog({
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-50">
+  const content = (
+    <div className={`fixed inset-0 ${portal ? 'z-[60]' : 'z-50'}`}>
       <div
         className={`absolute inset-0 bg-foreground/45 transition-opacity duration-200 motion-reduce:transition-none ${
           isVisible ? 'opacity-100' : 'opacity-0'
@@ -161,15 +172,16 @@ export function Dialog({
           ref={panelRef}
           role="dialog"
           aria-modal="true"
-          aria-labelledby="dialog-title"
+          data-staff-dialog
+          aria-labelledby={titleId}
           tabIndex={-1}
-          className={`pointer-events-auto flex w-full flex-col ${mobileSheet ? 'max-h-[calc(100dvh-2rem)] rounded-t-xl' : 'h-full'} bg-card text-card-foreground shadow-xl outline-none transition-all duration-200 motion-reduce:transition-none sm:h-auto sm:max-h-[calc(100vh-64px)] sm:max-w-[600px] sm:rounded-xl ${
+          className={`pointer-events-auto flex w-full flex-col ${mobileSheet ? 'max-h-[calc(100dvh-2rem)] rounded-t-xl' : 'h-full'} bg-card text-card-foreground shadow-xl outline-none transition-all duration-200 motion-reduce:transition-none sm:h-auto sm:max-h-[calc(100vh-64px)] ${wide ? 'sm:max-w-[840px]' : 'sm:max-w-[600px]'} sm:rounded-xl ${
             isVisible ? 'opacity-100 sm:scale-100' : 'opacity-0 sm:scale-95'
           }`}
         >
           <div className="flex flex-shrink-0 items-start justify-between gap-4 border-b border-border px-5 py-4 sm:px-6">
             <div className="min-w-0">
-              <h2 id="dialog-title" className="text-base font-semibold text-foreground">
+              <h2 id={titleId} className="text-base font-semibold text-foreground">
                 {title}
               </h2>
               {subtitle ? (
@@ -187,7 +199,7 @@ export function Dialog({
             </button>
           </div>
 
-          <form onSubmit={onSubmit} className="flex flex-1 flex-col overflow-hidden">
+          <form onSubmit={(event) => { if (portal) event.stopPropagation(); onSubmit(event); }} className="flex flex-1 flex-col overflow-hidden">
             <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">{children}</div>
             <div className={`flex flex-shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/40 px-5 py-4 sm:px-6 sm:rounded-b-xl ${mobileSheet ? 'pb-[max(1rem,env(safe-area-inset-bottom))]' : ''}`}>
               {hideCancel ? null : (
