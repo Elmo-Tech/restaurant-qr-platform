@@ -57,7 +57,9 @@ export const branchesEn = {
   "onboarding.branches.ordering.state.PACKAGE_NOT_AVAILABLE":
     "The chosen package is no longer available. Choose an active package in the first step.",
   "onboarding.branches.ordering.openMode": "Open the first step",
-  "onboarding.branches.ordering.preview": "What guests will be able to do",
+  "onboarding.branches.ordering.preview": "Ordering switches and package eligibility",
+  "onboarding.branches.ordering.previewHint": "Delivery also requires configured delivery zones. Disabled order types are not offered, even when a destination is selected.",
+  "onboarding.branches.ordering.disabled": "Pickup and Delivery are both disabled in the order-type switches.",
   "onboarding.branches.ordering.pickup": "Pickup orders",
   "onboarding.branches.ordering.delivery": "Delivery orders",
   "onboarding.branches.ordering.table": "Table orders (dine-in)",
@@ -118,6 +120,7 @@ export const branchesEn = {
   "onboarding.branches.summary.routing.DASHBOARD": "The dashboard",
   "onboarding.branches.summary.routing.WHATSAPP": "WhatsApp",
   "onboarding.branches.summary.routing.NONE": "Nowhere (not available)",
+  "onboarding.branches.summary.routing.disabled": "Pickup and Delivery are disabled",
   "onboarding.branches.summary.table": "Table ordering",
   "onboarding.branches.summary.problems": "Branches or ordering need attention",
 } as const;
@@ -179,7 +182,9 @@ export const branchesAr: Record<keyof typeof branchesEn, string> = {
   "onboarding.branches.ordering.state.PACKAGE_REQUIRED": "اختر باقة في الخطوة الأولى لترى كيف سيتمكن الضيوف من الطلب.",
   "onboarding.branches.ordering.state.PACKAGE_NOT_AVAILABLE": "الباقة المختارة لم تعد متاحة. اختر باقة نشطة في الخطوة الأولى.",
   "onboarding.branches.ordering.openMode": "فتح الخطوة الأولى",
-  "onboarding.branches.ordering.preview": "ما سيستطيع الضيوف فعله",
+  "onboarding.branches.ordering.preview": "مفاتيح الطلب واستحقاقات الباقة",
+  "onboarding.branches.ordering.previewHint": "يحتاج التوصيل أيضًا إلى إعداد مناطق التوصيل. لا تُعرض أنواع الطلبات المتوقفة حتى عند اختيار وجهة.",
+  "onboarding.branches.ordering.disabled": "الاستلام والتوصيل متوقفان في مفاتيح أنواع الطلبات.",
   "onboarding.branches.ordering.pickup": "طلبات الاستلام",
   "onboarding.branches.ordering.delivery": "طلبات التوصيل",
   "onboarding.branches.ordering.table": "طلبات الطاولة (داخل المطعم)",
@@ -240,6 +245,7 @@ export const branchesAr: Record<keyof typeof branchesEn, string> = {
   "onboarding.branches.summary.routing.DASHBOARD": "لوحة التحكم",
   "onboarding.branches.summary.routing.WHATSAPP": "واتساب",
   "onboarding.branches.summary.routing.NONE": "لا وجهة (غير متاح)",
+  "onboarding.branches.summary.routing.disabled": "الاستلام والتوصيل متوقفان",
   "onboarding.branches.summary.table": "طلب الطاولة",
   "onboarding.branches.summary.problems": "الفروع أو الطلبات تحتاج إلى مراجعة",
 };

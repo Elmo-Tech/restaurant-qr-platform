@@ -1370,7 +1370,10 @@ export class OnboardingCasesService {
       operations: prepared.view,
       branding: branding.view,
       brandingWarnings: branding.problems,
-      menuDraft: readCaseMenu(row),
+      menuDraft: (() => {
+        const draft = readCaseMenu(row);
+        return draft ? assignDraftKeys(draft) : null;
+      })(),
       menuLanguageNotes: this.languageNotes(row, details),
       menuProvenance:
         row.menuProvenance === 'IMPORTED'

@@ -283,6 +283,7 @@ function OrderingSection({
             ) : null}
             <div>
               <h3 className="mb-2 text-sm font-semibold text-foreground">{t("onboarding.branches.ordering.preview")}</h3>
+              <p className="mb-2 text-xs text-muted-foreground">{t("onboarding.branches.ordering.previewHint")}</p>
               <ul className="grid gap-2 sm:grid-cols-2">
                 {guestRows.map((row) => (
                   <li key={row.label} className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm">
@@ -294,7 +295,9 @@ function OrderingSection({
                 ))}
               </ul>
               <div className="mt-3 space-y-1.5 text-sm text-foreground">
-                <p>{t(msg(`onboarding.branches.ordering.pd.${explanation.pickupDelivery}`))}</p>
+                <p>{!decision.effective.pickup && !decision.effective.delivery && (decision.switches.pickupEnabled === false && decision.switches.deliveryEnabled === false)
+                  ? t("onboarding.branches.ordering.disabled")
+                  : t(msg(`onboarding.branches.ordering.pd.${explanation.pickupDelivery}`))}</p>
                 <p>{t(msg(`onboarding.branches.ordering.table.${explanation.table}`))}</p>
               </div>
             </div>

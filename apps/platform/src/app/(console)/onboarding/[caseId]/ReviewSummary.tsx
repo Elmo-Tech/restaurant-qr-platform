@@ -50,7 +50,8 @@ export function ReviewSummary({ data }: { data: OnboardingCase }) {
     }
     if (data.operations) {
       const { operations: ops } = data.details;
-      const routing = data.operations.ordering.decision?.routing;
+      const decision = data.operations.ordering.decision;
+      const routing = decision?.routing;
       const attention = (data.problems.operations ?? []).length > 0;
       rows.push({
         label: "onboarding.branches.summary.branches",
@@ -59,7 +60,10 @@ export function ReviewSummary({ data }: { data: OnboardingCase }) {
           : t("onboarding.branches.summary.branchesNone"),
       });
       if (routing) {
-        rows.push({ label: "onboarding.branches.summary.routing", value: t(`onboarding.branches.summary.routing.${routing}`) });
+        const disabled = decision?.switches.pickupEnabled === false && decision.switches.deliveryEnabled === false;
+        rows.push({ label: "onboarding.branches.summary.routing", value: disabled
+          ? t("onboarding.branches.summary.routing.disabled")
+          : t(`onboarding.branches.summary.routing.${routing}`) });
       }
       if (attention) {
         rows.push({ label: "onboarding.branches.summary.title", value: <span className="text-danger">{t("onboarding.branches.summary.problems")}</span> });
