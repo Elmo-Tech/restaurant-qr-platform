@@ -80,8 +80,10 @@ export const MAX_STORED_BRANCHES = 50;
  * It is the single place to read a future per-package limit from.
  */
 export const DEFAULT_ADDITIONAL_BRANCH_LIMIT = 20;
-export const branchLimitFor = (_features: FeatureMap | null): number =>
-  DEFAULT_ADDITIONAL_BRANCH_LIMIT;
+export const branchLimitFor = (features: FeatureMap | null): number => {
+  void features; // reserved: a per-package limit would be read from the package's features here
+  return DEFAULT_ADDITIONAL_BRANCH_LIMIT;
+};
 
 const MAX_ADDRESS = 300;
 const KEY_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;

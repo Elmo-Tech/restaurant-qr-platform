@@ -8,6 +8,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
+import type { Prisma } from './../src/generated/prisma/client';
 import { PasswordHasherService } from './../src/auth/password/password-hasher.service';
 import { BranchHoursService } from './../src/branches/branch-hours.service';
 import { validationExceptionFactory } from './../src/common/http/validation-exception.factory';
@@ -500,7 +501,7 @@ describeSandbox('Onboarding operations (real PostgreSQL)', () => {
       ];
       await prisma.onboardingCase.update({
         where: { id: c.id },
-        data: { details: details as object },
+        data: { details: details as unknown as Prisma.InputJsonValue },
       });
       const refused = await final(c);
       expect(refused.status).toBe(422);
@@ -526,7 +527,7 @@ describeSandbox('Onboarding operations (real PostgreSQL)', () => {
 
     it('shows the ordering preview for every package kind and re-evaluates when the package changes', async () => {
       const c = await start({ features: ['DASHBOARD_ORDERING'], whatsapp: WA });
-      const preview = async () =>
+      const preview = async (): Promise<unknown> =>
         (await get(c.path, c.cookie)).body.data.operations.ordering;
 
       expect(await preview()).toMatchObject({
