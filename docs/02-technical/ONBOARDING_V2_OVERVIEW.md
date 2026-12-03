@@ -55,7 +55,7 @@ Branding follows the same commit-first order (see the branding document for its 
 Two additive forward migrations, no data rewrite and no change to applied migrations:
 
 - `20261203100000_onboarding_branding_assets` — `onboarding_case_assets` (+ enums, partial unique index, RLS).
-- `20261203120000_onboarding_menu_workspace` — `onboarding_case_menu_images` (+ indexes, RLS).
+- `20261203130000_onboarding_menu_workspace` — `onboarding_case_menu_images` (+ indexes, RLS).
 
 Requirements: run `prisma migrate deploy` before the new API starts; the staging directory `.onboarding-staging` lives under
 the existing upload directory on the **same filesystem** as `/media` (hard links); API instances must share the upload volume
