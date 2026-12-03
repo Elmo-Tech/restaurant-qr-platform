@@ -3,8 +3,8 @@
  * the other HTTP e2e specs in this folder. */
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -19,7 +19,6 @@ import { ImageStorageService } from './../src/storage/image-storage.service';
 import { OnboardingMenuWriterService } from './../src/platform/onboarding/onboarding-menu-writer.service';
 import { SubscriptionSyncService } from './../src/platform/billing/subscription-sync.service';
 import { OnboardingBrandingStorage } from './../src/platform/onboarding/onboarding-branding-storage';
-import { PlatformAuditService } from './../src/platform/platform-audit.service';
 
 /**
  * Onboarding V2 complete REAL and TRIAL journeys through the real Nest app on PostgreSQL: customer details, branding,
@@ -30,7 +29,6 @@ import { PlatformAuditService } from './../src/platform/platform-audit.service';
 const describeSandbox = SANDBOX_URL ? describe : describe.skip;
 const ADMIN_PASSWORD = 'Platform-Admin-Pw-1';
 const SECRET = 'Sup3r-Secret-Owner-Pw';
-const CLIENT_NAME = 'my private logo name.png';
 
 describeSandbox('Onboarding V2 journeys (real PostgreSQL)', () => {
   let app: INestApplication<App>;
@@ -195,42 +193,6 @@ describeSandbox('Onboarding V2 journeys (real PostgreSQL)', () => {
     return origin ? req.set('Origin', origin) : req;
   };
 
-  function upload(
-    c: { cookie: string; path: string },
-    kind: string,
-    buffer: Buffer | null,
-    revision: number,
-    options: {
-      mime?: string;
-      cookie?: string | null;
-      origin?: string | null;
-      field?: string;
-    } = {},
-  ) {
-    let req = request(app.getHttpServer()).post(
-      `/api/v1/platform${c.path}/branding/${kind}`,
-    );
-    const cookie = options.cookie === undefined ? c.cookie : options.cookie;
-    if (cookie) req = req.set('Cookie', cookie);
-    const origin =
-      options.origin === undefined ? platformOrigin : options.origin;
-    if (origin) req = req.set('Origin', origin);
-    req = req.field('revision', String(revision));
-    if (buffer)
-      req = req.attach(options.field ?? 'image', buffer, {
-        filename: CLIENT_NAME,
-        contentType: options.mime ?? 'image/png',
-      });
-    return req;
-  }
-
-  const stagedFiles = () =>
-    existsSync(stagingDir) ? readdirSync(stagingDir).sort() : [];
-  const activeRows = (caseId: string) =>
-    prisma.onboardingCaseAsset.findMany({
-      where: { caseId, status: { in: ['STAGED', 'ATTACHED'] } },
-    });
-
   async function addPackage(features: string[] = []) {
     const name = `IT Journey ${randomUUID()}`;
     const pkg = await prisma.package.create({
@@ -250,26 +212,6 @@ describeSandbox('Onboarding V2 journeys (real PostgreSQL)', () => {
   }
 
   const translation = (name: string) => [{ locale: 'ar', name }];
-  const menu = {
-    menus: [
-      {
-        translations: translation('Menu'),
-        categories: [
-          {
-            translations: translation('Category'),
-            products: [
-              {
-                translations: translation('Coffee'),
-                price: '10.00',
-                variants: [],
-                modifierGroups: [],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  };
   const step1 = (name: string, email: string) => ({
     restaurant: {
       name,
@@ -334,7 +276,9 @@ describeSandbox('Onboarding V2 journeys (real PostgreSQL)', () => {
     });
     expect(res.status).toBe(200);
     c.revision = res.body.data.revision as number;
-    return res.body.data;
+    return res.body.data as {
+      problems: { operations?: unknown };
+    };
   }
 
   async function stageMenuImage(c: Ctx, buffer: Buffer) {
