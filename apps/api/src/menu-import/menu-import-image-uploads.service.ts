@@ -154,10 +154,16 @@ export class MenuImportImageUploadsService implements OnModuleInit, OnModuleDest
       });
       for (const upload of pending) {
         try {
-          if (await this.storage.deleteStagedImage(upload.assetPath))
+          if (await this.storage.deleteStagedImage(upload))
             await this.prisma.menuImportImageUpload.deleteMany({ where: { id: upload.id, state: 'CLEANUP_PENDING' } });
           else await this.prisma.menuImportImageUpload.updateMany({ where: { id: upload.id, state: 'CLEANUP_PENDING' }, data: { expiresAt: new Date() } });
-        } catch { this.logger.warn('Deferred draft image cleanup.'); }
+        } catch {
+          this.logger.warn('Deferred draft image cleanup.');
+          // Move a failed item to the back of the bounded retry queue.
+          await this.prisma.menuImportImageUpload.updateMany({
+            where: { id: upload.id, state: 'CLEANUP_PENDING' }, data: { expiresAt: new Date() },
+          });
+        }
       }
     } catch { this.logger.warn('Draft image maintenance will retry.'); }
   }

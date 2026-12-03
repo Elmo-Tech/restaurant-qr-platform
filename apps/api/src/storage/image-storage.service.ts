@@ -111,11 +111,11 @@ export class ImageStorageService {
   /** Retryable cleanup for a server-reserved, terminal import upload. The
    * same all-reference/ownership guard used by ordinary media cleanup
    * must permit deletion. An unavailable mount is not a successful cleanup. */
-  async deleteStagedImage(assetPath: string): Promise<boolean> {
-    if (!isFoodLibraryDeletionPath(assetPath)) return false;
-    const root = await stat(this.uploadDir);
-    if (!root.isDirectory()) throw new Error('Uploads directory unavailable.');
-    return this.deleteUnreferencedImage(assetPath);
+  async deleteStagedImage(input: StoredImageFingerprint): Promise<boolean> {
+    // Do not unlink a different file at a reserved filename. An incomplete
+    // write or a changed mount keeps the durable record for investigation.
+    await this.assertFoodLibraryDeletionTarget(input);
+    return this.deleteUnreferencedImage(input.assetPath);
   }
 
   /** Verify a previously validated upload, without trusting its file path or

@@ -5,14 +5,16 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Req,
+  UploadedFile,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FilesInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -36,6 +38,8 @@ import type { RestaurantAuthorizedRequest } from '../auth/guard/restaurant-autho
 import { CsrfGuard } from '../auth/csrf/csrf.guard';
 import { PERMISSIONS } from '../auth/permission/permission';
 import { RequirePermission } from '../auth/permission/require-permission.decorator';
+import { MAX_IMAGE_BYTES } from '../storage/image-storage.service';
+import type { UploadedImageFile } from '../storage/uploaded-image-file';
 import { FoodImagePickerDto } from '../menu/food-image-picker.dto';
 import { MAX_IMAGE_MATCH_ROWS } from '../menu/food-image-matching.service';
 import { MenuImportFeatureGuard } from './menu-import-feature.guard';
@@ -105,6 +109,10 @@ class DraftImageSelectionDto {
   @IsOptional()
   @IsBoolean()
   manual?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  upload?: boolean;
 }
 
 class ApproveImportDto {
@@ -274,6 +282,20 @@ export class MenuImportController {
     @Req() request: RestaurantAuthorizedRequest,
   ) {
     return { data: await this.service.imagePicker(request.restaurantAccess.restaurantId, importId, rowId, dto) };
+  }
+
+  @Post(':importId/images/:rowId/upload')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(...WRITE_GUARDS, MenuImportFeatureGuard)
+  @RequirePermission(PERMISSIONS.MENU_MANAGE)
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: MAX_IMAGE_BYTES * 2, files: 1 } }))
+  async uploadImage(
+    @Param('importId') importId: string,
+    @Param('rowId', ParseUUIDPipe) rowId: string,
+    @UploadedFile() file: UploadedImageFile | undefined,
+    @Req() request: RestaurantAuthorizedRequest,
+  ) {
+    return { data: await this.service.uploadDraftImage(request.restaurantAccess.restaurantId, importId, rowId, file) };
   }
 
   @Post(':importId/approve')
