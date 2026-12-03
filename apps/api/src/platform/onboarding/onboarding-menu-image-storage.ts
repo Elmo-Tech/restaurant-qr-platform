@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
-  copyFile,
+  link,
   lstat,
   mkdir,
   open,
@@ -108,19 +108,32 @@ export class OnboardingMenuImageStorage {
     }
   }
 
-  /**
-   * Copies the staged bytes to the tenant media location under the staged id, the same `/media/<uuid>.<ext>`
-   * convention Staff uploads use. Deterministic: a retry after an interrupted publication overwrites the same
-   * file, so it never produces a second copy.
-   */
-  async promote(id: string, mimeType: string): Promise<string> {
+  publicPath(id: string, mimeType: string): string {
     const name = this.fileName(id, mimeType);
     if (!name) throw new Error('Unsupported staged image identity.');
-    await copyFile(
-      join(this.directory(), name),
-      join(this.images.getUploadDir(), name),
-    );
     return `${MEDIA_PUBLIC_PATH_PREFIX}${name}`;
+  }
+
+  /** Only call after the menu transaction committed. The atomic hard link cannot expose a partial file. */
+  async promote(image: StagedFileIdentity): Promise<string> {
+    const path = this.publicPath(image.id, image.mimeType);
+    const name = this.fileName(image.id, image.mimeType)!;
+    const fingerprint = { ...image, assetPath: path };
+    if (await this.images.verifyImageIntegrity(fingerprint)) return path;
+    if (!(await this.verify(image)))
+      throw new Error('Staged image unavailable.');
+    try {
+      await link(
+        join(this.directory(), name),
+        join(this.images.getUploadDir(), name),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    if (!(await this.images.verifyImageIntegrity(fingerprint))) {
+      throw new Error('Published image identity changed.');
+    }
+    return path;
   }
 
   async listFiles(): Promise<{ name: string; modifiedMs: number }[]> {

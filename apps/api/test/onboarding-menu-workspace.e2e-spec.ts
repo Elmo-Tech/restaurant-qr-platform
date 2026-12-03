@@ -1,5 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument -- supertest JSON envelope */
-import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
+import {
+  assertSandboxDatabase,
+  assertSandboxIdentity,
+  sandboxDatabaseName,
+  SANDBOX_URL,
+} from './support/sandbox-guard';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   access,
@@ -83,6 +89,50 @@ describeSandbox('Onboarding menu workspace (real PostgreSQL)', () => {
     await app.init();
     prisma = app.get(PrismaService);
     await assertSandboxIdentity(prisma);
+    // The real catalog matcher requires the official taxonomy and tags. Migration-only
+    // sandboxes do not contain seeds; verify the target independently before bootstrapping.
+    const seeded = await prisma.foodImageSubcategory.findUnique({
+      where: { code: 'JUICES__STRAWBERRY_JUICE' },
+      select: { id: true },
+    });
+    const seededTags = await prisma.foodTag.count({
+      where: {
+        code: { in: ['STRAWBERRY_JUICE', 'STRAWBERRY', 'READY_TO_SERVE'] },
+      },
+    });
+    if (!seeded || seededTags !== 3) {
+      await assertSandboxDatabase();
+      const env = {
+        ...process.env,
+        DATABASE_URL: SANDBOX_URL!,
+        NODE_ENV: 'test',
+        WAYTA_FOOD_TAXONOMY_DEV_APPLY: '1',
+      };
+      const args = [
+        '-r',
+        'ts-node/register',
+        '-r',
+        './scripts/nodenext-require-shim.js',
+      ];
+      if (!seeded)
+        execFileSync(
+          process.execPath,
+          [
+            ...args,
+            'scripts/seed-food-taxonomy.ts',
+            '--apply-seed',
+            '--expected-database-name',
+            sandboxDatabaseName()!,
+          ],
+          { env, stdio: 'pipe' },
+        );
+      if (seededTags !== 3)
+        execFileSync(
+          process.execPath,
+          [...args, 'scripts/seed-food-tags.ts', '--apply'],
+          { env, stdio: 'pipe' },
+        );
+    }
     writer = app.get(OnboardingMenuWriterService);
     images = app.get(OnboardingMenuImagesService);
     audit = app.get(PlatformAuditService);

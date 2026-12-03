@@ -34,7 +34,12 @@ type PublishRefusalCode =
 
 export type OnboardingMenuPublishResult =
   | { outcome: 'published' | 'alreadyPublished' }
-  | { outcome: 'refused'; code: PublishRefusalCode; problems?: string[] };
+  | {
+      outcome: 'refused';
+      code: PublishRefusalCode;
+      problems?: string[];
+      checkpointRevision?: number;
+    };
 
 function refuse(
   code: PublishRefusalCode,
@@ -61,27 +66,26 @@ export class OnboardingMenuWriterService {
       return refuse('ONBOARDING_PROVISIONING_KEY_CONFLICT');
     }
 
-    // Tenant copies of staged images are written before the database rows; a failed publication removes them again
-    // (ownership-checked, so a path that did commit is retained).
-    const promoted: string[] = [];
-    let result: OnboardingMenuPublishResult;
+    const checkpoint: { revision?: number } = {};
+    const result = await this.publishLocked(admin, input, checkpoint);
+    if (result.outcome === 'refused') return result;
     try {
-      result = await this.publishLocked(admin, input, promoted);
-    } catch (error) {
-      await this.images.discardPromoted(promoted);
-      throw error;
+      // Never expose staged bytes before the menu transaction has committed.
+      await this.images.finalizePublished(input.caseId);
+      return result;
+    } catch {
+      return {
+        outcome: 'refused',
+        code: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+        checkpointRevision: checkpoint.revision,
+      };
     }
-    // The tenant copies are authoritative now; the case's staged bytes are no longer needed (the sweep retries).
-    if (result.outcome === 'published') {
-      await this.images.purgeCase(input.caseId).catch(() => undefined);
-    }
-    return result;
   }
 
   private publishLocked(
     admin: PlatformAdminPrincipal,
     input: { caseId: string; provisioningKey: string },
-    promoted: string[],
+    checkpoint: { revision?: number },
   ): Promise<OnboardingMenuPublishResult> {
     // This lock belongs to the writer transaction, never to the orchestrating caller.
     return this.prisma.$transaction(
@@ -97,6 +101,7 @@ export class OnboardingMenuWriterService {
             provisioningKey: true,
             status: true,
             mode: true,
+            revision: true,
             restaurantId: true,
             restaurantProvisionedAt: true,
             packageId: true,
@@ -146,7 +151,10 @@ export class OnboardingMenuWriterService {
         });
         if (!restaurant || restaurant.isDemo)
           return refuse('ONBOARDING_RESTAURANT_NOT_ELIGIBLE');
-        if (row.menuPublishedAt) return { outcome: 'alreadyPublished' };
+        if (row.menuPublishedAt) {
+          checkpoint.revision = row.revision;
+          return { outcome: 'alreadyPublished' };
+        }
         if (restaurant.status !== 'ACTIVE')
           return refuse('ONBOARDING_RESTAURANT_NOT_ELIGIBLE');
 
@@ -209,7 +217,7 @@ export class OnboardingMenuWriterService {
         );
         if (!images.ok)
           return refuse('ONBOARDING_MENU_IMAGE_UNAVAILABLE', images.problems);
-        const tenantPaths = await this.images.promote(images.staged, promoted);
+        const tenantPaths = this.images.pathsForPublish(images.staged);
         const counts = await this.insertMenuGraph(
           tx,
           restaurant,
@@ -221,7 +229,7 @@ export class OnboardingMenuWriterService {
           },
         );
         const languages = describeMenuLanguages(draft.value, menuLocales);
-        await tx.onboardingCase.update({
+        const publishedCase = await tx.onboardingCase.update({
           where: { id: row.id },
           data: {
             menuPublishedAt: new Date(),
@@ -229,6 +237,7 @@ export class OnboardingMenuWriterService {
             updatedByAdminId: admin.adminId,
           },
         });
+        checkpoint.revision = publishedCase.revision;
         await this.audit.record(
           {
             admin,

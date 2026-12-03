@@ -13,6 +13,7 @@ import request from 'supertest';
 import sharp from 'sharp';
 import { MenuImportExtractor } from '../src/menu-import/menu-import-extractor';
 import { OnboardingMenuImportService } from '../src/platform/onboarding/onboarding-menu-import.service';
+import { OnboardingMenuImagesService } from '../src/platform/onboarding/onboarding-menu-images.service';
 import { OnboardingMenuWriterService } from '../src/platform/onboarding/onboarding-menu-writer.service';
 import { OnboardingProvisioningService } from '../src/platform/onboarding/onboarding-provisioning.service';
 import { PlatformAuditService } from '../src/platform/platform-audit.service';
@@ -1712,6 +1713,30 @@ describeSandbox('Onboarding cases API (real PostgreSQL)', () => {
       expect(await prisma.restaurant.count({ where: { name: c.name } })).toBe(
         1,
       );
+    });
+
+    it('marks failed after committed menu image promotion fails and retries without duplicate menus', async () => {
+      const c = await start();
+      await review(c);
+      jest
+        .spyOn(app.get(OnboardingMenuImagesService), 'finalizePublished')
+        .mockRejectedValueOnce(new Error('simulated storage failure'));
+      const failed = await final(c);
+      const row = await remember(c);
+      expect(failed.body.data).toMatchObject({
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+      });
+      expect(row.menuPublishedAt).not.toBeNull();
+      expect(
+        await prisma.menu.count({ where: { restaurantId: row.restaurantId! } }),
+      ).toBe(1);
+      c.revision = row.revision;
+      const retried = await final(c, true, null);
+      expect(retried.body.data.status).toBe('READY');
+      expect(
+        await prisma.menu.count({ where: { restaurantId: row.restaurantId! } }),
+      ).toBe(1);
     });
 
     it('reuses a committed trial after sync failure and verifies the actual public menu', async () => {

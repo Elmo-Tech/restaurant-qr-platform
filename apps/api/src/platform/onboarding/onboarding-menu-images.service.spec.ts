@@ -93,28 +93,18 @@ describe('OnboardingMenuImagesService transaction boundaries', () => {
     expect(storage.remove).not.toHaveBeenCalled();
   });
 
-  it('records each promoted file before a later promotion fails', async () => {
-    const promote = jest
-      .fn()
-      .mockResolvedValueOnce('/media/one.png')
-      .mockRejectedValueOnce(new Error('copy failed'));
+  it('derives publication paths without exposing staged bytes', () => {
+    const publicPath = jest.fn().mockReturnValue('/media/one.png');
     const service = new OnboardingMenuImagesService(
       {} as never,
       {} as never,
-      { promote } as never,
+      { publicPath } as never,
       {} as never,
       {} as never,
     );
-    const promoted: string[] = [];
-    await expect(
-      service.promote(
-        new Map([
-          ['one', image],
-          ['two', image],
-        ]) as never,
-        promoted,
-      ),
-    ).rejects.toThrow('copy failed');
-    expect(promoted).toEqual(['/media/one.png']);
+    expect(
+      service.pathsForPublish(new Map([['one', image]]) as never).get('one'),
+    ).toBe('/media/one.png');
+    expect(publicPath).toHaveBeenCalledWith(id, 'image/png');
   });
 });
