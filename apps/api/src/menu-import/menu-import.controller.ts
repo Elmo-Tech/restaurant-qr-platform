@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -296,6 +297,19 @@ export class MenuImportController {
     @Req() request: RestaurantAuthorizedRequest,
   ) {
     return { data: await this.service.uploadDraftImage(request.restaurantAccess.restaurantId, importId, rowId, file) };
+  }
+
+  @Delete(':importId/images/:rowId/uploads/:uploadId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(...WRITE_GUARDS, MenuImportFeatureGuard)
+  @RequirePermission(PERMISSIONS.MENU_MANAGE)
+  async removeDraftImage(
+    @Param('importId') importId: string,
+    @Param('rowId', ParseUUIDPipe) rowId: string,
+    @Param('uploadId', ParseUUIDPipe) uploadId: string,
+    @Req() request: RestaurantAuthorizedRequest,
+  ): Promise<void> {
+    await this.service.removeDraftImage(request.restaurantAccess.restaurantId, importId, rowId, uploadId);
   }
 
   @Post(':importId/approve')

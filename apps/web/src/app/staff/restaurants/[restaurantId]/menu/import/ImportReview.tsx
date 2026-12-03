@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as importApi from '../../../../../../lib/menu-import/api';
-import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage, restoreStagedUploads, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
+import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage, restoreStagedUploads, forgetStagedUpload, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
 import { ApiError } from '../../../../../../lib/api/errors';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
 import { FoodImagePicker } from '../../../../../../components/menu/FoodImagePicker';
@@ -361,6 +361,11 @@ export function ImportReview({
           onChoose={choice => {
             setImageReview(previous => chooseManualImage(previous, alternative.rowId, alternateContext, choice));
             setAlternative(null);
+          }}
+          onRemoveUpload={async imageId => {
+            await importApi.removeDraftImage(restaurantId, publicId, alternative.rowId, imageId);
+            setImageReview(previous => forgetStagedUpload(previous, alternative.rowId, imageId));
+            await reload();
           }}
           onUpload={async file => {
             const choice = await importApi.uploadDraftImage(restaurantId, publicId, alternative.rowId, file);

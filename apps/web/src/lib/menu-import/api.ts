@@ -97,3 +97,7 @@ export async function uploadDraftImage(restaurantId: string, publicId: string, r
   form.append('image', file);
   return (await apiFetchFormData<{data: StagedUpload}>(`${base(restaurantId)}/${publicId}/images/${rowId}/upload`, form)).data;
 }
+
+export async function removeDraftImage(restaurantId: string, publicId: string, rowId: string, uploadId: string): Promise<void> {
+  await apiFetch(`${base(restaurantId)}/${publicId}/images/${rowId}/uploads/${uploadId}`, { method: 'DELETE' });
+}

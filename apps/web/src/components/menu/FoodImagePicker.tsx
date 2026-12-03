@@ -12,12 +12,13 @@ import { Select } from '../ui/Select';
 
 type Selection = { candidate: PickerCandidate; contextKey: string };
 
-export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: {
+export function FoodImagePicker({ source, title, onClose, onChoose, onUpload, onRemoveUpload }: {
   source: PickerSource;
   title: string;
   onClose: () => void;
   onChoose: (image: ChosenFoodImage) => void;
   onUpload?: (file: File) => void | Promise<void>;
+  onRemoveUpload?: (imageId: string) => Promise<void>;
 }) {
   const { t, locale } = useStaffI18n();
   const [mode, setMode] = useState<PickerQuery['mode']>('ALTERNATIVES');
@@ -101,6 +102,19 @@ export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: 
     } finally { setUploading(false); }
   }
 
+  async function removeUpload(imageId: string) {
+    if (!onRemoveUpload || uploading) return;
+    setUploading(true); setUploadError(null);
+    try {
+      await onRemoveUpload(imageId);
+      setSelected(previous => previous?.candidate.imageId === imageId ? null : previous);
+      setAttempt(value => value + 1);
+    } catch (error) {
+      if (isUnauthenticatedError(error)) redirectToLogin();
+      else setUploadError(describeError(error));
+    } finally { setUploading(false); }
+  }
+
   function filter(name: string, value: string, rows: PickerLabel[], change: (id: string) => void) {
     return <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
       {name}
@@ -124,6 +138,10 @@ export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: 
         <Button type="button" size="sm" variant={mode === 'ALTERNATIVES' ? 'primary' : 'secondary'} aria-pressed={mode === 'ALTERNATIVES'} className="min-w-0 flex-1 whitespace-normal" onClick={() => switchMode('ALTERNATIVES')}>{t('menu.picker.alternatives')}</Button>
         <Button type="button" size="sm" variant={mode === 'LIBRARY' ? 'primary' : 'secondary'} aria-pressed={mode === 'LIBRARY'} className="min-w-0 flex-1 whitespace-normal" onClick={() => switchMode('LIBRARY')}>{t('menu.picker.library')}</Button>
       </div>
+      {onUpload ? <><Button type="button" variant="secondary" className="self-start" disabled={uploading} onClick={() => fileRef.current?.click()}>{t('menu.picker.upload')}</Button>
+        <input ref={fileRef} type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={event => {
+          const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file);
+        }} /></> : null}
       <p className="text-xs text-muted-foreground">{t('menu.picker.manual')}</p>
       {noAlternatives && mode === 'LIBRARY' ? <p className="text-xs text-muted-foreground">{t('menu.picker.empty')}</p> : null}
       {mode === 'LIBRARY' ? <div className="flex flex-col gap-2">
@@ -143,7 +161,10 @@ export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: 
       {loading ? <p role="status" className="text-sm text-muted-foreground">{t('menu.picker.loading')}</p> : current?.error ? <div className="flex flex-col gap-2"><Alert variant="error">{current.error}</Alert><Button type="button" size="sm" variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('menu.picker.retry')}</Button></div> : null}
       {!loading && !current?.error && !candidates.length ? <p role="status" className="text-sm text-muted-foreground">{t(mode === 'LIBRARY' ? 'menu.picker.noResults' : 'menu.picker.empty')}</p> : null}
       {staged ? <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium">{t('menu.picker.uploaded')}</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">{t('menu.picker.uploaded')}</h3>
+          {onRemoveUpload ? <Button type="button" variant="ghost" size="sm" disabled={uploading} onClick={() => void removeUpload(staged.imageId)}>{t('menu.picker.removeUpload')}</Button> : null}
+        </div>
         <button type="button" aria-pressed={active?.candidate.imageId === staged.imageId}
           onClick={() => setSelected({ candidate: { ...staged, name: t('menu.picker.uploaded'), tier: 'LIBRARY' }, contextKey: staged.contextKey })}
           className={`relative w-24 overflow-hidden rounded-lg border-2 outline-none focus-visible:ring-2 focus-visible:ring-ring ${active?.candidate.imageId === staged.imageId ? 'border-primary' : 'border-border'}`}>
@@ -181,10 +202,7 @@ export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: 
         <img src={resolveAssetUrl(active.candidate.assetPath) ?? ''} alt="" className="h-10 w-10 rounded object-cover" />
         <span dir="auto" className="min-w-0 truncate text-xs">{t('menu.picker.selected')}: {active.candidate.name}</span>
       </div> : null}
-      {onUpload ? <><Button type="button" variant="secondary" className="self-start" disabled={uploading} onClick={() => fileRef.current?.click()}>{t('menu.picker.upload')}</Button>
-        <input ref={fileRef} type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={event => {
-          const file = event.target.files?.[0]; event.target.value = ''; if (file) void upload(file);
-        }} /></> : null}
+
     </div>
   </Dialog>;
 }

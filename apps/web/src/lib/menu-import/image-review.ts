@@ -154,3 +154,14 @@ export function restoreStagedUploads(previous: DraftImageReview, draft: ImportDr
   }
   return next;
 }
+
+/** Forget only the exact uploaded image removed by this operator. */
+export function forgetStagedUpload(review: DraftImageReview, rowId: string, uploadId: string): DraftImageReview {
+  const row = review[rowId];
+  if (!row?.candidates.some(candidate => candidate.upload && candidate.imageId === uploadId)) return review;
+  return { ...review, [rowId]: { ...row,
+    candidates: row.candidates.filter(candidate => !candidate.upload || candidate.imageId !== uploadId),
+    selectedId: row.selectedId === uploadId ? null : row.selectedId,
+    needsReview: row.selectedId === uploadId ? false : row.needsReview,
+  } };
+}

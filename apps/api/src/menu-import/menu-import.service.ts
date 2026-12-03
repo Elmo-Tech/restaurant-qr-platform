@@ -577,6 +577,21 @@ export class MenuImportService {
     return { ...result, ...(upload ? { stagedUpload: { ...upload, contextKey: result.contextKey } } : {}) };
   }
 
+  async removeDraftImage(restaurantId: string, publicId: string, rowId: string, uploadId: string) {
+    const job = await this.requireEditableJob(restaurantId, publicId);
+    await this.prisma.$transaction(async tx => {
+      await this.lockEditableJob(tx, job.id);
+      const removed = await tx.menuImportImageUpload.updateMany({
+        where: { jobId: job.id, rowId, id: uploadId, state: 'STAGED' },
+        data: { state: 'CLEANUP_PENDING' },
+      });
+      if (removed.count !== 1) throw new NotFoundException({ error: {
+        code: 'MENU_IMAGE_TARGET_NOT_FOUND', message: 'Uploaded draft image not found.',
+      } });
+    });
+    await this.uploads.cleanup(job.id);
+  }
+
   async uploadDraftImage(restaurantId: string, publicId: string, rowId: string, file: UploadedImageFile | undefined) {
     assertValidImageUpload(file);
     const job = await this.requireEditableJob(restaurantId, publicId);
