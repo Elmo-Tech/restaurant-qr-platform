@@ -105,8 +105,8 @@ export interface OnboardingCaseView {
     customer: CustomerProblem[];
     mode: ModeProblem[];
     menu: string[];
-    /** Onboarding V2 branches / ordering step; empty for a case without operations and for a DEMO. */
-    operations: OperationsProblem[];
+    /** Onboarding V2 branches / ordering step; present only when something is wrong (never for a DEMO). */
+    operations?: OperationsProblem[];
   };
   /** Onboarding V2: ordering preview and branch limits (null for a DEMO). */
   operations: OperationsView | null;
@@ -1304,7 +1304,10 @@ export class OnboardingCasesService {
         customer: evaluation.customer,
         mode: evaluation.mode,
         menu,
-        operations: prepared.problems,
+        // Additive: absent while nothing is wrong, so every pre-V2 reader / assertion sees the shape it always saw.
+        ...(prepared.problems.length > 0
+          ? { operations: prepared.problems }
+          : {}),
       },
       operations: prepared.view,
       menuDraft: readCaseMenu(row),
