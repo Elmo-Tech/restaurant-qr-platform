@@ -275,9 +275,8 @@ export function sanitizeOnboardingMenuDraft(
 /**
  * Publish-time completeness on a sanitized draft, with the target's current locale configuration.
  *
- * Language rules (see `onboarding-menu-locales.ts`): only an entity with no usable text in ANY language is a
- * problem. Text in a language the restaurant does not use is not an error (it is kept in the draft and never
- * published), and a missing default-language name is filled from the text that was read, as written.
+ * Text in an inactive language remains in the draft without blocking publication. Every entity must have a
+ * non-blank default-language name; missing names must be entered or explicitly copied by the operator.
  */
 export function validateOnboardingMenuDraft(
   draft: OnboardingMenuDraft,
@@ -289,7 +288,7 @@ export function validateOnboardingMenuDraft(
     if (problems.length < 50) problems.push(path);
   }
   function translations(values: readonly NameTranslation[], path: string) {
-    if (!resolveTranslations(values, locales).usable) problem(path);
+    if (resolveTranslations(values, locales).missingDefault) problem(path);
   }
   function priced(
     entity: DraftVariant | DraftOption | DraftProduct,

@@ -701,7 +701,7 @@ describeSandbox('Onboarding operations (real PostgreSQL)', () => {
       ]);
       expect(new Set(branches.map((b) => b.publicId)).size).toBe(4);
       for (const b of branches) {
-        expect(b.status).toBe('ACTIVE');
+        expect(b.status).toBe(b.name === 'Main' ? 'ACTIVE' : 'INACTIVE');
         expect(b.publicId).toMatch(/^branch-[0-9a-f-]{36}$/);
       }
       const byName = Object.fromEntries(branches.map((b) => [b.name, b]));

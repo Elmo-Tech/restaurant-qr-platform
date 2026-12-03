@@ -19,7 +19,6 @@ import {
   normalizeExtraction,
   type NormalizedExtraction,
 } from '../../menu-import/menu-import-extraction';
-import { defaultText } from '../../menu-import/menu-import-locales';
 import { MenuImportExtractor } from '../../menu-import/menu-import-extractor';
 import {
   inspectMenuFiles,
@@ -65,25 +64,19 @@ export function extractionToMenu(
   /**
    * Every language the file was read in is kept (lossless); which of them the restaurant uses is decided when the
    * draft is validated and published (`onboarding-menu-locales.ts`), so a later change of the restaurant's
-   * languages never needs a new import. A name written only in a language the platform does not support is kept
-   * as written under the default language: never translated, never dropped.
+   * languages never needs a new import. Never silently relabel text as another language.
    */
   function translations(
     names: Record<string, string>,
     descriptions: Record<string, string> = {},
   ) {
-    const supported = PLATFORM_SUPPORTED_LOCALES.filter(
-      (locale) => !!names[locale],
-    ).map((locale) => ({
-      locale,
-      name: names[locale],
-      ...(descriptions[locale] ? { description: descriptions[locale] } : {}),
-    }));
-    if (supported.length > 0) return supported;
-    const asWritten = defaultText(names, defaultLocale);
-    return asWritten === undefined
-      ? supported
-      : [{ locale: defaultLocale, name: asWritten }];
+    return PLATFORM_SUPPORTED_LOCALES.filter((locale) => !!names[locale]).map(
+      (locale) => ({
+        locale,
+        name: names[locale],
+        ...(descriptions[locale] ? { description: descriptions[locale] } : {}),
+      }),
+    );
   }
   return {
     menus: [

@@ -145,7 +145,8 @@ export class OnboardingOperationsService {
           publicId: createBranchPublicId(),
           restaurantId,
           name: draft.name ?? '',
-          status: 'ACTIVE',
+          // Match the existing Staff branch creation contract; the owner activates additional branches explicitly.
+          status: 'INACTIVE',
           timezone: draft.timezone ?? input.restaurantTimezone,
           phone: normalizeBranchPhone(draft.phone) ?? null,
           address: draft.address,

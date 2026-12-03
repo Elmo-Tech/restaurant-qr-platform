@@ -26,10 +26,9 @@ const BILINGUAL = { defaultLocale: 'ar', activeLocales: ['ar', 'en'] };
  * The production incident: the original menu contained no English, but the imported draft produced 45 validation
  * errors, mostly on size (variant) translations, and the only way forward was to enable English.
  *
- * Confirmed root cause: the draft keeps every language the file was read in (here the sizes were also written
- * "S / M / L", which a reader reports as English), while publish validation required every entry to be in an
- * ACTIVE language, once per entry. An Arabic-only restaurant therefore failed on each of its sizes. The Staff menu
- * importer already filters by the restaurant's languages (`keepActiveText`); the onboarding path did not.
+ * Reproduced failure mechanism: a draft may contain inactive-language labels and validation used to reject each
+ * one. This fixture demonstrates that mechanism; the original production file and extraction output were not
+ * available, so it does not establish exactly how that incident's labels arose.
  */
 function arabicMenuWithLatinSizes(products = 15) {
   return {
@@ -89,7 +88,7 @@ describe('menu language handling (Arabic-only, English-only and bilingual restau
     const published = resolveTranslations(variant.translations, ARABIC_ONLY);
     expect(published.entries).toEqual([{ locale: 'ar', name: 'صغير' }]);
     expect(published.ignoredLocales).toEqual(['en']);
-    expect(published.usedFallback).toBe(false);
+    expect(published.missingDefault).toBe(false);
     // Enabling English later brings the text back: nothing was lost and nothing was enabled by us.
     expect(
       sorted(resolveTranslations(variant.translations, BILINGUAL).entries),
@@ -99,22 +98,26 @@ describe('menu language handling (Arabic-only, English-only and bilingual restau
     ]);
     expect(describeMenuLanguages(draft, ARABIC_ONLY)).toEqual({
       ignoredLocales: ['en'],
-      fallbackCount: 0,
+      missingDefaultCount: 0,
     });
   });
 
-  it('keeps a size written only in another language, as written, under the default language (never translated)', () => {
+  it('keeps a size in its original language and requires explicit default-language input', () => {
     const raw = arabicMenuWithLatinSizes(1);
     raw.categories[0].products[0].priceOptions = [
       { translations: { en: { label: 'Large' } } as never, price: '150' },
     ];
     const draft = draftFrom(raw, 'ar');
     const [variant] = draft.menus[0].categories[0].products[0].variants;
-    expect(validateOnboardingMenuDraft(draft, ARABIC_ONLY)).toEqual([]);
+    expect(validateOnboardingMenuDraft(draft, ARABIC_ONLY)).toEqual([
+      'menus[0].categories[0].products[0].variants[0].translations',
+    ]);
     const published = resolveTranslations(variant.translations, ARABIC_ONLY);
-    expect(published.entries).toEqual([{ locale: 'ar', name: 'Large' }]);
-    expect(published.usedFallback).toBe(true);
-    expect(published.entries.some((e) => e.locale === 'en')).toBe(false);
+    expect(published.entries).toEqual([]);
+    expect(published.missingDefault).toBe(true);
+    expect(variant.translations).toEqual([{ locale: 'en', name: 'Large' }]);
+    variant.translations.push({ locale: 'ar', name: 'Large' });
+    expect(validateOnboardingMenuDraft(draft, ARABIC_ONLY)).toEqual([]);
   });
 
   it('supports an English-only restaurant with Arabic text in the file', () => {
@@ -154,7 +157,7 @@ describe('menu language handling (Arabic-only, English-only and bilingual restau
     ).toEqual([{ locale: 'en', name: 'Pizza' }]);
   });
 
-  it('keeps both languages for a bilingual restaurant and fills a missing default name only from text that was read', () => {
+  it('keeps both languages for a bilingual restaurant and reports a missing default name', () => {
     const raw = {
       schemaVersion: 1,
       status: 'EXTRACTED',
@@ -180,7 +183,9 @@ describe('menu language handling (Arabic-only, English-only and bilingual restau
       ],
     };
     const draft = draftFrom(raw, 'ar');
-    expect(validateOnboardingMenuDraft(draft, BILINGUAL)).toEqual([]);
+    expect(validateOnboardingMenuDraft(draft, BILINGUAL)).toEqual([
+      'menus[0].categories[0].products[1].translations',
+    ]);
     const [tea, espresso] = draft.menus[0].categories[0].products;
     expect(
       sorted(resolveTranslations(tea.translations, BILINGUAL).entries),
@@ -188,14 +193,10 @@ describe('menu language handling (Arabic-only, English-only and bilingual restau
       { locale: 'ar', name: 'شاي' },
       { locale: 'en', name: 'Tea' },
     ]);
-    const filled = resolveTranslations(espresso.translations, BILINGUAL);
-    expect(filled.usedFallback).toBe(true);
-    // No Arabic text was invented: the Arabic slot repeats the English words exactly as they were written.
-    expect(sorted(filled.entries)).toEqual([
-      { locale: 'ar', name: 'Espresso' },
-      { locale: 'en', name: 'Espresso' },
-    ]);
-    expect(describeMenuLanguages(draft, BILINGUAL).fallbackCount).toBe(1);
+    const resolved = resolveTranslations(espresso.translations, BILINGUAL);
+    expect(resolved.missingDefault).toBe(true);
+    expect(resolved.entries).toEqual([{ locale: 'en', name: 'Espresso' }]);
+    expect(describeMenuLanguages(draft, BILINGUAL).missingDefaultCount).toBe(1);
   });
 
   it('still reports a genuinely unusable entity, and an unconfigured default language', () => {

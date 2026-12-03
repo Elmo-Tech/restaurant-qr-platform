@@ -457,7 +457,7 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
     });
 
     it('recovers an already affected draft without a new import or another attempt', async () => {
-      // The stored shape the incident produced: Arabic-only restaurant, sizes also read as English "S" / "L".
+      // Representative stored draft: Arabic-only restaurant with additional English size labels.
       const affected: OnboardingMenuDraft = {
         menus: [
           {
@@ -478,7 +478,10 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
                         price: '100.00',
                       },
                       {
-                        translations: [{ locale: 'en', name: 'L' }],
+                        translations: [
+                          { locale: 'ar', name: 'كبير' },
+                          { locale: 'en', name: 'L' },
+                        ],
                         price: '150.00',
                       },
                     ],
@@ -523,10 +526,10 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
         orderBy: { displayOrder: 'asc' },
         include: { translations: true },
       });
-      // The Arabic size keeps its Arabic name; the size written only as "L" is kept as written under Arabic.
+      // Existing Arabic labels are published; inactive English labels remain in the draft.
       expect(
         variants.map((v) => v.translations.map((t) => [t.locale, t.name])),
-      ).toEqual([[['ar', 'صغير']], [['ar', 'L']]]);
+      ).toEqual([[['ar', 'صغير']], [['ar', 'كبير']]]);
       expect(variants.map((v) => v.price.toString())).toEqual(['100', '150']);
       const after = await prisma.onboardingCase.findUniqueOrThrow({
         where: { id: row.caseId },

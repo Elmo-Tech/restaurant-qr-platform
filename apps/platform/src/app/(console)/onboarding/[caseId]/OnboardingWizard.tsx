@@ -779,7 +779,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
           ) : null}
           {current === "branding" ? <BrandingStep data={data} disabled={!editable || conflict} /> : null}
           {current === "branches" ? (
-            <BranchesStep data={data} disabled={!editable || conflict} operations={form.details.operations}
+            <BranchesStep data={data} disabled={locked} operations={form.details.operations}
               restaurant={form.details.restaurant} problems={pendingFields.has("operations") ? [] : (data.problems.operations ?? [])}
               pending={pendingFields.has("operations") || saveState === "saving"} onOperations={onOperations}
               onOpenCustomerStep={() => goTo("customer")} onOpenModeStep={() => goTo("mode")} />

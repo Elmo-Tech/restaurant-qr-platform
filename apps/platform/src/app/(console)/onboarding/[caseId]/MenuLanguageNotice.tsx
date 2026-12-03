@@ -12,14 +12,14 @@ const LANGUAGE_NAME = { ar: "onboarding.menu.language.ar", en: "onboarding.menu.
  */
 export function MenuLanguageNotice({ notes }: { notes: OnboardingCase["menuLanguageNotes"] }) {
   const { t, fmt } = useI18n();
-  if (!notes || (notes.ignoredLocales.length === 0 && notes.fallbackCount === 0)) return null;
+  if (!notes || (notes.ignoredLocales.length === 0 && notes.missingDefaultCount === 0)) return null;
   const languages = notes.ignoredLocales
     .map((code) => (code in LANGUAGE_NAME ? t(LANGUAGE_NAME[code as keyof typeof LANGUAGE_NAME]) : code))
     .join(t("onboarding.menu.language.separator"));
   return (
     <Alert tone="info" className="space-y-1.5">
       {notes.ignoredLocales.length > 0 ? <p>{t("onboarding.menu.language.ignored", { languages })}</p> : null}
-      {notes.fallbackCount > 0 ? <p>{t("onboarding.menu.language.fallback", { count: fmt.number(notes.fallbackCount) })}</p> : null}
+      {notes.missingDefaultCount > 0 ? <p>{t("onboarding.menu.language.missingDefault", { count: fmt.number(notes.missingDefaultCount) })}</p> : null}
     </Alert>
   );
 }

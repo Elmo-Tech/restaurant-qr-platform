@@ -12,11 +12,8 @@
  * - Text in an active language is used. Text in a language the restaurant does not use is kept in the draft
  *   (nothing is lost, and enabling that language later brings it back) but is never published and never an error.
  * - Languages are never enabled and text is never translated or invented.
- * - Every entity needs a name in the restaurant's default language (the Staff menu rules). When the file did not
- *   give one, the text that was read is used under the default language exactly as written, flagged for the operator
- *   to review. This is the same "as written, never translated" rule the Staff menu importer applies
- *   (`menu-import-locales.ts`).
- * - An entity with no usable text in any language is the only real error.
+ * - Every entity needs a non-blank name in the restaurant's default language. A missing name is a blocker;
+ *   the operator must enter or explicitly copy it in the draft. We never relabel text silently.
  */
 
 export interface MenuLocales {
@@ -30,14 +27,12 @@ export interface LocalizedEntry {
 }
 
 export interface ResolvedTranslations<T extends LocalizedEntry> {
-  /** What is published: active-language entries, plus the default-language fallback when the file had none. */
+  /** Only active-language entries are published, without changing their locale. */
   entries: T[];
-  /** True when the default-language entry was filled from text written in another language, as written. */
-  usedFallback: boolean;
+  /** True when the default-language name is absent and requires operator action. */
+  missingDefault: boolean;
   /** Languages with usable text that the restaurant does not use (kept in the draft, never published). */
   ignoredLocales: string[];
-  /** False when there is no usable (non-blank) name in any language. */
-  usable: boolean;
 }
 
 export function resolveTranslations<T extends LocalizedEntry>(
@@ -46,43 +41,25 @@ export function resolveTranslations<T extends LocalizedEntry>(
 ): ResolvedTranslations<T> {
   const active = new Set(locales.activeLocales);
   const written = values.filter((entry) => entry.name.trim() !== '');
-  if (written.length === 0) {
-    return {
-      entries: [],
-      usedFallback: false,
-      ignoredLocales: [],
-      usable: false,
-    };
-  }
   const entries = written.filter((entry) => active.has(entry.locale));
   const ignoredLocales = written
     .filter((entry) => !active.has(entry.locale))
     .map((entry) => entry.locale);
-  if (!active.has(locales.defaultLocale)) {
-    // The default language itself is not configured: the draft cannot be published at all. The caller reports it.
-    return { entries, usedFallback: false, ignoredLocales, usable: true };
-  }
-  if (entries.some((entry) => entry.locale === locales.defaultLocale)) {
-    return { entries, usedFallback: false, ignoredLocales, usable: true };
-  }
-  // No default-language text: reuse what was written, as written. Another active language comes first, then any.
-  const byLocale = (a: T, b: T) => a.locale.localeCompare(b.locale);
-  const source =
-    [...entries].sort(byLocale)[0] ?? [...written].sort(byLocale)[0];
   return {
-    entries: [...entries, { ...source, locale: locales.defaultLocale }],
-    usedFallback: true,
+    entries,
+    missingDefault: !written.some(
+      (entry) => entry.locale === locales.defaultLocale,
+    ),
     ignoredLocales,
-    usable: true,
   };
 }
 
-/** What a draft contains in languages / fallbacks, for the non-blocking notice shown next to the menu. */
+/** What the draft contains in inactive languages and how many names need operator input. */
 export interface MenuLanguageNotes {
   /** Languages found in the draft that this restaurant does not use (so their text is not published). */
   ignoredLocales: string[];
-  /** Entities whose default-language text was filled from text written in another language. */
-  fallbackCount: number;
+  /** Entities with no usable default-language name. */
+  missingDefaultCount: number;
 }
 
 type Translated = { translations: readonly (LocalizedEntry & object)[] };
@@ -101,11 +78,11 @@ export function describeMenuLanguages(
   locales: MenuLocales,
 ): MenuLanguageNotes {
   const ignored = new Set<string>();
-  let fallbackCount = 0;
+  let missingDefaultCount = 0;
   const visit = (entity: Translated) => {
     const resolved = resolveTranslations(entity.translations, locales);
     resolved.ignoredLocales.forEach((locale) => ignored.add(locale));
-    if (resolved.usedFallback) fallbackCount += 1;
+    if (resolved.missingDefault) missingDefaultCount += 1;
   };
   for (const menu of draft.menus) {
     visit(menu);
@@ -121,5 +98,5 @@ export function describeMenuLanguages(
       }
     }
   }
-  return { ignoredLocales: [...ignored].sort(), fallbackCount };
+  return { ignoredLocales: [...ignored].sort(), missingDefaultCount };
 }

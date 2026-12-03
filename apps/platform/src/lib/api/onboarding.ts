@@ -273,7 +273,7 @@ export interface OnboardingCase {
   operations?: OperationsView | null;
   menuDraft: OnboardingMenuDraft | null;
   /** Non-blocking language notes for the draft (null when there is no draft). */
-  menuLanguageNotes: { ignoredLocales: string[]; fallbackCount: number } | null;
+  menuLanguageNotes: { ignoredLocales: string[]; missingDefaultCount: number } | null;
   menuProvenance: "MANUAL" | "IMPORTED" | "LEGACY";
   importExpiresAt: string | null;
   importReviewed: boolean;

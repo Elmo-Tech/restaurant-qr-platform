@@ -44,7 +44,8 @@ an unknown key at any depth refuses the whole write):
 
 PATCH semantics (`PATCH /platform/onboarding-cases/:id` with `details.operations`): `branches` and `primaryHours` are
 replaced as a whole, `ordering` is merged key by key. A case stored before V2 has no `operations`: it reads as the
-empty draft, validates clean and provisions exactly as before.
+empty draft and validates clean. Single-branch data remains compatible; WhatsApp-only packages with a valid recorded
+number now activate WhatsApp ordering during provisioning as requested in V2.
 
 Settings that were chosen because they already exist and are safe to pre-configure: branch name / address / phone /
 timezone (Branch columns), opening hours (the existing `BranchOpeningHour` model and `parseSchedule`, the same rules as
@@ -121,7 +122,7 @@ before the case checkpoint (`restaurantId`, `restaurantProvisionedAt`, status `M
 3. `OnboardingOperationsService.apply` re-reads the package features in the same transaction, re-validates the draft
    (refuses with `ONBOARDING_OPERATIONS_INVALID`), requires the restaurant to hold exactly its one primary branch
    (`ONBOARDING_OPERATIONS_NOT_FRESH`), then writes the Restaurant switches, the primary hours and each additional
-   branch (`createBranchPublicId`, ACTIVE, `hoursMode` + `branch_opening_hours` rows);
+   branch (`createBranchPublicId`, INACTIVE as in Staff branch creation, `hoursMode` + `branch_opening_hours` rows);
 4. the checkpoint is written and the transaction commits.
 
 Consequences: a crash anywhere before commit leaves no tenant, no branches and no switches (the retry starts from the
@@ -146,9 +147,8 @@ never read), and a restaurant provisioned with extra branches simply keeps them 
 
 - Product-policy defaults flagged for the reviewer: (a) WhatsApp-only + valid number switches WhatsApp ordering on
   automatically; (b) combined packages default to Dashboard and need an explicit operator choice; (c) additional
-  branches are created ACTIVE (like the primary), whereas Staff `POST /branches` creates INACTIVE and requires an
-  explicit activation; (d) wrong operations data blocks review / provisioning (an empty draft never does), contrary
-  to a strict reading of "optional steps never gate".
+  branches are created INACTIVE, matching Staff `POST /branches`, and require explicit activation; (d) invalid
+  operations data blocks review / provisioning (an empty draft never does), avoiding silent loss of operator input.
 - Not included (needs business rules that do not exist or money inputs): delivery zones, fees and minimums; a
   per-branch pickup / delivery / table switch (these switches are Restaurant-level); `temporarilyClosed` at
   creation; per-branch bilingual names; Staff accounts / branch access grants; a per-package branch limit.

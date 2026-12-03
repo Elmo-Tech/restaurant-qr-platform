@@ -14,7 +14,7 @@ export const branchesEn = {
   "onboarding.branches.primary.edit": "Edit in the customer step",
 
   "onboarding.branches.list.title": "Additional branches",
-  "onboarding.branches.list.hint": "Each branch is created active, in the restaurant's timezone unless you choose another.",
+  "onboarding.branches.list.hint": "Additional branches are created inactive until Staff activates them, in the restaurant's timezone unless you choose another.",
   "onboarding.branches.list.empty": "No additional branches. The restaurant starts with its main branch only.",
   "onboarding.branches.limit": "Up to {max} additional branches can be prepared here. Added: {count}. More can be added later in Staff.",
   "onboarding.branches.limitReached": "You reached the limit of {max} additional branches.",
@@ -137,7 +137,7 @@ export const branchesAr: Record<keyof typeof branchesEn, string> = {
   "onboarding.branches.primary.edit": "التعديل في خطوة العميل",
 
   "onboarding.branches.list.title": "الفروع الإضافية",
-  "onboarding.branches.list.hint": "يُنشأ كل فرع نشطًا، بالمنطقة الزمنية للمطعم ما لم تختر غيرها.",
+  "onboarding.branches.list.hint": "تُنشأ الفروع الإضافية غير نشطة حتى يفعّلها الموظفون، وبالمنطقة الزمنية للمطعم ما لم تختر غيرها.",
   "onboarding.branches.list.empty": "لا توجد فروع إضافية. يبدأ المطعم بفرعه الرئيسي فقط.",
   "onboarding.branches.limit": "يمكن تجهيز حتى {max} فرعًا إضافيًا هنا. المضاف: {count}. يمكن إضافة المزيد لاحقًا من لوحة الموظفين.",
   "onboarding.branches.limitReached": "وصلت إلى الحد الأقصى: {max} فرعًا إضافيًا.",

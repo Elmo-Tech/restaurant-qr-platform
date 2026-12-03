@@ -205,9 +205,6 @@ export class OnboardingMenuWriterService {
               ...(languages.ignoredLocales.length
                 ? { ignoredLocales: languages.ignoredLocales }
                 : {}),
-              ...(languages.fallbackCount
-                ? { languageFallbacks: languages.fallbackCount }
-                : {}),
             },
           },
           tx,
@@ -225,8 +222,7 @@ export class OnboardingMenuWriterService {
     menuLocales: { defaultLocale: string; activeLocales: readonly string[] },
   ) {
     const restaurantId = restaurant.id;
-    // Only the restaurant's active languages are published; a missing default-language name is filled from the
-    // text that was read, as written (never translated). Same rule the validation applied.
+    // Publish only the restaurant's active languages without relabeling text. Validation requires a default name.
     const published = <T extends { locale: string; name: string }>(
       entries: readonly T[],
     ) => resolveTranslations(entries, menuLocales).entries;
