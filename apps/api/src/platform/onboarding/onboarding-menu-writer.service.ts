@@ -203,8 +203,7 @@ export class OnboardingMenuWriterService {
         );
         if (!images.ok)
           return refuse('ONBOARDING_MENU_IMAGE_UNAVAILABLE', images.problems);
-        const tenantPaths = await this.images.promote(images.staged);
-        promoted.push(...tenantPaths.values());
+        const tenantPaths = await this.images.promote(images.staged, promoted);
         const counts = await this.insertMenuGraph(tx, restaurant, draft.value, {
           staged: tenantPaths,
           library: images.library,

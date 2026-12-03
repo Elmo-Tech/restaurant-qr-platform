@@ -232,6 +232,7 @@ export class OnboardingMenuImagesService
     caseId: string,
     file: UploadedImageFile | undefined,
   ): Promise<StagedImageView> {
+    await this.requireWorkspace(caseId);
     // Same MIME + signature + size rules as Staff product/category images (no SVG), then the dimensions.
     assertValidImageUpload(file);
     const dimensions = readImageDimensions(file.buffer, file.mimetype);
@@ -400,6 +401,15 @@ export class OnboardingMenuImagesService
         'ONBOARDING_CASE_NOT_FOUND',
         'Onboarding case not found.',
       );
+    const existingCase = await this.prisma.onboardingCase.count({
+      where: { id: caseId },
+    });
+    if (!existingCase)
+      fail(
+        HttpStatus.NOT_FOUND,
+        'ONBOARDING_CASE_NOT_FOUND',
+        'Onboarding case not found.',
+      );
     const row = isUuid(imageId)
       ? await this.prisma.onboardingCaseMenuImage.findFirst({
           where: { id: imageId, caseId, expiresAt: { gt: new Date() } },
@@ -468,6 +478,7 @@ export class OnboardingMenuImagesService
    * explicit-replacement rule. Throws a stable error; on success slides the expiry of the staged images in use.
    */
   async checkDraft(
+    tx: Prisma.TransactionClient,
     caseId: string,
     draft: OnboardingMenuDraft,
     saved: OnboardingMenuDraft | null,
@@ -490,15 +501,22 @@ export class OnboardingMenuImagesService
         ),
       ),
     ];
+    // Prevent a selected library asset changing between validation and the draft commit.
+    if (libraryIds.length) {
+      await tx.$queryRaw`
+        SELECT id FROM public.food_image_assets
+        WHERE id IN (${Prisma.join(libraryIds.map((id) => Prisma.sql`${id}::uuid`))})
+        ORDER BY id FOR SHARE`;
+    }
     const [stagedRows, libraryRows] = await Promise.all([
       stagedIds.length
-        ? this.prisma.onboardingCaseMenuImage.findMany({
+        ? tx.onboardingCaseMenuImage.findMany({
             where: { caseId, id: { in: stagedIds }, expiresAt: { gt: now } },
             select: { id: true },
           })
         : [],
       libraryIds.length
-        ? this.prisma.foodImageAsset.findMany({
+        ? tx.foodImageAsset.findMany({
             where: { id: { in: libraryIds }, ...eligible },
             select: { id: true, revision: true, assetPath: true },
           })
@@ -549,7 +567,7 @@ export class OnboardingMenuImagesService
       );
     }
     if (stagedIds.length) {
-      await this.prisma.onboardingCaseMenuImage.updateMany({
+      await tx.onboardingCaseMenuImage.updateMany({
         where: { caseId, id: { in: stagedIds }, expiresAt: { gt: now } },
         data: { expiresAt: new Date(now.getTime() + LIMITS.retentionMs) },
       });
@@ -780,10 +798,16 @@ export class OnboardingMenuImagesService
   }
 
   /** Promotes staged bytes to the tenant media location. Returns the public paths keyed by slot path. */
-  async promote(staged: Map<string, StagedRow>): Promise<Map<string, string>> {
+  async promote(
+    staged: Map<string, StagedRow>,
+    promoted: string[],
+  ): Promise<Map<string, string>> {
     const paths = new Map<string, string>();
-    for (const [slot, row] of staged)
-      paths.set(slot, await this.storage.promote(row.id, row.mimeType));
+    for (const [slot, row] of staged) {
+      const path = await this.storage.promote(row.id, row.mimeType);
+      promoted.push(path);
+      paths.set(slot, path);
+    }
     return paths;
   }
 
@@ -845,7 +869,58 @@ export class OnboardingMenuImagesService
         : []),
     ];
     const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
-    const removedRows = await this.deleteRows(unique);
+    const byCase = new Map<string, string[]>();
+    for (const row of unique) {
+      const ids = byCase.get(row.caseId) ?? [];
+      ids.push(row.id);
+      byCase.set(row.caseId, ids);
+    }
+    let removedRows = 0;
+    for (const [caseId, candidateIds] of byCase) {
+      // Candidates are only a hint: PATCH or publication may have changed the case since the scan.
+      const removed = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM onboarding_cases WHERE id = ${caseId}::uuid FOR UPDATE`;
+        const current = await tx.onboardingCase.findUnique({
+          where: { id: caseId },
+          select: { status: true, menuPublishedAt: true, menuDraft: true },
+        });
+        if (!current) return [];
+        const draft = current.menuDraft
+          ? sanitizeOnboardingMenuDraft(current.menuDraft)
+          : null;
+        // A malformed stored draft must not cause a referenced image to be deleted.
+        const referenced = new Set(
+          draft?.ok
+            ? collectImageSlots(draft.value).flatMap((slot) =>
+                slot.image?.source === 'STAGED' ? [slot.image.imageId] : [],
+              )
+            : [],
+        );
+        const candidates = await tx.onboardingCaseMenuImage.findMany({
+          where: { caseId, id: { in: candidateIds } },
+        });
+        const deletable = candidates.filter(
+          (image) =>
+            image.expiresAt <= now ||
+            current.status === 'CANCELLED' ||
+            current.status === 'DELIVERED' ||
+            current.menuPublishedAt !== null ||
+            (image.createdAt < unreferencedBefore &&
+              (!current.menuDraft || draft?.ok) &&
+              !referenced.has(image.id)),
+        );
+        if (deletable.length)
+          await tx.onboardingCaseMenuImage.deleteMany({
+            where: { caseId, id: { in: deletable.map((image) => image.id) } },
+          });
+        return deletable;
+      });
+      removedRows += removed.length;
+      for (const image of removed)
+        await this.storage
+          .remove(image.id, image.mimeType)
+          .catch(() => this.logger.warn('Staged image file cleanup failed.'));
+    }
 
     const known = new Set(
       (
