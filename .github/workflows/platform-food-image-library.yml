@@ -71,7 +71,7 @@ jobs:
           migrations=apps/api/prisma/migrations
           temporary="$(mktemp -d)"
           trap 'mv "$temporary"/* "$migrations/"; rmdir "$temporary"' EXIT
-          mv "$migrations/20261201100000_food_image_taxonomy_foundation" "$migrations/20261201110000_food_image_taxonomy_lifecycle" "$migrations/20261201120000_food_image_safe_deletion" "$migrations/20261201130000_shared_food_image_assignment" "$temporary/"
+          mv "$migrations/20261201100000_food_image_taxonomy_foundation" "$migrations/20261201110000_food_image_taxonomy_lifecycle" "$migrations/20261201120000_food_image_safe_deletion" "$migrations/20261201130000_shared_food_image_assignment" "$migrations/20261203120000_menu_import_image_uploads" "$temporary/"
           npm exec --workspace=apps/api -- prisma migrate deploy
           npm run seed:food-tags --workspace=apps/api -- --apply
           node scripts/check-food-taxonomy-ci.cjs legacy

@@ -250,6 +250,55 @@ export class FoodImageMatcher {
     ) ? 2 : 1;
   }
 
+  /**
+   * Manual picker ranking only. Do not call this from automatic suggestion
+   * or use it as proof of an exact product identity. Broad category photos
+   * always require an explicit operator choice.
+   */
+  rankAlternatives(context: ImageMatchContext, images: readonly MatchableFoodImage[]) {
+    const names = normalized(context.names).map((name) => this.evidence(name));
+    const section = normalized(context.kind === 'CATEGORY' ? context.names : context.categoryNames ?? [])
+      .map((name) => this.evidence(name));
+    const usableNames = names.length > 0 && names.every((name) => name.text.length >= 2 && !name.ambiguous);
+    const sectionKnown = section.length > 0 && section.every((name) => !name.ambiguous);
+    const evidenceCodes = new Set(names.flatMap((name) => [...name.codes]));
+    return images.flatMap<{ image: MatchableFoodImage; tier: 'EXACT' | 'CONTEXTUAL' | 'CATEGORY'; score: number }>((image) => {
+      const strict = usableNames ? (context.kind === 'CATEGORY'
+        ? this.categoryScore(names, image)
+        : this.productScore(context, names, image)) : 0;
+      if (strict > 0) return [{ image, tier: 'EXACT' as const, score: 300 + strict }];
+      if (!sectionKnown) return [];
+      const taxonomy = normalized([...image.categoryNames, ...image.subcategoryNames])
+        .map((name) => this.evidence(name));
+      // The restaurant section must agree with the curated taxonomy.
+      // Never guess a category from one unrelated word.
+      if (!section.every((name) => taxonomy.some((label) => this.sameTaxonomyName(name, label)))) return [];
+      if (context.kind === 'PRODUCT' && usableNames) {
+        const reviewed = normalized(image.names).map((name) => this.evidence(name));
+        const expanded = names.map((name) => {
+          const alternatives = [
+            name,
+            ...section.flatMap((label) => [
+              this.evidence(name.text + ' ' + label.text),
+              this.evidence(label.text + ' ' + name.text),
+            ]),
+          ];
+          return alternatives.find((candidate) =>
+            reviewed.some((label) => this.sameName(candidate, label)));
+        });
+        if (expanded.every((name): name is NameEvidence => name !== undefined)) {
+          const score = this.productScore(context, expanded, image);
+          if (score > 0) return [{ image, tier: 'CONTEXTUAL' as const, score: 200 + score }];
+        }
+      }
+      // Within the fallback tier favor overlapping reviewed identity tags,
+      // without presenting a partial match as a verified product match.
+      const overlap = Math.min(30, image.tagCodes.filter((code) => evidenceCodes.has(code)).length);
+      return [{ image, tier: 'CATEGORY' as const, score: 100 + overlap }];
+    }).sort((a, b) => b.score - a.score || a.image.id.localeCompare(b.image.id))
+      .map(({ image, tier }) => ({ image, tier }));
+  }
+
   /** Stable ordering and a hard maximum of three suitable choices. */
   match(context: ImageMatchContext, images: readonly MatchableFoodImage[]): MatchableFoodImage[] {
     const names = normalized(context.names).map((name) => this.evidence(name));

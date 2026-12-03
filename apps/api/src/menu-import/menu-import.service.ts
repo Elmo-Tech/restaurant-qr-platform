@@ -14,7 +14,11 @@ import type {
   MenuImportSourceType,
   MenuImportStatus,
 } from '../generated/prisma/client';
-import { FoodImageMatchingService, type ImageMatchRow, type ImageSelection } from '../menu/food-image-matching.service';
+import type { FoodImagePickerDto } from '../menu/food-image-picker.dto';
+import { FoodImageMatchingService, imageContextKey, MAX_IMAGE_MATCH_ROWS, type ImageMatchRow, type ImageSelection } from '../menu/food-image-matching.service';
+import { MenuImportImageUploadsService } from './menu-import-image-uploads.service';
+import { assertValidImageUpload } from '../storage/image-file-validator';
+import type { UploadedImageFile } from '../storage/uploaded-image-file';
 import { EntitlementsService } from '../entitlements/entitlements.service';
 import { featureNotAvailableException } from '../entitlements/feature-not-available';
 import { FeatureNotAvailableError } from '../entitlements/features';
@@ -95,6 +99,10 @@ export interface DraftCategoryView {
   products: DraftProductView[];
 }
 
+type DraftImageSelection = ImageSelection & { upload?: boolean };
+
+type StagedUploadView = ReturnType<MenuImportImageUploadsService['candidate']> & { needsReview: boolean };
+
 export interface DraftView {
   job: ImportJobView;
   defaultLocale: string;
@@ -102,6 +110,7 @@ export interface DraftView {
   categories: DraftCategoryView[];
   /** Number of included products that still block approval. */
   blockerCount: number;
+  stagedUploads?: StagedUploadView[];
 }
 
 type JobRow = Prisma.MenuImportJobGetPayload<Record<string, never>>;
@@ -241,6 +250,7 @@ export class MenuImportService {
     private readonly extractor: MenuImportExtractor,
     private readonly imageMatching: FoodImageMatchingService,
     private readonly entitlements: EntitlementsService,
+    private readonly uploads: MenuImportImageUploadsService,
   ) {}
 
   // ---------------------------------------------------------------- upload
@@ -543,12 +553,69 @@ export class MenuImportService {
     const job = await this.requireJob(restaurantId, publicId);
     if (job.status !== 'READY_FOR_REVIEW')
       throw new ConflictException(NOT_READY);
-    return this.buildView(this.prisma, job);
+    const view = await this.buildView(this.prisma, job);
+    const staged = await this.uploads.list(this.prisma, job.id);
+    if (!staged.length) return view;
+    const contexts = new Map((await this.imageMatchRows(this.prisma, restaurantId, view)).map(row => [row.rowId, row.context]));
+    return { ...view, stagedUploads: staged.flatMap(upload => {
+      const context = contexts.get(upload.rowId);
+      return context ? [{ ...this.uploads.candidate(upload), needsReview: upload.contextKey !== imageContextKey(context) }] : [];
+    }) };
   }
 
   async suggestImages(restaurantId: string, publicId: string) {
     const view = await this.getDraft(restaurantId, publicId);
     return this.imageMatching.suggestRows(await this.imageMatchRows(this.prisma, restaurantId, view));
+  }
+
+  async imagePicker(restaurantId: string, publicId: string, rowId: string, query: FoodImagePickerDto) {
+    const view = await this.getDraft(restaurantId, publicId);
+    const row = (await this.imageMatchRows(this.prisma, restaurantId, view)).find(candidate => candidate.rowId === rowId);
+    if (!row) throw new NotFoundException({ error: { code: 'MENU_IMAGE_TARGET_NOT_FOUND', message: 'Menu item not found.' } });
+    const result = await this.imageMatching.picker(row.context, query);
+    const upload = view.stagedUploads?.find(candidate => candidate.rowId === rowId);
+    return { ...result, ...(upload ? { stagedUpload: { ...upload, contextKey: result.contextKey } } : {}) };
+  }
+
+  async removeDraftImage(restaurantId: string, publicId: string, rowId: string, uploadId: string) {
+    const job = await this.requireEditableJob(restaurantId, publicId);
+    await this.prisma.$transaction(async tx => {
+      await this.lockEditableJob(tx, job.id);
+      const removed = await tx.menuImportImageUpload.updateMany({
+        where: { jobId: job.id, rowId, id: uploadId, state: 'STAGED' },
+        data: { state: 'CLEANUP_PENDING' },
+      });
+      if (removed.count !== 1) throw new NotFoundException({ error: {
+        code: 'MENU_IMAGE_TARGET_NOT_FOUND', message: 'Uploaded draft image not found.',
+      } });
+    });
+    await this.uploads.cleanup(job.id);
+  }
+
+  async uploadDraftImage(restaurantId: string, publicId: string, rowId: string, file: UploadedImageFile | undefined) {
+    assertValidImageUpload(file);
+    const job = await this.requireEditableJob(restaurantId, publicId);
+    // Recompute the permitted row under the existing edit/approval lock.
+    // No storage reservation or file creation for excluded or foreign rows.
+    const context = async (tx: Prisma.TransactionClient) => {
+      await this.lockEditableJob(tx, job.id);
+      const view = await this.buildView(tx, job);
+      const row = (await this.imageMatchRows(tx, restaurantId, view)).find(candidate => candidate.rowId === rowId);
+      if (!row) throw new NotFoundException({ error: { code: 'MENU_IMAGE_TARGET_NOT_FOUND', message: 'Menu item not found.' } });
+      return imageContextKey(row.context);
+    };
+    await this.uploads.cleanup(job.id);
+    const reserved = await this.prisma.$transaction(async tx =>
+      this.uploads.reserve(tx, job.id, rowId, await context(tx), file));
+    try {
+      const upload = await this.prisma.$transaction(async tx =>
+        this.uploads.complete(tx, reserved, await context(tx), file), { timeout: 30_000 });
+      await this.uploads.cleanup(job.id);
+      return this.uploads.candidate(upload);
+    } catch (error) {
+      await this.uploads.abandon(reserved.id, job.id);
+      throw error;
+    }
   }
 
   private async imageMatchRows(
@@ -886,15 +953,17 @@ export class MenuImportService {
         data: { status: 'DISCARDED', finishedAt: new Date() },
       });
       if (claimed.count === 0) throw new ConflictException(NOT_READY);
+      await this.uploads.settle(tx, job.id);
       await tx.menuImportCategory.deleteMany({ where: { jobId: job.id } });
     });
+    await this.uploads.cleanup(job.id);
   }
 
   async approve(input: {
     restaurantId: string;
     publicId: string;
     productStatus: 'ACTIVE' | 'INACTIVE';
-    imageSelections?: ImageSelection[];
+    imageSelections?: DraftImageSelection[];
   }): Promise<{ categoriesCreated: number; productsCreated: number }> {
     await this.failStuckJobs(input.restaurantId);
     const found = await this.requireJob(input.restaurantId, input.publicId);
@@ -913,7 +982,11 @@ export class MenuImportService {
         !(await this.entitlements.isEnabled(input.restaurantId, 'MENU_IMPORT')))
       throw featureNotAvailableException(new FeatureNotAvailableError('MENU_IMPORT'));
 
-    return this.prisma.$transaction(async (tx) => {
+    const choices = input.imageSelections ?? [];
+    if (choices.length > MAX_IMAGE_MATCH_ROWS || new Set(choices.map(choice => choice.rowId)).size !== choices.length)
+      throw new ConflictException({ error: { code: 'FOOD_IMAGE_SELECTION_CHANGED', message: 'Review the image selections again.' } });
+
+    const result = await this.prisma.$transaction(async (tx) => {
       // Status guard: the first approve wins, a concurrent one sees count 0.
       const claimed = await tx.menuImportJob.updateMany({
         where: {
@@ -962,11 +1035,11 @@ export class MenuImportService {
         });
       }
 
-      const selectedImages = input.imageSelections?.length
-        ? await this.imageMatching.resolveSelections(
-            tx, await this.imageMatchRows(tx, input.restaurantId, view), input.imageSelections,
-          )
-        : new Map<string, never>();
+      const imageRows = choices.length ? await this.imageMatchRows(tx, input.restaurantId, view) : [];
+      const selectedUploads = await this.uploads.resolve(tx, found.id, imageRows, choices.filter(choice => choice.upload));
+      const selectedImages = await this.imageMatching.resolveSelections(tx, imageRows, choices.filter(choice => !choice.upload));
+      const pathFor = async (rowId: string) =>
+        selectedUploads.get(rowId)?.assetPath ?? await this.imageMatching.authorizePath(tx, selectedImages.get(rowId));
 
       const rows = await tx.menuImportCategory.findMany({
         where: { jobId: found.id, restaurantId: input.restaurantId },
@@ -1008,7 +1081,7 @@ export class MenuImportService {
               menuId: found.targetMenuId,
               status: 'ACTIVE',
               displayOrder: nextCategoryOrder++,
-              imageAssetPath: await this.imageMatching.authorizePath(tx, selectedImages.get(row.id)),
+              imageAssetPath: await pathFor(row.id),
               translations: {
                 create: withDefaultLocale(
                   row.translations
@@ -1057,7 +1130,7 @@ export class MenuImportService {
               status: input.productStatus,
               availability: 'AVAILABLE',
               basePrice,
-              primaryImageAssetPath: await this.imageMatching.authorizePath(tx, selectedImages.get(draft.id)),
+              primaryImageAssetPath: await pathFor(draft.id),
               displayOrder: productOrder++,
               allowCustomerNotes: true,
               featured: false,
@@ -1113,7 +1186,10 @@ export class MenuImportService {
         }
       }
 
+      await this.uploads.settle(tx, found.id, [...selectedUploads.values()].map(upload => upload.id));
       return { categoriesCreated, productsCreated };
-    }, input.imageSelections?.length ? { timeout: 30_000 } : undefined);
+    }, choices.length ? { timeout: 30_000 } : undefined);
+    await this.uploads.cleanup(found.id);
+    return result;
   }
 }

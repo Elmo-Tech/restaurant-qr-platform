@@ -4,6 +4,8 @@ import { PrismaService } from '../database/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import { foodImageTransaction } from '../platform/food-library/food-library-transaction';
 import { ImageStorageService, isFoodLibraryDeletionPath } from '../storage/image-storage.service';
+import { normalizeFoodText } from '../platform/food-library/food-tag-matcher';
+import type { FoodImagePickerDto } from './food-image-picker.dto';
 import { FoodImageMatcher, type ImageMatchContext, type MatchableFoodImage } from './food-image-matcher';
 
 type Db = Prisma.TransactionClient;
@@ -27,6 +29,7 @@ export interface ImageSelection {
   imageId: string;
   expectedRevision: number;
   contextKey: string;
+  manual?: boolean;
 }
 
 interface CatalogImage extends MatchableFoodImage {
@@ -47,6 +50,14 @@ export const eligible = {
 } satisfies Prisma.FoodImageAssetWhereInput;
 
 const labelSelect = { nameAr: true, nameEn: true, nameIt: true } as const;
+const pickerPageSize = 24;
+const assetSelect = {
+  id: true, revision: true, assetPath: true, name: true,
+  ...labelSelect, sizeBytes: true, sha256: true, mimeType: true,
+  category: { select: labelSelect }, subcategory: { select: labelSelect },
+  tags: { select: { tag: { select: { code: true } } } },
+} satisfies Prisma.FoodImageAssetSelect;
+type AssetRow = Prisma.FoodImageAssetGetPayload<{ select: typeof assetSelect }>;
 function labels(row: { nameAr: string | null; nameEn: string | null; nameIt: string | null } | null): string[] {
   return row ? [row.nameAr, row.nameEn, row.nameIt].filter((value): value is string => Boolean(value)) : [];
 }
@@ -102,13 +113,7 @@ export class FoodImageMatchingService {
         where: eligible,
         orderBy: { id: 'asc' },
         take: MAX_CATALOG + 1,
-        select: {
-          id: true, revision: true, assetPath: true, name: true,
-          ...labelSelect, sizeBytes: true, sha256: true, mimeType: true,
-          category: { select: labelSelect },
-          subcategory: { select: labelSelect },
-          tags: { select: { tag: { select: { code: true } } } },
-        },
+        select: assetSelect,
       }),
     ]);
     if (tags.length > MAX_DICTIONARY || assets.length > MAX_CATALOG) throw catalogLimit();
@@ -116,17 +121,19 @@ export class FoodImageMatchingService {
       code: tag.code, group: tag.group,
       aliases: [...labels(tag), ...tag.aliases.map((alias) => alias.term)],
     })));
-    const images: CatalogImage[] = assets
-      .filter((asset) => isFoodLibraryDeletionPath(asset.assetPath))
-      .map((asset) => ({
-        id: asset.id, revision: asset.revision, assetPath: asset.assetPath,
-        sizeBytes: asset.sizeBytes, sha256: asset.sha256, mimeType: asset.mimeType,
-        names: [asset.name, ...labels(asset)],
-        categoryNames: labels(asset.category),
-        subcategoryNames: labels(asset.subcategory),
-        tagCodes: asset.tags.map(({ tag }) => tag.code),
-      }));
+    const images = this.catalogImages(assets);
     return { matcher, images, byId: new Map(images.map((image) => [image.id, image])) };
+  }
+
+  private catalogImages(assets: readonly AssetRow[]): CatalogImage[] {
+    return assets.filter((asset) => isFoodLibraryDeletionPath(asset.assetPath)).map((asset) => ({
+      id: asset.id, revision: asset.revision, assetPath: asset.assetPath,
+      sizeBytes: asset.sizeBytes, sha256: asset.sha256, mimeType: asset.mimeType,
+      names: [asset.name, ...labels(asset)],
+      categoryNames: labels(asset.category),
+      subcategoryNames: labels(asset.subcategory),
+      tagCodes: asset.tags.map(({ tag }) => tag.code),
+    }));
   }
 
   private async verified(images: readonly CatalogImage[]): Promise<Set<string>> {
@@ -162,7 +169,7 @@ export class FoodImageMatchingService {
     }));
   }
 
-  async suggestOne(restaurantId: string, context: ImageMatchContext, categoryId?: string) {
+  private async editorContext(restaurantId: string, context: ImageMatchContext, categoryId?: string) {
     let categoryNames: string[] = [];
     if (context.kind === 'PRODUCT' && categoryId) {
       const [category, locales] = await Promise.all([
@@ -178,8 +185,80 @@ export class FoodImageMatchingService {
       const active = new Set(locales.map((row) => row.locale));
       categoryNames = category.translations.filter((row) => active.has(row.locale)).map((row) => row.name);
     }
-    const [result] = await this.suggestRows([{ rowId: 'editor', context: { ...context, categoryNames } }]);
+    return { ...context, categoryNames };
+  }
+
+  async suggestOne(restaurantId: string, context: ImageMatchContext, categoryId?: string) {
+    const [result] = await this.suggestRows([{ rowId: 'editor', context: await this.editorContext(restaurantId, context, categoryId) }]);
     return result;
+  }
+
+  async pickerOptions() {
+    const [groups, categories, subcategories, tags] = await Promise.all([
+      this.prisma.foodImageGroup.findMany({ orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: { id: true, ...labelSelect } }),
+      this.prisma.foodImageCategory.findMany({ orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: { id: true, groupId: true, ...labelSelect } }),
+      this.prisma.foodImageSubcategory.findMany({ orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: { id: true, categoryId: true, ...labelSelect } }),
+      this.prisma.foodTag.findMany({ take: MAX_DICTIONARY + 1, orderBy: { code: 'asc' }, select: { id: true, ...labelSelect } }),
+    ]);
+    if (tags.length > MAX_DICTIONARY) throw catalogLimit();
+    return { groups, categories, subcategories, tags };
+  }
+
+  async pickerForEditor(restaurantId: string, context: ImageMatchContext, categoryId: string | undefined, query: FoodImagePickerDto) {
+    return this.picker(await this.editorContext(restaurantId, context, categoryId), query);
+  }
+
+  async picker(context: ImageMatchContext, query: FoodImagePickerDto) {
+    const page = query.page ?? 1;
+    const skip = (page - 1) * pickerPageSize;
+    const contextKey = imageContextKey(context);
+    let rows: { image: CatalogImage; tier: 'EXACT' | 'CONTEXTUAL' | 'CATEGORY' | 'LIBRARY' }[];
+    let hasMore: boolean;
+    if (query.mode === 'ALTERNATIVES') {
+      const { matcher, images, byId } = await this.catalog(this.prisma);
+      const ranked = matcher.rankAlternatives(context, images);
+      hasMore = ranked.length > skip + pickerPageSize;
+      rows = ranked.slice(skip, skip + pickerPageSize).map(({ image, tier }) => ({ image: byId.get(image.id)!, tier }));
+    } else {
+      const search = query.search?.trim();
+      const normalized = search ? normalizeFoodText(search) : '';
+      const where: Prisma.FoodImageAssetWhereInput = {
+        ...eligible,
+        ...(query.groupId ? { category: { groupId: query.groupId } } : {}),
+        ...(query.categoryId ? { categoryId: query.categoryId } : {}),
+        ...(query.subcategoryId ? { subcategoryId: query.subcategoryId } : {}),
+        AND: [
+          ...(query.tagIds ?? []).map(tagId => ({ tags: { some: { tagId } } })),
+          ...(search ? [{
+            OR: [
+              { name: { contains: search, mode: 'insensitive' as const } },
+              { nameAr: { contains: search, mode: 'insensitive' as const } },
+              { nameEn: { contains: search, mode: 'insensitive' as const } },
+              { nameIt: { contains: search, mode: 'insensitive' as const } },
+              { tags: { some: { tag: { OR: [
+                { nameAr: { contains: search, mode: 'insensitive' as const } },
+                { nameEn: { contains: search, mode: 'insensitive' as const } },
+                { nameIt: { contains: search, mode: 'insensitive' as const } },
+                ...(normalized ? [{ aliases: { some: { normalized: { contains: normalized } } } }] : []),
+              ] } } } },
+            ],
+          }] : []),
+        ],
+      };
+      const assets = await this.prisma.foodImageAsset.findMany({
+        where, orderBy: { id: 'asc' }, skip, take: pickerPageSize + 1, select: assetSelect,
+      });
+      hasMore = assets.length > pickerPageSize;
+      rows = this.catalogImages(assets.slice(0, pickerPageSize)).map(image => ({ image, tier: 'LIBRARY' }));
+    }
+    const verified = await this.verified(rows.map(row => row.image));
+    return {
+      contextKey, page, hasMore,
+      candidates: rows.filter(row => verified.has(row.image.id)).map(({ image, tier }) => ({
+        imageId: image.id, expectedRevision: image.revision, assetPath: image.assetPath,
+        name: image.names[0], tier, manual: true as const,
+      })),
+    };
   }
 
   /** Revalidate chosen rows against fresh authoritative context; acquire
@@ -189,15 +268,25 @@ export class FoodImageMatchingService {
     if (selections.length > MAX_IMAGE_MATCH_ROWS || new Set(selections.map((s) => s.rowId)).size !== selections.length)
       throw unavailable();
     const contexts = new Map(rows.map((row) => [row.rowId, row.context]));
-    const { matcher, images, byId } = await this.catalog(tx);
+    // Strict automatic selections still need the original three-result
+    // matcher. Explicit manual selections are eligible independently of rank.
+    // Fetch manual IDs directly so browsing a larger catalogue is not
+    // constrained by the automatic matcher's catalogue-size cap.
+    const strict = selections.some(selection => !selection.manual) ? await this.catalog(tx) : null;
+    const manualIds = selections.filter(selection => selection.manual).map(selection => selection.imageId);
+    const manualAssets = manualIds.length ? await tx.foodImageAsset.findMany({
+      where: { ...eligible, id: { in: [...new Set(manualIds)] } },
+      select: assetSelect,
+    }) : [];
+    const manualById = new Map(this.catalogImages(manualAssets).map(image => [image.id, image]));
     const result = new Map<string, CatalogImage>();
     for (const selection of selections) {
       const context = contexts.get(selection.rowId);
-      const image = byId.get(selection.imageId);
+      const image = selection.manual ? manualById.get(selection.imageId) : strict?.byId.get(selection.imageId);
       if (!context) throw unavailable();
       if (imageContextKey(context) !== selection.contextKey ||
           !image || image.revision !== selection.expectedRevision ||
-          !matcher.match(context, images).some((candidate) => candidate.id === image.id))
+          (!selection.manual && !strict?.matcher.match(context, strict.images).some((candidate) => candidate.id === image.id)))
         throw unavailable([selection.rowId]);
       result.set(selection.rowId, image);
     }
@@ -230,6 +319,7 @@ export class FoodImageMatchingService {
     expectedRevision: number;
     expectedCurrentImageAssetPath?: string | null;
     contextKey: string;
+    manual?: boolean;
   }) {
     const result = await foodImageTransaction(this.prisma, async (tx) => {
       const active = new Set((await tx.restaurantLocale.findMany({
@@ -268,6 +358,7 @@ export class FoodImageMatchingService {
       const selected = await this.resolveSelections(tx, [{ rowId: input.entityId, context }], [{
         rowId: input.entityId, imageId: input.imageId, expectedRevision: input.expectedRevision,
         contextKey: input.contextKey,
+        manual: input.manual,
       }]);
       const path = await this.authorizePath(tx, selected.get(input.entityId));
       if (!path) throw unavailable();

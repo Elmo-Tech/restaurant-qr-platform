@@ -67,3 +67,38 @@ describe('FoodImageMatcher', () => {
     expect(matcher.match({ kind: 'CATEGORY', names: ['Unknown category'] }, photos)).toEqual([]);
   });
 });
+
+
+describe('manual image picker alternatives', () => {
+  const margherita = { ...pizza, names: ['Margherita Pizza', 'بيتزا مارجريتا'], tagCodes: ['PIZZA', 'MARGHERITA', 'READY_TO_SERVE'], subcategoryNames: ['Margherita Pizza', 'بيتزا مارجريتا'] };
+  const pepperoni = image('pepperoni', ['Pepperoni Pizza'], ['PIZZA', 'READY_TO_SERVE'], ['Pizza', 'بيتزا']);
+  it('ranks exact before broad category, and never expands the automatic suggestion rule', () => {
+    const context = { kind: 'PRODUCT' as const, names: ['Margherita Pizza'], categoryNames: ['Pizza'] };
+    expect(matcher.rankAlternatives(context, [pepperoni, chicken, margherita]).map(({image, tier}) => [image.id, tier]))
+      .toEqual([['pizza','EXACT'],['pepperoni','CATEGORY']]);
+    expect(matcher.match(context, [pepperoni, chicken, margherita])).toEqual([margherita]);
+  });
+  it('combines a short product name and the actual section in English and Arabic', () => {
+    for (const [name, section] of [['Margherita','Pizza'], ['مارجريتا','بيتزا']]) {
+      const context = { kind: 'PRODUCT' as const, names: [name], categoryNames: [section] };
+      expect(matcher.match(context, [pepperoni, margherita])).toEqual([]);
+      expect(matcher.rankAlternatives(context, [pepperoni, chicken, margherita]).map(({image, tier}) => [image.id, tier]))
+        .toEqual([['pizza','CONTEXTUAL'],['pepperoni','CATEGORY']]);
+    }
+  });
+  it('offers only category fallback for unknown items, never unrelated photos', () => {
+    const context = { kind: 'PRODUCT' as const, names: ['Special'], categoryNames: ['Pizza'] };
+    expect(matcher.rankAlternatives(context, [pepperoni, chicken, margherita]).map(({tier}) => tier)).toEqual(['CATEGORY','CATEGORY']);
+    expect(matcher.rankAlternatives({...context, categoryNames:['House specials']}, [pepperoni, chicken])).toEqual([]);
+  });
+  it('does not promote a conflicting translation to a contextual match', () => {
+    const context = { kind: 'PRODUCT' as const, names: ['Margherita','Chicken'], categoryNames: ['Pizza'] };
+    expect(matcher.rankAlternatives(context, [margherita]).map(({tier}) => tier)).toEqual(['CATEGORY']);
+  });
+  it('keeps the automatic three-result cap but allows more reviewed alternatives', () => {
+    const photos = Array.from({length: 6}, (_, i) => ({...chicken, id: 'burger-' + i}));
+    const context = { kind: 'PRODUCT' as const, names: ['Chicken Burger'] };
+    expect(matcher.match(context, photos)).toHaveLength(3);
+    expect(matcher.rankAlternatives(context, photos)).toHaveLength(6);
+  });
+});

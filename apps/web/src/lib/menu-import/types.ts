@@ -1,3 +1,5 @@
+import type { StagedUpload } from '../menu/food-image-api';
+
 /** Menu Import (DEC-040, MENU_IMPORT_SPEC.md #20): the Staff API shapes. Money is always a string. */
 
 export type ImportStatus =
@@ -63,6 +65,7 @@ export interface ImportDraft {
   activeLocales: string[];
   categories: DraftCategory[];
   blockerCount: number;
+  stagedUploads?: StagedUpload[];
 }
 
 export interface ApproveResult {
