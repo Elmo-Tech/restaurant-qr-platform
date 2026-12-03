@@ -18,6 +18,7 @@ import {
   BRANDING_RETENTION_MS,
   isStagedExpired,
   isStagingTempFile,
+  finalAssetPath,
   parseStagingFileName,
   validateBrandingUpload,
   type BrandingKind,
@@ -341,12 +342,10 @@ export class OnboardingBrandingService
 
   /**
    * The idempotent ATTACH step of the provisioning saga (restaurant already created, case in MENU_SETUP).
-   * For each staged asset: copy the staged file to the tenant media location (deterministic name, atomic rename),
-   * then — in ONE transaction under the case and restaurant locks — set `logoAssetPath` / `coverAssetPath` only if
-   * the restaurant has none and record the checkpoint on the asset row. The database checkpoint is the truth:
-   * a crash after the copy leaves a file the next attempt overwrites byte-identically, a crash after the commit
-   * leaves a staged file the sweep removes. Throws on a transient failure (the saga records
-   * ONBOARDING_BRANDING_ATTACH_FAILED and the existing retry resumes here).
+   * Commit the restaurant path and ATTACHED checkpoint together before publishing any bytes. A retry or sweep
+   * finishes publishing a committed attach from the private recovery copy. READY waits for publication; a crash
+   * between commit and publication can temporarily leave a missing image, never publicly expose a staged one.
+   * Throws on failure so the saga records ONBOARDING_BRANDING_ATTACH_FAILED and can resume.
    */
   async attach(id: string, key: string, actor: PlatformAdminPrincipal) {
     const row = await this.prisma.onboardingCase.findUnique({
@@ -365,14 +364,17 @@ export class OnboardingBrandingService
       !isBranded(row.mode)
     )
       return;
-    const staged = await this.prisma.onboardingCaseAsset.findMany({
-      where: { caseId: id, status: 'STAGED' },
+    const assets = await this.prisma.onboardingCaseAsset.findMany({
+      where: { caseId: id, status: { in: ['STAGED', 'ATTACHED'] } },
       orderBy: { kind: 'asc' },
     });
-    // The asset must have been valid when the restaurant was created; later retries never expire it.
+    // An ATTACHED row may still need its public file after a crash following the commit.
     const decidedAt = row.restaurantProvisionedAt ?? new Date();
-    for (const asset of staged)
-      await this.attachOne(actor, id, key, asset, decidedAt);
+    for (const asset of assets) {
+      if (asset.status === 'STAGED')
+        await this.attachOne(actor, id, key, asset, decidedAt);
+      else await this.finishAttached(asset);
+    }
     await this.cleanupCase(id);
   }
 
@@ -393,18 +395,19 @@ export class OnboardingBrandingService
       asset.sizeBytes,
       asset.sha256,
     );
-    if (read.kind === 'error') throw new Error('Staged branding unreadable.');
-    // A missing / changed file is permanent. A concurrent attempt may have attached and removed it already:
-    // the decision is re-taken under the lock, so only a row that is STILL staged is given up.
-    if (read.kind === 'missing') {
-      await this.settleWithoutFile(admin, id, asset.id, 'FILE_MISSING');
+    if (read.kind !== 'ok') {
+      // Another runner may have attached and cleaned the file since our initial read.
+      const fresh = await this.prisma.$transaction(async (tx) => {
+        await lockCase(tx, id);
+        return tx.onboardingCaseAsset.findUnique({ where: { id: asset.id } });
+      });
+      if (fresh?.status === 'STAGED')
+        throw new Error('Staged branding unreadable or missing.');
+      if (fresh?.status === 'ATTACHED') await this.finishAttached(fresh);
       return;
     }
-    const assetPath = await this.storage.copyToFinal(
-      asset.id,
-      asset.contentType,
-      read.buffer,
-    );
+    const assetPath = finalAssetPath(asset.id, asset.contentType);
+    if (!assetPath) throw new Error('Invalid staged asset identity.');
     const outcome = await this.prisma.$transaction(async (tx) => {
       const current = await lockCase(tx, id);
       if (
@@ -477,21 +480,20 @@ export class OnboardingBrandingService
       );
       return applied ? ('APPLIED' as const) : ('OWNER_VALUE_EXISTS' as const);
     });
-    if (outcome === 'SKIPPED') {
-      // We copied a file that no committed row owns (a concurrent discard won): remove it again.
-      await this.storage.removeUnreferencedFinalBestEffort(
-        asset.id,
-        asset.contentType,
-      );
+    if (outcome === 'APPLIED' || outcome === 'SKIPPED') {
+      const fresh = await this.prisma.onboardingCaseAsset.findUnique({
+        where: { id: asset.id },
+      });
+      if (fresh?.status === 'ATTACHED') await this.finishAttached(fresh);
     }
   }
 
-  /** Gives up a staged asset that cannot be attached (expired / file lost) and records why, once, under the lock. */
+  /** Records a staged asset that expired before restaurant provisioning, once, under the lock. */
   private async settleWithoutFile(
     admin: PlatformAdminPrincipal,
     id: string,
     assetId: string,
-    reason: Extract<DiscardReason, 'EXPIRED' | 'FILE_MISSING'>,
+    reason: Extract<DiscardReason, 'EXPIRED'>,
   ) {
     await this.prisma.$transaction(async (tx) => {
       const current = await lockCase(tx, id);
@@ -518,15 +520,66 @@ export class OnboardingBrandingService
 
   // ------------------------------------------------------------------ cleanup
 
+  /** Finish a committed attach before deleting its private recovery copy. */
+  private async finishAttached(asset: Asset) {
+    await this.prisma.$transaction(async (tx) => {
+      const current = await lockCase(tx, asset.caseId);
+      if (!current) return;
+      const fresh = await tx.onboardingCaseAsset.findUnique({
+        where: { id: asset.id },
+      });
+      if (!fresh || fresh.status !== 'ATTACHED') return;
+      const path = finalAssetPath(fresh.id, fresh.contentType);
+      if (!path) throw new Error('Invalid attached asset identity.');
+      if (fresh.attachedRestaurantId) {
+        await tx.$queryRaw`SELECT id FROM restaurants WHERE id = ${fresh.attachedRestaurantId}::uuid FOR UPDATE`;
+        const restaurant = await tx.restaurant.findUnique({
+          where: { id: fresh.attachedRestaurantId },
+          select: { logoAssetPath: true, coverAssetPath: true },
+        });
+        const referenced =
+          fresh.kind === 'LOGO'
+            ? restaurant?.logoAssetPath
+            : restaurant?.coverAssetPath;
+        if (referenced === path) {
+          const final = await this.storage.readFinal(
+            fresh.id,
+            fresh.contentType,
+            fresh.sizeBytes,
+            fresh.sha256,
+          );
+          if (final.kind === 'error')
+            throw new Error('Attached branding unreadable.');
+          if (final.kind === 'missing') {
+            const staged = await this.storage.readStaged(
+              fresh.id,
+              fresh.contentType,
+              fresh.sizeBytes,
+              fresh.sha256,
+            );
+            if (staged.kind !== 'ok')
+              throw new Error('Attached branding recovery file unavailable.');
+            // The committed ATTACHED row makes these bytes public. The restaurant lock serializes
+            // publication with Staff replacement while the transaction remains open. A stalled I/O
+            // exceeding the transaction timeout is a documented orphan-cleanup limitation.
+            await this.storage.copyToFinal(
+              fresh.id,
+              fresh.contentType,
+              staged.buffer,
+            );
+          }
+        }
+      }
+    });
+  }
+
   /** Removes the files of one asset row and stamps the row. Best-effort: the sweep repeats it. */
   private async cleanupRow(asset: Asset) {
     try {
+      if (asset.status === 'ATTACHED') await this.finishAttached(asset);
       await this.storage.removeStaged(asset.id, asset.contentType);
       if (asset.status !== 'ATTACHED')
-        await this.storage.removeUnreferencedFinal(
-          asset.id,
-          asset.contentType,
-        );
+        await this.storage.removeUnreferencedFinal(asset.id, asset.contentType);
       await this.prisma.onboardingCaseAsset.updateMany({
         where: { id: asset.id, filesCleanedAt: null },
         data: { filesCleanedAt: new Date() },
@@ -694,7 +747,8 @@ export class OnboardingBrandingService
       owners.filter((owner) => !owner.filesCleanedAt).map((owner) => owner.id),
     );
     for (const { file, parsed } of named)
-      if (!live.has(parsed!.id)) await this.storage.removeStagingFile(file.name);
+      if (!live.has(parsed!.id))
+        await this.storage.removeStagingFile(file.name);
   }
 
   // ------------------------------------------------------------------ internals

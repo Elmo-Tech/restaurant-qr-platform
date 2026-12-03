@@ -41,7 +41,6 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
   let png2: Buffer;
   let cover: Buffer;
   const platformOrigin = process.env.PLATFORM_ORIGIN ?? 'http://localhost:3001';
-  const tag = randomUUID().slice(0, 8);
   const fixtures = {
     adminEmails: [] as string[],
     packageIds: [] as string[],
@@ -846,7 +845,7 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expect(await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } })).toBe(0);
     });
 
-    it('survives a crash after the file copy and before the database commit, and the retry attaches exactly once', async () => {
+    it('never publishes before the attach transaction commits and retries exactly once', async () => {
       const c = await start();
       await put(c, 'logo', png);
       await review(c);
@@ -869,8 +868,8 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
         ownerPasswordRequired: false,
       });
       const mid = await remember(c);
-      // The copy happened; the database did not commit: the row is still STAGED and the restaurant has no logo.
-      expect(existsSync(join(uploadDir, `${row.id}.png`))).toBe(true);
+      // A failed database transaction must not expose the staged bytes via public media.
+      expect(existsSync(join(uploadDir, `${row.id}.png`))).toBe(false);
       fixtures.files.push(join(uploadDir, `${row.id}.png`));
       expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(true);
       expect((await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('STAGED');
@@ -894,7 +893,7 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expect(await prisma.onboardingCaseAsset.count({ where: { caseId: c.id, status: 'ATTACHED' } })).toBe(1);
     });
 
-    it('records a stable code on a transient storage failure and resumes on retry; a lost file is given up, not fatal', async () => {
+    it('fails closed on a transient error or lost file and resumes after the bytes are restored', async () => {
       const c = await start();
       await put(c, 'logo', png);
       await put(c, 'cover', cover);
@@ -915,14 +914,117 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       await rm(join(stagingDir, `${cov.id}.png`));
       c.revision = mid.revision;
       const retried = await final(c, true, null);
-      expect(retried.body.data.status).toBe('READY');
+      expect(retried.body.data).toMatchObject({ status: 'FAILED', lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED' });
+      const afterMissing = await remember(c);
+      expect((await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: cov.id } })).status).toBe('STAGED');
+      writeFileSync(join(stagingDir, `${cov.id}.png`), cover);
+      c.revision = afterMissing.revision;
+      expect((await final(c, true, null)).body.data.status).toBe('READY');
       const restaurant = await trackFinalFiles(mid.restaurantId!);
       expect(restaurant.logoAssetPath).toEqual(expect.any(String));
-      expect(restaurant.coverAssetPath).toBeNull();
+      expect(restaurant.coverAssetPath).toEqual(expect.any(String));
       const outcomes = (
         await prisma.platformAuditLog.findMany({ where: { action: 'onboarding.branding_attached', details: { path: ['caseId'], equals: c.id } } })
       ).map((a) => (a.details as { outcome: string }).outcome).sort();
-      expect(outcomes).toEqual(['APPLIED', 'FILE_MISSING']);
+      expect(outcomes).toEqual(['APPLIED', 'APPLIED']);
+    });
+
+    it('recovers a committed attach if publishing fails, without marking READY early', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      const [asset] = await activeRows(c.id);
+      const storage = app.get(OnboardingBrandingStorage);
+      const failure = jest.spyOn(storage, 'copyToFinal').mockRejectedValueOnce(new Error('simulated interruption'));
+      const failed = await final(c);
+      failure.mockRestore();
+      expect(failed.body.data).toMatchObject({ status: 'FAILED', lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED' });
+      const mid = await remember(c);
+      expect((await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: asset.id } })).status).toBe('ATTACHED');
+      expect(existsSync(join(uploadDir, `${asset.id}.png`))).toBe(false);
+      expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(true);
+      c.revision = mid.revision;
+      expect((await final(c, true, null)).body.data.status).toBe('READY');
+      expect(await readFile(join(uploadDir, `${asset.id}.png`))).toEqual(png);
+      expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(false);
+    });
+
+    it('sweep repairs a committed attach without deleting the only recovery copy first', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      const [asset] = await activeRows(c.id);
+      const storage = app.get(OnboardingBrandingStorage);
+      const failure = jest.spyOn(storage, 'copyToFinal').mockRejectedValueOnce(new Error('simulated interruption'));
+      const failed = await final(c);
+      failure.mockRestore();
+      expect(failed.body.data.status).toBe('FAILED');
+      const mid = await remember(c);
+      await app.get(OnboardingBrandingService).cleanup();
+      expect(await readFile(join(uploadDir, `${asset.id}.png`))).toEqual(png);
+      expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(false);
+      c.revision = mid.revision;
+      expect((await final(c, true, null)).body.data.status).toBe('READY');
+    });
+
+    it('does not publish an obsolete attached image after the owner replaces it', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      const [asset] = await activeRows(c.id);
+      const storage = app.get(OnboardingBrandingStorage);
+      const failure = jest.spyOn(storage, 'copyToFinal').mockRejectedValueOnce(new Error('simulated interruption'));
+      const failed = await final(c);
+      failure.mockRestore();
+      expect(failed.body.data.status).toBe('FAILED');
+      const mid = await remember(c);
+      const ownerPath = `/media/${randomUUID()}.png`;
+      await prisma.restaurant.update({ where: { id: mid.restaurantId! }, data: { logoAssetPath: ownerPath } });
+      await app.get(OnboardingBrandingService).cleanup();
+      expect(existsSync(join(uploadDir, `${asset.id}.png`))).toBe(false);
+      expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(false);
+      c.revision = mid.revision;
+      expect((await final(c, true, null)).body.data.status).toBe('READY');
+      expect((await prisma.restaurant.findUniqueOrThrow({ where: { id: mid.restaurantId! } })).logoAssetPath).toBe(ownerPath);
+    });
+
+    it('does not create an orphan when a delayed attach loses a race with cancellation and cleanup', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      const [asset] = await activeRows(c.id);
+      const storage = app.get(OnboardingBrandingStorage);
+      const original = storage.readStaged.bind(storage);
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      let calls = 0;
+      const spy = jest.spyOn(storage, 'readStaged').mockImplementation(async (...args) => {
+        if (++calls === 1) {
+          const result = await original(...args);
+          entered();
+          await gate;
+          return result;
+        }
+        return { kind: 'error' };
+      });
+      const first = Promise.resolve(final(c));
+      try {
+        await started;
+        const failed = await final(c);
+        expect(failed.body.data.status).toBe('FAILED');
+        const mid = await remember(c);
+        expect((await send('post', `${c.path}/cancel`, c.cookie, { revision: mid.revision })).status).toBe(200);
+        await app.get(OnboardingBrandingService).cleanup();
+        release();
+        await first;
+        expect(existsSync(join(uploadDir, `${asset.id}.png`))).toBe(false);
+        expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(false);
+      } finally {
+        release();
+        spy.mockRestore();
+      }
     });
 
     it('never overwrites a logo the owner set in the meantime, and removes the unused copy', async () => {
