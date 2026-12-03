@@ -76,6 +76,13 @@ export function ImageField({
         )}
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap gap-2">
+            {suggestions ? (
+              <Button type="button" variant="secondary" className="px-3 py-1.5 text-xs"
+                disabled={isBusy || suggestions.busy || !suggestions.canSuggest}
+                onClick={() => setPickerOpen(suggestions.pickerKey)}>
+                {t('menu.picker.more')}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
@@ -83,7 +90,7 @@ export function ImageField({
               disabled={isBusy}
               onClick={() => inputRef.current?.click()}
             >
-              {isBusy ? t('menu.image.uploading') : selectLabel}
+              {isBusy ? t('menu.image.uploading') : suggestions && !imageUrl ? t('menu.picker.upload') : selectLabel}
             </Button>
             {suggestions ? (
               <Button
@@ -94,13 +101,6 @@ export function ImageField({
                 onClick={() => void suggestions.suggest()}
               >
                 {suggestions.busy ? t('menu.image.suggesting') : t(imageUrl ? 'menu.image.suggestOther' : 'menu.image.suggest')}
-              </Button>
-            ) : null}
-            {suggestions ? (
-              <Button type="button" variant="secondary" className="px-3 py-1.5 text-xs"
-                disabled={isBusy || suggestions.busy || !suggestions.canSuggest}
-                onClick={() => setPickerOpen(suggestions.pickerKey)}>
-                {t('menu.picker.more')}
               </Button>
             ) : null}
             {onRemove ? (

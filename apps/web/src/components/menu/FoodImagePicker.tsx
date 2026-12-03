@@ -86,6 +86,7 @@ export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: 
   const label = (row: PickerLabel) => locale === 'ar' ? row.nameAr : row.nameEn;
   const candidates = current?.page?.candidates ?? [];
   const active = selected && current?.page?.contextKey === selected.contextKey ? selected : null;
+  const staged = current?.page?.stagedUpload;
   const tiers = ['EXACT','CONTEXTUAL','CATEGORY','LIBRARY'] as const;
   const tierLabel = { EXACT: 'menu.picker.exact', CONTEXTUAL: 'menu.picker.contextual', CATEGORY: 'menu.picker.category', LIBRARY: 'menu.picker.library' } as const;
   function switchMode(next: PickerQuery['mode']) { setMode(next); setPage(1); }
@@ -115,7 +116,8 @@ export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: 
     onClose={onClose} onSubmit={event => {
       event.preventDefault();
       if (active && !loading) onChoose({ imageId: active.candidate.imageId, expectedRevision: active.candidate.expectedRevision,
-        assetPath: active.candidate.assetPath, manual: true, contextKey: active.contextKey });
+        assetPath: active.candidate.assetPath, manual: true, contextKey: active.contextKey,
+        ...(active.candidate.upload ? { upload: true } : {}) });
     }}>
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex gap-2">
@@ -140,6 +142,15 @@ export function FoodImagePicker({ source, title, onClose, onChoose, onUpload }: 
       {uploadError ? <Alert variant="error">{uploadError}</Alert> : null}
       {loading ? <p role="status" className="text-sm text-muted-foreground">{t('menu.picker.loading')}</p> : current?.error ? <div className="flex flex-col gap-2"><Alert variant="error">{current.error}</Alert><Button type="button" size="sm" variant="secondary" onClick={() => setAttempt(value => value + 1)}>{t('menu.picker.retry')}</Button></div> : null}
       {!loading && !current?.error && !candidates.length ? <p role="status" className="text-sm text-muted-foreground">{t(mode === 'LIBRARY' ? 'menu.picker.noResults' : 'menu.picker.empty')}</p> : null}
+      {staged ? <section className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium">{t('menu.picker.uploaded')}</h3>
+        <button type="button" aria-pressed={active?.candidate.imageId === staged.imageId}
+          onClick={() => setSelected({ candidate: { ...staged, name: t('menu.picker.uploaded'), tier: 'LIBRARY' }, contextKey: staged.contextKey })}
+          className={`relative w-24 overflow-hidden rounded-lg border-2 outline-none focus-visible:ring-2 focus-visible:ring-ring ${active?.candidate.imageId === staged.imageId ? 'border-primary' : 'border-border'}`}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- runtime media path */}
+          <img src={resolveAssetUrl(staged.assetPath) ?? ''} alt={t('menu.picker.uploaded')} className="aspect-square w-full object-cover" />
+        </button>
+      </section> : null}
       {tiers.map(tier => {
         const images = candidates.filter(candidate => candidate.tier === tier);
         if (!images.length) return null;

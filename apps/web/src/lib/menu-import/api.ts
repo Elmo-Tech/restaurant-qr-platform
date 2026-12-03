@@ -1,5 +1,5 @@
 import { apiFetch, apiFetchFormData } from '../api/client';
-import type { FoodImageSelection, FoodImageSuggestionRow } from '../menu/food-image-api';
+import type { FoodImageSelection, FoodImageSuggestionRow, StagedUpload } from '../menu/food-image-api';
 import type {
   ApproveResult,
   ImportDraft,
@@ -90,4 +90,10 @@ export async function approveImport(
 
 export async function discardImport(restaurantId: string, publicId: string): Promise<void> {
   await apiFetch(`${base(restaurantId)}/${publicId}/discard`, { method: 'POST', body: {} });
+}
+
+export async function uploadDraftImage(restaurantId: string, publicId: string, rowId: string, file: File): Promise<StagedUpload> {
+  const form = new FormData();
+  form.append('image', file);
+  return (await apiFetchFormData<{data: StagedUpload}>(`${base(restaurantId)}/${publicId}/images/${rowId}/upload`, form)).data;
 }

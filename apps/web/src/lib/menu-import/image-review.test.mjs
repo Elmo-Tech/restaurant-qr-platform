@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { importImageContexts, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage } from './image-review.ts';
+import { importImageContexts, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage, restoreStagedUploads } from './image-review.ts';
 
 const draft = {
   defaultLocale: 'en', activeLocales: ['en'],
@@ -50,4 +50,21 @@ test('explicit library selection works with no strict match and survives a refre
   const changed = mergeImageReview(refreshed,[{rowId:'p',contextKey:'changed',candidates:[a]}],contexts);
   assert.equal(changed.p.needsReview,true);
   assert.equal(changed.p.selectedId,null);
+});
+
+test('server-staged upload restores across reload and is never silently replaced', () => {
+  const withUpload = {...draft, stagedUploads:[{...a,rowId:'p',expectedRevision:0,contextKey:'ctx',upload:true,manual:true}]};
+  const contexts = importImageContexts(withUpload);
+  const review = restoreStagedUploads({},withUpload);
+  assert.equal(review.p.selectedId,'a');
+  assert.equal(reviewSelections(review,contexts).selections[0].upload,true);
+  assert.equal(restoreStagedUploads(setAllImageChoices(review,contexts,false),withUpload).p.selectedId,null);
+  const replaced = {...withUpload,stagedUploads:[{...withUpload.stagedUploads[0],imageId:'b'}]};
+  const stale = restoreStagedUploads(review,replaced);
+  assert.equal(stale.p.needsReview,true);
+  assert.equal(stale.p.selectedId,null);
+  const expired = restoreStagedUploads(review,draft);
+  assert.equal(expired.p.needsReview,true);
+  const staleUpload = restoreStagedUploads({}, {...withUpload,stagedUploads:[{...withUpload.stagedUploads[0],needsReview:true}]});
+  assert.equal(reviewSelections(staleUpload,contexts).staleCount,1);
 });

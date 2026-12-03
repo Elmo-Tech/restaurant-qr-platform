@@ -96,6 +96,7 @@ export function reviewSelections(
       expectedRevision: candidate.expectedRevision,
       contextKey: row.contextKey,
       ...(candidate.manual ? { manual: true } : {}),
+      ...(candidate.upload ? { upload: true } : {}),
     });
   }
   return { selections, staleCount, candidateCount };
@@ -121,6 +122,7 @@ export function chooseManualImage(review: DraftImageReview, rowId: string, conte
   const candidate: FoodImageCandidate = {
     imageId: choice.imageId, expectedRevision: choice.expectedRevision,
     assetPath: choice.assetPath, manual: true,
+    ...(choice.upload ? { upload: true } : {}),
   };
   return { ...review, [rowId]: {
     context: context.key, contextKey: choice.contextKey,
@@ -128,4 +130,27 @@ export function chooseManualImage(review: DraftImageReview, rowId: string, conte
       ? old.candidates.filter(image => !image.manual && image.imageId !== candidate.imageId) : [])].slice(0, 3),
     selectedId: candidate.imageId, needsReview: false,
   } };
+}
+
+/** Restore server-owned uploads when a tab has no saved review. If a
+ * previously selected upload was replaced/expired, require explicit review
+ * rather than silently adopting a different file. */
+export function restoreStagedUploads(previous: DraftImageReview, draft: ImportDraft): DraftImageReview {
+  const next = { ...previous };
+  const contexts = importImageContexts(draft);
+  const uploads = new Map((draft.stagedUploads ?? []).map(upload => [upload.rowId, upload]));
+  for (const [rowId, context] of Object.entries(contexts)) {
+    const old = next[rowId];
+    const staged = uploads.get(rowId);
+    const oldUpload = old?.candidates.find(candidate => candidate.upload);
+    if (oldUpload && oldUpload.imageId !== staged?.imageId) {
+      next[rowId] = { ...old, candidates: old.candidates.filter(candidate => !candidate.upload),
+        selectedId: old.selectedId === oldUpload.imageId ? null : old.selectedId,
+        needsReview: Boolean(old.needsReview || old.selectedId === oldUpload.imageId) };
+    } else if (!old && staged) {
+      const added = chooseManualImage(next, rowId, context, staged);
+      next[rowId] = { ...added[rowId], needsReview: Boolean(staged.needsReview) };
+    }
+  }
+  return next;
 }

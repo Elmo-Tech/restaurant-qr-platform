@@ -7,6 +7,7 @@ export interface FoodImageCandidate {
   expectedRevision: number;
   assetPath: string;
   manual?: boolean;
+  upload?: boolean;
 }
 
 export interface FoodImageSuggestionRow {
@@ -21,6 +22,7 @@ export interface FoodImageSelection {
   expectedRevision: number;
   contextKey: string;
   manual?: boolean;
+  upload?: boolean;
 }
 
 export interface FoodImageQuery {
@@ -81,11 +83,20 @@ export interface PickerCandidate extends FoodImageCandidate {
   manual: true;
 }
 
+export interface StagedUpload extends FoodImageCandidate {
+  rowId: string;
+  contextKey: string;
+  upload: true;
+  manual: true;
+  needsReview?: boolean;
+}
+
 export interface PickerPage {
   contextKey: string;
   page: number;
   hasMore: boolean;
   candidates: PickerCandidate[];
+  stagedUpload?: StagedUpload;
 }
 
 export interface PickerLabel { id: string; nameAr: string; nameEn: string; nameIt: string }

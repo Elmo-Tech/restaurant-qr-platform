@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as importApi from '../../../../../../lib/menu-import/api';
-import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
+import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage, restoreStagedUploads, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
 import { ApiError } from '../../../../../../lib/api/errors';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
 import { FoodImagePicker } from '../../../../../../components/menu/FoodImagePicker';
@@ -79,7 +79,9 @@ export function ImportReview({
 
   const reload = useCallback(async () => {
     try {
-      setDraft(await importApi.getDraft(restaurantId, publicId));
+      const loaded = await importApi.getDraft(restaurantId, publicId);
+      setDraft(loaded);
+      setImageReview(previous => restoreStagedUploads(previous, loaded));
     } catch (caught) {
       fail(caught);
     }
@@ -92,7 +94,7 @@ export function ImportReview({
       .then((loaded) => {
         if (!cancelled) {
           const saved = restoreReview(storageKey);
-          setImageReview(saved?.images ?? {});
+          setImageReview(restoreStagedUploads(saved?.images ?? {}, loaded));
           setProductStatus(saved?.productStatus ?? 'ACTIVE');
           setDraft(loaded);
         }
@@ -153,7 +155,7 @@ export function ImportReview({
       setDraft(fresh);
       const freshContexts = importImageContexts(fresh);
       const changed = rows.some((row) => contexts[row.rowId]?.key !== freshContexts[row.rowId]?.key);
-      setImageReview((previous) => mergeImageReview(previous, rows, contexts));
+      setImageReview((previous) => mergeImageReview(restoreStagedUploads(previous, snapshot), rows, contexts));
       if (changed) setError(t('import.images.changed'));
     } catch (caught) {
       fail(caught);
@@ -359,6 +361,12 @@ export function ImportReview({
           onChoose={choice => {
             setImageReview(previous => chooseManualImage(previous, alternative.rowId, alternateContext, choice));
             setAlternative(null);
+          }}
+          onUpload={async file => {
+            const choice = await importApi.uploadDraftImage(restaurantId, publicId, alternative.rowId, file);
+            setImageReview(previous => chooseManualImage(previous, alternative.rowId, alternateContext, choice));
+            setAlternative(null);
+            await reload();
           }}
         />
       ) : null}
@@ -699,6 +707,7 @@ function restoreReview(key: string): { images: DraftImageReview; productStatus: 
       row.candidates.every((candidate) => candidate && uuid.test(candidate.imageId) &&
         Number.isInteger(candidate.expectedRevision) && candidate.expectedRevision >= 0 &&
         (candidate.manual === undefined || typeof candidate.manual === 'boolean') &&
+        (candidate.upload === undefined || typeof candidate.upload === 'boolean') &&
         /^\/media\/[0-9a-f-]{36}\.(jpg|png|webp)$/.test(candidate.assetPath)),
     );
     if (!valid || Object.keys(saved.images).length > 880) return null;
