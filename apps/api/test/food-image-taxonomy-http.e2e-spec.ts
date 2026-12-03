@@ -729,6 +729,13 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       const discardBase = uploadBase.replace(uploadJob.publicId, discardJob.publicId);
       const discardRow = discardJob.categories[0].products[0].id;
       const discardUploadRoute = discardBase + '/images/' + discardRow + '/upload';
+      const removedUpload = (await uploadFile(discardUploadRoute, first.cookie, await fixtureFile()).expect(200)).body.data;
+      const removeRoute = discardBase + '/images/' + discardRow + '/uploads/' + removedUpload.imageId;
+      await staffDelete(removeRoute, cashier.cookie).expect(403);
+      await staffDelete(removeRoute.replace(discardRow, discardJob.categories[0].id), first.cookie).expect(404);
+      await staffDelete(removeRoute, first.cookie).expect(204);
+      await expect(access(stagedPath(removedUpload.assetPath))).rejects.toMatchObject({code:'ENOENT'});
+      await staffDelete(removeRoute, first.cookie).expect(404);
       const expires = (await uploadFile(discardUploadRoute, first.cookie, await fixtureFile()).expect(200)).body.data;
       await prisma.menuImportImageUpload.update({where:{id:expires.imageId},data:{expiresAt:new Date(0)}});
       await app.get(MenuImportImageUploadsService).cleanup(discardJob.id);
