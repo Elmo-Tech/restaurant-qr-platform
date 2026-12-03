@@ -65,6 +65,8 @@ describeSandbox('Onboarding menu workspace (real PostgreSQL)', () => {
   const emails: string[] = [];
 
   beforeAll(async () => {
+    // Verify the target on a raw connection BEFORE the Nest app (and its bootstrap hooks) exists.
+    await assertSandboxDatabase();
     uploadDir = await mkdtemp(join(tmpdir(), 'onboarding-menu-ws-'));
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ImageStorageService)
@@ -101,7 +103,6 @@ describeSandbox('Onboarding menu workspace (real PostgreSQL)', () => {
       },
     });
     if (!seeded || seededTags !== 3) {
-      await assertSandboxDatabase();
       const env = {
         ...process.env,
         DATABASE_URL: SANDBOX_URL!,
