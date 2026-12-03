@@ -226,17 +226,28 @@ export interface MenuModifierGroupDraft {
   options: MenuChoiceDraft[];
 }
 
+/** A reference to an image, never a path: a staged upload of this case, or an approved food-library image at a revision. */
+export type MenuImageRef =
+  | { source: "STAGED"; imageId: string }
+  | { source: "LIBRARY"; imageId: string; revision: number };
+
 export interface MenuProductDraft extends MenuChoiceDraft {
+  /** Draft-local identity: optional when writing, always present when read (the server derives it for older drafts). */
+  key?: string;
+  image?: MenuImageRef | null;
   variants: MenuChoiceDraft[];
   modifierGroups: MenuModifierGroupDraft[];
 }
 
 export interface MenuCategoryDraft {
+  key?: string;
+  image?: MenuImageRef | null;
   translations: MenuTranslation[];
   products: MenuProductDraft[];
 }
 
 export interface MenuDraft {
+  key?: string;
   translations: MenuTranslation[];
   categories: MenuCategoryDraft[];
 }
@@ -383,6 +394,8 @@ export interface OnboardingPatch {
   modeConfig?: Partial<ModeConfig>;
   mode?: OnboardingMode | null;
   menuDraft?: OnboardingMenuDraft;
+  /** Draft keys whose existing image the operator explicitly confirmed replacing in this save. */
+  confirmImageReplacements?: string[];
 }
 
 export const updateOnboardingCase = (id: string, patch: OnboardingPatch) =>
