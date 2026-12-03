@@ -1,7 +1,9 @@
 import { platformFetch } from "./client";
+import { PLATFORM_API } from "./config";
 import { ApiError } from "./errors";
 import type { LeadKind, LeadStatus } from "./leads";
 import type { RemovalImpact, RemovalSummary } from "../onboarding-removal";
+import type { BrandingKind } from "../onboarding-branding";
 import type { OnboardingStep } from "../onboarding-steps";
 
 export { ONBOARDING_STEPS, stepsForMode, type OnboardingStep } from "../onboarding-steps";
@@ -181,6 +183,21 @@ export interface OnboardingDemoHistory {
   purged: boolean;
 }
 
+export interface OnboardingBrandingAsset {
+  present: boolean;
+  contentType: string | null;
+  bytes: number | null;
+  width: number | null;
+  height: number | null;
+  stagedAt: string | null;
+  expiresAt: string | null;
+  attached: boolean;
+  /** The staged image expired before it was attached: upload it again or continue without it. */
+  expired: boolean;
+}
+export type OnboardingBranding = Record<BrandingKind, OnboardingBrandingAsset>;
+export type BrandingWarning = "ONBOARDING_BRANDING_LOGO_EXPIRED" | "ONBOARDING_BRANDING_COVER_EXPIRED";
+
 export interface OnboardingHandoff {
   guestMenuUrl: string;
   staffLoginUrl: string;
@@ -195,6 +212,10 @@ export interface OnboardingCase {
   modeConfig: ModeConfig;
   completedSteps: OnboardingStep[];
   problems: { customer: CustomerProblem[]; mode: ModeProblem[]; menu: string[] };
+  /** Staged logo / cover facts (never a path). */
+  branding: OnboardingBranding;
+  /** Non-blocking: an uploaded logo / cover expired before the restaurant was created. */
+  brandingWarnings: BrandingWarning[];
   menuDraft: OnboardingMenuDraft | null;
   menuProvenance: "MANUAL" | "IMPORTED" | "LEGACY";
   importExpiresAt: string | null;
@@ -375,3 +396,20 @@ export const finishOnboardingCase = (id: string, route: "provision" | "retry", b
 
 export const deliverOnboardingCase = (id: string, revision: number) =>
   platformFetch<{ data: OnboardingCase }>(`${path(id)}/deliver`, { method: "POST", body: { revision } }).then((r) => r.data);
+
+export function uploadOnboardingBranding(id: string, revision: number, kind: BrandingKind, file: File) {
+  const body = new FormData();
+  body.append("revision", String(revision));
+  body.append("image", file);
+  return platformFetch<{ data: OnboardingCase }>(`${path(id)}/branding/${kind}`, { method: "POST", body }).then((r) => r.data);
+}
+
+export const removeOnboardingBranding = (id: string, revision: number, kind: BrandingKind) =>
+  platformFetch<{ data: OnboardingCase }>(`${path(id)}/branding/${kind}`, { method: "DELETE", body: { revision } }).then((r) => r.data);
+
+/** The staged image bytes for the console preview: authenticated (session cookie), private, never a public URL. */
+export async function fetchOnboardingBrandingPreview(id: string, kind: BrandingKind): Promise<Blob> {
+  const response = await fetch(`${PLATFORM_API}${path(id)}/branding/${kind}/preview`, { credentials: "include", cache: "no-store" });
+  if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
+  return response.blob();
+}
