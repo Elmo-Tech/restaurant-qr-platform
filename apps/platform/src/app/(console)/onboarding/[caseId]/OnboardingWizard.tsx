@@ -52,6 +52,7 @@ import { FinalProvisioning } from "./FinalProvisioning";
 import { HandoffStep } from "./HandoffStep";
 import { BrandingStep } from "./BrandingStep";
 import { BranchesStep } from "./BranchesStep";
+import { menuSaveErrorKey, menuSaveProblems } from "@/lib/onboarding-menu-images";
 import { MenuProblems, MenuStep } from "./MenuStep";
 import { ModeStep } from "./ModeStep";
 import { ReviewSummary } from "./ReviewSummary";
@@ -66,6 +67,8 @@ interface Pending {
   mode?: OnboardingMode | null;
   modeConfig: Partial<ModeConfig>;
   menuDraft?: OnboardingMenuDraft;
+  /** Draft keys whose existing image the operator confirmed replacing (sent with `menuDraft`). */
+  confirmImageReplacements?: string[];
 }
 const emptyPending = (): Pending => ({ restaurant: {}, owner: {}, modeConfig: {} });
 const hasPending = (p: Pending) =>
@@ -83,6 +86,7 @@ const mergePending = (earlier: Pending, later: Pending): Pending => ({
   mode: later.mode !== undefined ? later.mode : earlier.mode,
   modeConfig: { ...earlier.modeConfig, ...later.modeConfig },
   menuDraft: later.menuDraft ?? earlier.menuDraft,
+  confirmImageReplacements: [...new Set([...(earlier.confirmImageReplacements ?? []), ...(later.confirmImageReplacements ?? [])])],
 });
 
 /** Which field each step-1 problem belongs to. */
@@ -138,6 +142,8 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<MessageKey | null>(null);
+  /** Draft paths the last refused save named; the menu workspace marks those items until the next edit. */
+  const [saveProblems, setSaveProblems] = useState<string[]>([]);
   const [conflict, setConflict] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
   const [showAll, setShowAll] = useState<ReadonlySet<OnboardingStep>>(new Set());
@@ -265,6 +271,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
       if (patch.mode !== undefined) body.mode = patch.mode;
       if (Object.keys(patch.modeConfig).length > 0) body.modeConfig = patch.modeConfig;
       if (patch.menuDraft !== undefined) body.menuDraft = patch.menuDraft;
+      if (patch.menuDraft !== undefined && patch.confirmImageReplacements?.length) body.confirmImageReplacements = patch.confirmImageReplacements.slice(0, 100);
       let ok = false;
       try {
         const saved = await updateOnboardingCase(caseId, body);
@@ -282,9 +289,11 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
         }
         setSavedAt(saved.updatedAt);
         setSaveError(null);
+        setSaveProblems([]);
       } catch (caught) {
         pendingRef.current = mergePending(patch, pendingRef.current);
         setSaveState("error");
+        setSaveProblems(menuSaveProblems(caught));
         if (caught instanceof ApiError && caught.code === "ONBOARDING_REVISION_CONFLICT") {
           conflictRef.current = true;
           setConflict(true);
@@ -293,6 +302,8 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
           setSaveError("onboarding.save.notEditable");
         } else if (caught instanceof ApiError && caught.problems.includes("ONBOARDING_IMPORT_EXPIRED")) {
           setSaveError("onboarding.menu.error.expired");
+        } else if (menuSaveErrorKey(caught)) {
+          setSaveError(menuSaveErrorKey(caught));
         } else if (caught instanceof ApiError && caught.code === "ONBOARDING_INPUT_INVALID") {
           setSaveError("onboarding.save.invalid");
         } else {
@@ -375,9 +386,14 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
     markPending("mode");
     schedule();
   };
-  const onMenu = (menuDraft: OnboardingMenuDraft) => {
+  const onMenu = (menuDraft: OnboardingMenuDraft, confirmImageReplacements?: string[]) => {
     setForm((current) => current ? { ...current, menuDraft } : current);
-    pendingRef.current = { ...pendingRef.current, menuDraft };
+    setSaveProblems((current) => (current.length ? [] : current));
+    pendingRef.current = {
+      ...pendingRef.current,
+      menuDraft,
+      ...(confirmImageReplacements?.length ? { confirmImageReplacements: [...new Set([...(pendingRef.current.confirmImageReplacements ?? []), ...confirmImageReplacements])] } : {}),
+    };
     markPending("menu");
     schedule();
   };
@@ -766,7 +782,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
           {current === "menu" ? (
             <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={!editable || conflict}
               grantDisabled={conflict || !['REAL', 'TRIAL'].includes(data.mode ?? '') || !['DRAFT', 'READY_FOR_REVIEW', 'FAILED', 'PROVISIONING', 'MENU_SETUP'].includes(data.status)}
-              dirty={pendingFields.has("menu")} busy={actionBusy} saving={saveState === "saving"} expired={importExpired} onChange={onMenu}
+              dirty={pendingFields.has("menu")} busy={actionBusy} saving={saveState === "saving"} expired={importExpired} onChange={onMenu} saveProblems={saveProblems}
               onImport={(files) => runAction((revision) => importOnboardingMenu(caseId, revision, files), "menu", importExpired ? "discard" : "normal")}
               onReview={() => void runAction((revision) => reviewOnboardingMenu(caseId, revision), "menu")}
               onDiscard={() => runAction((revision) => discardOnboardingImport(caseId, revision), "menu", importExpired ? "discard" : "normal")}
