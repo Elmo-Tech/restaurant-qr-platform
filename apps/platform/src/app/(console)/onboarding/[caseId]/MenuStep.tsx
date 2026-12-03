@@ -8,6 +8,7 @@ import { hasStagedImport, MENU_FILE_ACCEPT, menuFileProblem, menuProblemText } f
 import { AiPromptHelp } from "./AiPromptHelp";
 import { describedBy, Field } from "./fields";
 import { MenuEditor } from "./MenuEditor";
+import { MenuLanguageNotice } from "./MenuLanguageNotice";
 
 const EMPTY_DRAFT: OnboardingMenuDraft = { menus: [] };
 
@@ -170,6 +171,7 @@ export function MenuStep({ data, restaurant, draft, disabled, grantDisabled, bus
         </Card>
       ) : null}
       <MenuProblems problems={dirty ? [] : data.problems.menu} />
+      <MenuLanguageNotice notes={data.menuLanguageNotes} />
       <MenuEditor key={`${staged}:${data.importExpiresAt ?? ""}`} draft={draft ?? EMPTY_DRAFT} restaurant={restaurant} disabled={disabled || busy || expired} onChange={onChange} />
     </div>
   );

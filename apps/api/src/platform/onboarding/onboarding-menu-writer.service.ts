@@ -8,6 +8,10 @@ import { PlatformAuditService } from '../platform-audit.service';
 import type { PlatformAdminPrincipal } from '../platform-auth.service';
 import { isUuid } from './onboarding-details';
 import {
+  describeMenuLanguages,
+  resolveTranslations,
+} from './onboarding-menu-locales';
+import {
   sanitizeOnboardingMenuDraft,
   validateOnboardingMenuDraft,
   type OnboardingMenuDraft,
@@ -169,7 +173,17 @@ export class OnboardingMenuWriterService {
           importGrantStatus(row) !== 'ACTIVE'
         )
           return refuse('ONBOARDING_IMPORT_GRANT_REQUIRED');
-        const counts = await this.insertMenuGraph(tx, restaurant, draft.value);
+        const menuLocales = {
+          defaultLocale: restaurant.defaultLocale,
+          activeLocales: locales.map(({ locale }) => locale),
+        };
+        const counts = await this.insertMenuGraph(
+          tx,
+          restaurant,
+          draft.value,
+          menuLocales,
+        );
+        const languages = describeMenuLanguages(draft.value, menuLocales);
         await tx.onboardingCase.update({
           where: { id: row.id },
           data: {
@@ -187,6 +201,13 @@ export class OnboardingMenuWriterService {
               caseId: row.id,
               imported: expiresAt !== undefined,
               ...counts,
+              // Text in languages the restaurant does not use is not published; reported, never enabled.
+              ...(languages.ignoredLocales.length
+                ? { ignoredLocales: languages.ignoredLocales }
+                : {}),
+              ...(languages.fallbackCount
+                ? { languageFallbacks: languages.fallbackCount }
+                : {}),
             },
           },
           tx,
@@ -201,8 +222,14 @@ export class OnboardingMenuWriterService {
     tx: Prisma.TransactionClient,
     restaurant: { id: string; defaultLocale: string },
     draft: OnboardingMenuDraft,
+    menuLocales: { defaultLocale: string; activeLocales: readonly string[] },
   ) {
     const restaurantId = restaurant.id;
+    // Only the restaurant's active languages are published; a missing default-language name is filled from the
+    // text that was read, as written (never translated). Same rule the validation applied.
+    const published = <T extends { locale: string; name: string }>(
+      entries: readonly T[],
+    ) => resolveTranslations(entries, menuLocales).entries;
     const menus: Prisma.MenuCreateManyInput[] = [];
     const menuTranslations: Prisma.MenuTranslationCreateManyInput[] = [];
     const categories: Prisma.CategoryCreateManyInput[] = [];
@@ -223,7 +250,7 @@ export class OnboardingMenuWriterService {
     // Assign fresh IDs server-side. Every FK points to an entity in this graph for this case's Restaurant.
     draft.menus.forEach((menu, menuOrder) => {
       const menuId = randomUUID();
-      const nameInternal = menu.translations.find(
+      const nameInternal = published(menu.translations).find(
         ({ locale }) => locale === restaurant.defaultLocale,
       )?.name;
       if (!nameInternal) throw new Error('Validated menu has no default name');
@@ -236,12 +263,14 @@ export class OnboardingMenuWriterService {
         isPrimary: menuOrder === 0,
       });
       menuTranslations.push(
-        ...menu.translations.map(({ locale, name, description }) => ({
-          menuId,
-          locale,
-          name,
-          description,
-        })),
+        ...published(menu.translations).map(
+          ({ locale, name, description }) => ({
+            menuId,
+            locale,
+            name,
+            description,
+          }),
+        ),
       );
       menu.categories.forEach((category, categoryOrder) => {
         const categoryId = randomUUID();
@@ -253,12 +282,14 @@ export class OnboardingMenuWriterService {
           displayOrder: categoryOrder,
         });
         categoryTranslations.push(
-          ...category.translations.map(({ locale, name, description }) => ({
-            categoryId,
-            locale,
-            name,
-            description,
-          })),
+          ...published(category.translations).map(
+            ({ locale, name, description }) => ({
+              categoryId,
+              locale,
+              name,
+              description,
+            }),
+          ),
         );
         category.products.forEach((product, productOrder) => {
           const productId = randomUUID();
@@ -283,12 +314,14 @@ export class OnboardingMenuWriterService {
             featured: false,
           });
           productTranslations.push(
-            ...product.translations.map(({ locale, name, description }) => ({
-              productId,
-              locale,
-              name,
-              description,
-            })),
+            ...published(product.translations).map(
+              ({ locale, name, description }) => ({
+                productId,
+                locale,
+                name,
+                description,
+              }),
+            ),
           );
           product.variants.forEach((variant, variantOrder) => {
             const productVariantId = randomUUID();
@@ -302,7 +335,7 @@ export class OnboardingMenuWriterService {
               isDefault: false,
             });
             variantTranslations.push(
-              ...variant.translations.map(({ locale, name }) => ({
+              ...published(variant.translations).map(({ locale, name }) => ({
                 productVariantId,
                 locale,
                 name,
@@ -321,12 +354,14 @@ export class OnboardingMenuWriterService {
               maximumSelections: group.maxSelections,
             });
             groupTranslations.push(
-              ...group.translations.map(({ locale, name, description }) => ({
-                modifierGroupId,
-                locale,
-                name,
-                helperText: description,
-              })),
+              ...published(group.translations).map(
+                ({ locale, name, description }) => ({
+                  modifierGroupId,
+                  locale,
+                  name,
+                  helperText: description,
+                }),
+              ),
             );
             group.options.forEach((option, optionOrder) => {
               const modifierOptionId = randomUUID();
@@ -340,7 +375,7 @@ export class OnboardingMenuWriterService {
                 priceIsOverridden: false,
               });
               optionTranslations.push(
-                ...option.translations.map(({ locale, name }) => ({
+                ...published(option.translations).map(({ locale, name }) => ({
                   modifierOptionId,
                   locale,
                   name,

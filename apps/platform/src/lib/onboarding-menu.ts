@@ -37,7 +37,8 @@ const ENTITY_LABEL = {
 } as const satisfies Record<string, MessageKey>;
 
 const MENU_PROBLEM = new Map<string, MessageKey>([
-  ["menuDraft", "onboarding.menu.problem.menus"],
+  // Raised when the restaurant's default language is not one of its enabled languages (Customer step).
+  ["menuDraft", "onboarding.menu.problem.defaultLocale"],
   ["menus", "onboarding.menu.problem.menus"],
   ["categories", "onboarding.menu.problem.categories"],
   ["products", "onboarding.menu.problem.products"],

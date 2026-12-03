@@ -196,6 +196,8 @@ export interface OnboardingCase {
   completedSteps: OnboardingStep[];
   problems: { customer: CustomerProblem[]; mode: ModeProblem[]; menu: string[] };
   menuDraft: OnboardingMenuDraft | null;
+  /** Non-blocking language notes for the draft (null when there is no draft). */
+  menuLanguageNotes: { ignoredLocales: string[]; fallbackCount: number } | null;
   menuProvenance: "MANUAL" | "IMPORTED" | "LEGACY";
   importExpiresAt: string | null;
   importReviewed: boolean;

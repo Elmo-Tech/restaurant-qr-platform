@@ -44,7 +44,15 @@ import {
   type RemovalImpact,
   type RemovalRefusal,
 } from './onboarding-transitions';
-import { menuProblemsForCase, readCaseMenu } from './onboarding-menu-state';
+import {
+  menuProblemsForCase,
+  onboardingLocales,
+  readCaseMenu,
+} from './onboarding-menu-state';
+import {
+  describeMenuLanguages,
+  type MenuLanguageNotes,
+} from './onboarding-menu-locales';
 import { PlatformLeadsService } from '../leads/platform-leads.service';
 import {
   OnboardingHandoffLinksService,
@@ -102,6 +110,8 @@ export interface OnboardingCaseView {
     menu: string[];
   };
   menuDraft: OnboardingMenuDraft | null;
+  /** Non-blocking: languages in the draft the restaurant does not use, and default names filled as written. */
+  menuLanguageNotes: MenuLanguageNotes | null;
   menuProvenance: 'MANUAL' | 'IMPORTED' | 'LEGACY';
   importExpiresAt: string | null;
   importReviewed: boolean;
@@ -1246,6 +1256,16 @@ export class OnboardingCasesService {
     return { ...steps, pkg, settings };
   }
 
+  private languageNotes(
+    row: CaseRow,
+    details: OnboardingDetails,
+  ): MenuLanguageNotes | null {
+    const draft = readCaseMenu(row);
+    return draft
+      ? describeMenuLanguages(draft, onboardingLocales(details))
+      : null;
+  }
+
   private async toView(row: CaseRow): Promise<OnboardingCaseView> {
     const details = readDetails(row.details);
     const modeConfig = readModeConfig(row.modeConfig);
@@ -1270,6 +1290,7 @@ export class OnboardingCasesService {
       ],
       problems: { customer: evaluation.customer, mode: evaluation.mode, menu },
       menuDraft: readCaseMenu(row),
+      menuLanguageNotes: this.languageNotes(row, details),
       menuProvenance:
         row.menuProvenance === 'IMPORTED'
           ? 'IMPORTED'

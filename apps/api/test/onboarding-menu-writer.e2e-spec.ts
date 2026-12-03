@@ -399,8 +399,32 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
       });
     });
 
-    it('an active grant does not bypass locale validation', async () => {
-      const localeInactive = await fixture(
+    it('an active grant does not bypass content validation', async () => {
+      const blank = structuredClone(draft);
+      blank.menus[0].categories[0].products[0].translations = [
+        translation('   '),
+      ];
+      const row = await fixture(
+        {
+          importExpiresAt: future(),
+          importReviewed: true,
+          menuProvenance: 'IMPORTED',
+          menuDraft: blank,
+          ...activeGrant(),
+        },
+        { importEntitled: true },
+      );
+      expect(await writer.publish(admin, row)).toEqual({
+        outcome: 'refused',
+        code: 'ONBOARDING_MENU_INCOMPLETE',
+        problems: ['menus[0].categories[0].products[0].translations'],
+      });
+    });
+
+    // Production incident: text in a language the restaurant does not use (here the draft's Arabic menu name
+    // while Arabic is switched off) used to refuse the whole publication and push the operator to enable it.
+    it('publishes only the active languages and never enables another one', async () => {
+      const row = await fixture(
         {
           importExpiresAt: future(),
           importReviewed: true,
@@ -409,11 +433,105 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
         },
         { importEntitled: true, extraLocale: false },
       );
-      expect(await writer.publish(admin, localeInactive)).toEqual({
-        outcome: 'refused',
-        code: 'ONBOARDING_MENU_INCOMPLETE',
-        problems: ['menus[0].translations[1].locale'],
+      expect(await writer.publish(admin, row)).toEqual({
+        outcome: 'published',
       });
+      const menu = await prisma.menu.findFirstOrThrow({
+        where: { restaurantId: row.restaurantId },
+        include: { translations: true },
+      });
+      expect(menu.translations.map(({ locale }) => locale)).toEqual(['en']);
+      const locales = await prisma.restaurantLocale.findMany({
+        where: { restaurantId: row.restaurantId },
+        orderBy: { locale: 'asc' },
+        select: { locale: true, isActive: true },
+      });
+      expect(locales).toEqual([
+        { locale: 'ar', isActive: false },
+        { locale: 'en', isActive: true },
+      ]);
+      const [log] = await prisma.platformAuditLog.findMany({
+        where: { restaurantId: row.restaurantId, action },
+      });
+      expect(log.details).toMatchObject({ ignoredLocales: ['ar'] });
+    });
+
+    it('recovers an already affected draft without a new import or another attempt', async () => {
+      // The stored shape the incident produced: Arabic-only restaurant, sizes also read as English "S" / "L".
+      const affected: OnboardingMenuDraft = {
+        menus: [
+          {
+            translations: [{ locale: 'ar', name: 'المنيو' }],
+            categories: [
+              {
+                translations: [{ locale: 'ar', name: 'بيتزا' }],
+                products: [
+                  {
+                    translations: [{ locale: 'ar', name: 'مارجريتا' }],
+                    price: '100.00',
+                    variants: [
+                      {
+                        translations: [
+                          { locale: 'ar', name: 'صغير' },
+                          { locale: 'en', name: 'S' },
+                        ],
+                        price: '100.00',
+                      },
+                      {
+                        translations: [{ locale: 'en', name: 'L' }],
+                        price: '150.00',
+                      },
+                    ],
+                    modifierGroups: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const row = await fixture(
+        {
+          importExpiresAt: future(),
+          importReviewed: true,
+          importAttempts: 2,
+          menuProvenance: 'IMPORTED',
+          menuDraft: affected,
+          ...activeGrant(),
+        },
+        { importEntitled: true, extraLocale: false },
+      );
+      await prisma.restaurant.update({
+        where: { id: row.restaurantId },
+        data: { defaultLocale: 'ar' },
+      });
+      await prisma.restaurantLocale.updateMany({
+        where: { restaurantId: row.restaurantId },
+        data: { isActive: false },
+      });
+      await prisma.restaurantLocale.update({
+        where: {
+          restaurantId_locale: { restaurantId: row.restaurantId, locale: 'ar' },
+        },
+        data: { isActive: true },
+      });
+      expect(await writer.publish(admin, row)).toEqual({
+        outcome: 'published',
+      });
+      const variants = await prisma.productVariant.findMany({
+        where: { restaurantId: row.restaurantId },
+        orderBy: { displayOrder: 'asc' },
+        include: { translations: true },
+      });
+      // The Arabic size keeps its Arabic name; the size written only as "L" is kept as written under Arabic.
+      expect(
+        variants.map((v) => v.translations.map((t) => [t.locale, t.name])),
+      ).toEqual([[['ar', 'صغير']], [['ar', 'L']]]);
+      expect(variants.map((v) => v.price.toString())).toEqual(['100', '150']);
+      const after = await prisma.onboardingCase.findUniqueOrThrow({
+        where: { id: row.caseId },
+      });
+      expect(after.importAttempts).toBe(2); // no extraction, no attempt consumed
     });
 
     it('manual-only drafts publish without any import grant', async () => {

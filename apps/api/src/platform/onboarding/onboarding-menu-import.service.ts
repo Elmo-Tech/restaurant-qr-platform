@@ -19,6 +19,7 @@ import {
   normalizeExtraction,
   type NormalizedExtraction,
 } from '../../menu-import/menu-import-extraction';
+import { defaultText } from '../../menu-import/menu-import-locales';
 import { MenuImportExtractor } from '../../menu-import/menu-import-extractor';
 import {
   inspectMenuFiles,
@@ -39,7 +40,10 @@ import {
   type OnboardingCaseView,
 } from './onboarding-cases.service';
 import { isUuid, readDetails, readModeConfig } from './onboarding-details';
-import { menuContentProblems } from './onboarding-menu-state';
+import {
+  menuContentProblems,
+  onboardingLocales,
+} from './onboarding-menu-state';
 import {
   sanitizeOnboardingMenuDraft,
   type OnboardingMenuDraft,
@@ -58,17 +62,28 @@ export function extractionToMenu(
   menuName: string,
   defaultLocale: string,
 ): OnboardingMenuDraft {
+  /**
+   * Every language the file was read in is kept (lossless); which of them the restaurant uses is decided when the
+   * draft is validated and published (`onboarding-menu-locales.ts`), so a later change of the restaurant's
+   * languages never needs a new import. A name written only in a language the platform does not support is kept
+   * as written under the default language: never translated, never dropped.
+   */
   function translations(
     names: Record<string, string>,
     descriptions: Record<string, string> = {},
   ) {
-    return PLATFORM_SUPPORTED_LOCALES.filter((locale) => !!names[locale]).map(
-      (locale) => ({
-        locale,
-        name: names[locale],
-        ...(descriptions[locale] ? { description: descriptions[locale] } : {}),
-      }),
-    );
+    const supported = PLATFORM_SUPPORTED_LOCALES.filter(
+      (locale) => !!names[locale],
+    ).map((locale) => ({
+      locale,
+      name: names[locale],
+      ...(descriptions[locale] ? { description: descriptions[locale] } : {}),
+    }));
+    if (supported.length > 0) return supported;
+    const asWritten = defaultText(names, defaultLocale);
+    return asWritten === undefined
+      ? supported
+      : [{ locale: defaultLocale, name: asWritten }];
   }
   return {
     menus: [
@@ -98,6 +113,14 @@ export function extractionToMenu(
       },
     ],
   };
+}
+
+/** A restaurant that works in one language tells the reader which one; it never forbids the others in the file. */
+export function languageHintFor(locales: {
+  activeLocales: readonly string[];
+}): 'ar' | 'en' | 'auto' {
+  const [only, ...rest] = locales.activeLocales;
+  return rest.length === 0 && (only === 'ar' || only === 'en') ? only : 'auto';
 }
 
 async function inspectImage(buffer: Buffer, mime: string) {
@@ -402,7 +425,7 @@ export class OnboardingMenuImportService
           providerOutcomeUnknown = true;
           extracted = await this.extractor.extract({
             files: inspected.files,
-            languageHint: 'auto',
+            languageHint: languageHintFor(onboardingLocales(lease.details)),
           });
           providerOutcomeUnknown = false;
         }
