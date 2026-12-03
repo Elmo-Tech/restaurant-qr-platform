@@ -32,6 +32,7 @@ import {
 import {
   EDITABLE_STATUSES,
   TERMINAL_STATUSES,
+  canRecoverMenu,
   canTransition,
   decideRemoval,
   decideSubmit,
@@ -129,6 +130,11 @@ export interface OnboardingCaseView {
   menuDraft: OnboardingMenuDraft | null;
   /** Non-blocking: languages in the draft the restaurant does not use, and default names filled as written. */
   menuLanguageNotes: MenuLanguageNotes | null;
+  /**
+   * FAILED after the tenant was created but before the menu was published: the draft menu (and its images) may be
+   * repaired, then provisioning retried. Nothing else about the case is editable.
+   */
+  menuRecoverable: boolean;
   menuProvenance: 'MANUAL' | 'IMPORTED' | 'LEGACY';
   importExpiresAt: string | null;
   importReviewed: boolean;
@@ -554,7 +560,15 @@ export class OnboardingCasesService {
     if (row.revision !== patch.revision) {
       return { outcome: 'revisionConflict', currentRevision: row.revision };
     }
-    if (!isEditable(row.status))
+    const recoveringMenu = canRecoverMenu(row);
+    if (
+      !isEditable(row.status) &&
+      (!recoveringMenu ||
+        patch.menuDraft === undefined ||
+        patch.details !== undefined ||
+        patch.modeConfig !== undefined ||
+        patch.mode !== undefined)
+    )
       return { outcome: 'notEditable', status: row.status };
 
     let details = readDetails(row.details);
@@ -627,12 +641,38 @@ export class OnboardingCasesService {
       row.mode !== 'DEMO' &&
       !!row.importGrantId &&
       !row.importGrantRevokedAt;
+    let expiredAtCommit = false;
     const written = await this.prisma.$transaction(async (tx) => {
+      if (recoveringMenu) {
+        await tx.$queryRaw`SELECT id FROM onboarding_cases WHERE id = ${id}::uuid FOR UPDATE`;
+        const current = await tx.onboardingCase.findUnique({ where: { id } });
+        const [{ now }] = await tx.$queryRaw<
+          { now: Date }[]
+        >`SELECT clock_timestamp() AS now`;
+        if (
+          current?.revision === patch.revision &&
+          canRecoverMenu(current) &&
+          current.importExpiresAt &&
+          current.importExpiresAt <= now
+        ) {
+          expiredAtCommit = true;
+          return { count: 0 };
+        }
+      }
       const result = await tx.onboardingCase.updateMany({
         where: {
           id,
           revision: patch.revision,
-          status: { in: [...EDITABLE_STATUSES] },
+          ...(recoveringMenu
+            ? {
+                status: 'FAILED' as const,
+                mode: { in: ['REAL' as const, 'TRIAL' as const] },
+                restaurantId: { not: null },
+                restaurantProvisionedAt: { not: null },
+                menuPublishedAt: null,
+                archivedAt: null,
+              }
+            : { status: { in: [...EDITABLE_STATUSES] } }),
         },
         data: {
           ...(revokeForDemo
@@ -641,18 +681,22 @@ export class OnboardingCasesService {
                 importGrantRevokedBy: admin.adminId,
               }
             : {}),
-          details: json(details),
-          modeConfig: json(modeConfig),
-          mode,
-          status: statusAfterEdit(row.status),
+          ...(!recoveringMenu
+            ? {
+                details: json(details),
+                modeConfig: json(modeConfig),
+                mode,
+                status: statusAfterEdit(row.status),
+                ...searchColumns(details),
+                packageId: evaluation.pkg?.id ?? null,
+              }
+            : {}),
           completedSteps:
             mode !== 'DEMO' && menu.length === 0
               ? [...evaluation.completedSteps, 'menu']
               : evaluation.completedSteps,
           ...(menuEdited ? { menuDraft: menuDraft ?? Prisma.DbNull } : {}),
           ...(reviewInvalidated ? { importReviewed: false } : {}),
-          ...searchColumns(details),
-          packageId: evaluation.pkg?.id ?? null,
           updatedByAdminId: admin.adminId,
           revision: { increment: 1 },
         },
@@ -681,6 +725,15 @@ export class OnboardingCasesService {
       }
       return result;
     });
+    if (expiredAtCommit)
+      return {
+        outcome: 'incomplete',
+        problems: {
+          customer: [],
+          mode: [],
+          menu: ['ONBOARDING_IMPORT_EXPIRED'],
+        },
+      };
     if (written.count !== 1) return this.writeRefused(id, patch.revision);
     return this.get(id);
   }
@@ -1369,6 +1422,7 @@ export class OnboardingCasesService {
         return draft ? assignDraftKeys(draft) : null;
       })(),
       menuLanguageNotes: this.languageNotes(row, details),
+      menuRecoverable: canRecoverMenu(row),
       menuProvenance:
         row.menuProvenance === 'IMPORTED'
           ? 'IMPORTED'

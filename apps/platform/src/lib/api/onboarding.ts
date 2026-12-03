@@ -306,6 +306,8 @@ export interface OnboardingCase {
   menuDraft: OnboardingMenuDraft | null;
   /** Non-blocking language notes for the draft (null when there is no draft). */
   menuLanguageNotes: { ignoredLocales: string[]; missingDefaultCount: number } | null;
+  /** FAILED after the tenant exists but before the menu was published: only the draft menu may be repaired. */
+  menuRecoverable: boolean;
   menuProvenance: "MANUAL" | "IMPORTED" | "LEGACY";
   importExpiresAt: string | null;
   importReviewed: boolean;

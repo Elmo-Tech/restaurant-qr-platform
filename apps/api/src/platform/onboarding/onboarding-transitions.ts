@@ -48,6 +48,25 @@ export function canTransition(
 export const isEditable = (status: OnboardingStatusKey): boolean =>
   EDITABLE_STATUSES.includes(status);
 
+/** Only the unpublished menu may be repaired after a tenant has been created. */
+export function canRecoverMenu(row: {
+  status: string;
+  mode: string | null;
+  restaurantId: string | null;
+  restaurantProvisionedAt: Date | null;
+  menuPublishedAt: Date | null;
+  archivedAt: Date | null;
+}): boolean {
+  return (
+    row.status === 'FAILED' &&
+    (row.mode === 'REAL' || row.mode === 'TRIAL') &&
+    row.restaurantId !== null &&
+    row.restaurantProvisionedAt !== null &&
+    row.menuPublishedAt === null &&
+    row.archivedAt === null
+  );
+}
+
 /** The status a case has after a successful edit: a case under review goes back to DRAFT. */
 export function statusAfterEdit(
   status: OnboardingStatusKey,

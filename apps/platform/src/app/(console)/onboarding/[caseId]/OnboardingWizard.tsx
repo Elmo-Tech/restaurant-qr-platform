@@ -809,7 +809,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
               onOpenCustomerStep={() => goTo("customer")} onOpenModeStep={() => goTo("mode")} />
           ) : null}
           {current === "menu" ? (
-            <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={!editable || conflict}
+            <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={(!editable && !data.menuRecoverable) || conflict}
               grantDisabled={conflict || !['REAL', 'TRIAL'].includes(data.mode ?? '') || !['DRAFT', 'READY_FOR_REVIEW', 'FAILED', 'PROVISIONING', 'MENU_SETUP'].includes(data.status)}
               dirty={pendingFields.has("menu")} busy={actionBusy} saving={saveState === "saving"} expired={importExpired} onChange={onMenu} saveProblems={saveProblems}
               onImport={(files) => runAction((revision) => importOnboardingMenu(caseId, revision, files), "menu", importExpired ? "discard" : "normal")}

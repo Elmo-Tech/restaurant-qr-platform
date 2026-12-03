@@ -37,7 +37,7 @@ import {
   ONBOARDING_MENU_IMAGE_LIMITS as LIMITS,
   unconfirmedReplacements,
 } from './onboarding-menu-workspace';
-import { isEditable } from './onboarding-transitions';
+import { canRecoverMenu, isEditable } from './onboarding-transitions';
 import { createHash } from 'node:crypto';
 
 const SWEEP_INTERVAL_MS = 60 * 60_000;
@@ -146,6 +146,10 @@ export class OnboardingMenuImagesService
         mode: true,
         menuDraft: true,
         importExpiresAt: true,
+        restaurantId: true,
+        restaurantProvisionedAt: true,
+        menuPublishedAt: true,
+        archivedAt: true,
       },
     });
     if (!row)
@@ -158,9 +162,9 @@ export class OnboardingMenuImagesService
     return row;
   }
 
-  private assertWorkspace(row: { status: string; mode: string | null }) {
+  private assertWorkspace(row: Parameters<typeof canRecoverMenu>[0]) {
     if (
-      !isEditable(row.status as never) ||
+      (!isEditable(row.status as never) && !canRecoverMenu(row)) ||
       (row.mode !== 'REAL' && row.mode !== 'TRIAL')
     ) {
       fail(
@@ -184,7 +188,14 @@ export class OnboardingMenuImagesService
       );
     const row = await this.prisma.onboardingCase.findUnique({
       where: { id: caseId },
-      select: { status: true, mode: true },
+      select: {
+        status: true,
+        mode: true,
+        restaurantId: true,
+        restaurantProvisionedAt: true,
+        menuPublishedAt: true,
+        archivedAt: true,
+      },
     });
     if (!row)
       fail(
