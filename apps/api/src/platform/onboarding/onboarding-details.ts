@@ -39,11 +39,22 @@ import { validateOwnerContact } from '../restaurant-owner-contact';
 export const ONBOARDING_STEPS = [
   'mode',
   'customer',
+  'branding',
+  'branches',
   'menu',
   'review',
   'handoff',
 ] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
+
+/**
+ * Onboarding V2: branding and branches / operations are preparation steps. They never gate review or provisioning
+ * (an operator may skip both, and every case created before V2 has neither), so completion and progress ignore them.
+ */
+export const OPTIONAL_STEPS: readonly OnboardingStep[] = [
+  'branding',
+  'branches',
+];
 
 export const BUSINESS_TYPES = [
   'RESTAURANT',
@@ -61,7 +72,7 @@ export function stepsForMode(mode: OnboardingModeKey | null): OnboardingStep[] {
     : [...ONBOARDING_STEPS];
 }
 
-/** The steps that must be complete before a case may be submitted for review. */
+/** The steps that must be complete before a case may be submitted for review (optional steps never count). */
 export function stepsRequiredForReview(
   mode: OnboardingModeKey | null,
 ): OnboardingStep[] {

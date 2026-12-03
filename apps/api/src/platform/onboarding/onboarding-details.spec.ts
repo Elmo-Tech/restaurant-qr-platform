@@ -519,6 +519,8 @@ describe('mode first and the DEMO short path (PO request 2026-11-23)', () => {
     expect(ONBOARDING_STEPS).toEqual([
       'mode',
       'customer',
+      'branding',
+      'branches',
       'menu',
       'review',
       'handoff',

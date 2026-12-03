@@ -39,6 +39,7 @@ import {
   canSubmitForReview,
   firstOpenStep as firstOpenStepOf,
   nextStep,
+  OPTIONAL_STEPS,
   previousStep,
   stepsForMode,
   visibleStep,
@@ -49,6 +50,8 @@ import { CustomerStep, type CustomerField } from "./CustomerStep";
 import { DuplicatesPanel } from "./DuplicatesPanel";
 import { FinalProvisioning } from "./FinalProvisioning";
 import { HandoffStep } from "./HandoffStep";
+import { BrandingStep } from "./BrandingStep";
+import { BranchesStep } from "./BranchesStep";
 import { MenuProblems, MenuStep } from "./MenuStep";
 import { ModeStep } from "./ModeStep";
 import { ReviewSummary } from "./ReviewSummary";
@@ -584,15 +587,18 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
   // The path follows the mode being edited: mode → customer → menu → review → handoff, or mode → review → handoff.
   const path = stepsForMode(form.mode);
   const current = visibleStep(form.mode, step);
-  const stepState = (s: OnboardingStep): "complete" | "incomplete" | "locked" => {
+  const stepState = (s: OnboardingStep): "complete" | "incomplete" | "locked" | "optional" => {
     if (s === "handoff" && !isHandoffStepOpen(data)) return "locked";
     if (s === "menu" && (pendingFields.has("menu") || importExpired)) return "incomplete";
     // Until the edited mode is saved, the server's completion belongs to the previous mode.
     if (s === "mode" && pendingFields.has("mode")) return "incomplete";
-    return data.completedSteps.includes(s) ? "complete" : "incomplete";
+    if (data.completedSteps.includes(s)) return "complete";
+    // Branding and branches / operations are optional preparation steps: they never block review or provisioning.
+    return OPTIONAL_STEPS.includes(s) ? "optional" : "incomplete";
   };
-  const completedCount = path.filter((s) => stepState(s) === "complete").length;
-  const requiredSteps = path.length;
+  const requiredPath = path.filter((s) => !OPTIONAL_STEPS.includes(s));
+  const completedCount = requiredPath.filter((s) => stepState(s) === "complete").length;
+  const requiredSteps = requiredPath.length;
   const canSubmit = data.mode === form.mode && canSubmitForReview(data);
   const stepIndex = path.indexOf(current);
   const previous = previousStep(form.mode, current);
@@ -755,6 +761,8 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
               }}
             />
           ) : null}
+          {current === "branding" ? <BrandingStep data={data} disabled={!editable || conflict} /> : null}
+          {current === "branches" ? <BranchesStep data={data} disabled={!editable || conflict} /> : null}
           {current === "menu" ? (
             <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={!editable || conflict}
               grantDisabled={conflict || !['REAL', 'TRIAL'].includes(data.mode ?? '') || !['DRAFT', 'READY_FOR_REVIEW', 'FAILED', 'PROVISIONING', 'MENU_SETUP'].includes(data.status)}
@@ -776,7 +784,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
                   <ul className="space-y-2 text-sm">
                     {path.filter((s) => s !== "review" && s !== "handoff").map((s) => (
                       <li key={s} className="flex flex-wrap items-center gap-2">
-                        <Badge tone={stepState(s) === "complete" ? "success" : "warning"} dot>
+                        <Badge tone={stepState(s) === "complete" ? "success" : stepState(s) === "optional" ? "neutral" : "warning"} dot>
                           {t(`onboarding.stepState.${stepState(s)}`)}
                         </Badge>
                         <button type="button" disabled={actionBusy} className="text-primary-text hover:underline" onClick={() => goTo(s)}>

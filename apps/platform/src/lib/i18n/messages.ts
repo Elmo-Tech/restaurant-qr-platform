@@ -3,7 +3,14 @@
  * table must define exactly the same keys (the compiler enforces it), so no screen can ship half-translated.
  * `{name}` placeholders are filled by `t(key, { name })`.
  */
+import { brandingAr, brandingEn } from "./onboarding-v2-branding";
+import { branchesAr, branchesEn } from "./onboarding-v2-branches";
+import { menuWorkspaceAr, menuWorkspaceEn } from "./onboarding-v2-menuWorkspace";
+
 const en = {
+  ...brandingEn,
+  ...branchesEn,
+  ...menuWorkspaceEn,
   "app.name": "Platform Console",
   "nav.foodLibrary": "Food library",
   "food.title": "Food image library",
@@ -1098,6 +1105,9 @@ const en = {
   "onboarding.step.menu": "Menu",
   "onboarding.step.review": "Review",
   "onboarding.step.handoff": "Handoff",
+  "onboarding.step.branding": "Branding",
+  "onboarding.step.branches": "Branches & operations",
+  "onboarding.stepState.optional": "Optional",
   "onboarding.stepState.complete": "Complete",
   "onboarding.stepState.incomplete": "Incomplete",
   "onboarding.stepState.locked": "Not ready",
@@ -1471,6 +1481,9 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const ar: Record<MessageKey, string> = {
+  ...brandingAr,
+  ...branchesAr,
+  ...menuWorkspaceAr,
   "app.name": "لوحة المنصة",
   "nav.foodLibrary": "مكتبة الصور",
   "food.title": "مكتبة صور المنتجات",
@@ -2565,6 +2578,9 @@ const ar: Record<MessageKey, string> = {
   "onboarding.step.menu": "المنيو",
   "onboarding.step.review": "المراجعة",
   "onboarding.step.handoff": "التسليم",
+  "onboarding.step.branding": "الهوية البصرية",
+  "onboarding.step.branches": "الفروع والتشغيل",
+  "onboarding.stepState.optional": "اختياري",
   "onboarding.stepState.complete": "مكتملة",
   "onboarding.stepState.incomplete": "غير مكتملة",
   "onboarding.stepState.locked": "غير جاهزة",
