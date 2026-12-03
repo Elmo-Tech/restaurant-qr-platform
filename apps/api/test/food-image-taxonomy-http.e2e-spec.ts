@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import type { EnvConfig } from '../src/config/env.schema';
 import sharp from 'sharp';
+import { MenuImportImageUploadsService } from '../src/menu-import/menu-import-image-uploads.service';
 import { ImageStorageService } from '../src/storage/image-storage.service';
 import { FoodLibraryService } from '../src/platform/food-library/food-library.service';
 import { PlatformAuditService } from '../src/platform/platform-audit.service';
@@ -587,6 +588,31 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       await staffPut(path(first.restaurant.id, '/PRODUCT/' + second.product.id), first.cookie, picked).expect(404);
       await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, { ...picked, expectedRevision: 999 }).expect(409);
 
+      // Staff browsing is scoped and published-only; manual selection may
+      // choose outside the strict matcher but still requires current context.
+      const options = await request(app.getHttpServer()).get(path(first.restaurant.id, '/picker-options'))
+        .set('Origin', originStaff).set('Cookie', first.cookie).expect(200);
+      expect(options.body.data.categories.some((row: {id: string}) => row.id === juice.categoryId)).toBe(true);
+      await staffPost(path(first.restaurant.id, '/picker'), cashier.cookie,
+        { ...query, picker: { mode: 'LIBRARY' } }).expect(403);
+      const unrelated = { ...query, names: ['Unknown menu item'] };
+      await prisma.productTranslation.updateMany({ where: { productId: first.product.id, locale: 'en' }, data: { name: unrelated.names[0] } });
+      const none = await staffPost(path(first.restaurant.id), first.cookie, unrelated).expect(200);
+      expect(none.body.data.candidates).toEqual([]);
+      const alternatives = await staffPost(path(first.restaurant.id, '/picker'), first.cookie,
+        { ...unrelated, picker: { mode: 'ALTERNATIVES' } }).expect(200);
+      expect(alternatives.body.data.candidates.find((row: Candidate) => row.imageId === image.id)).toMatchObject({ tier: 'CATEGORY', manual: true });
+      const library = await staffPost(path(first.restaurant.id, '/picker'), first.cookie,
+        { ...unrelated, picker: { mode: 'LIBRARY', categoryId: juice.categoryId, tagIds: [juiceTag.id], search: name } }).expect(200);
+      const libraryChoice = choice(library.body.data as Suggestion);
+      expect(library.body.data.candidates).toHaveLength(1);
+      await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, libraryChoice).expect(409);
+      await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie,
+        { ...libraryChoice, manual: true, expectedRevision: 999 }).expect(409);
+      await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, { ...libraryChoice, manual: true }).expect(200);
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + first.product.id + '/image', first.cookie).expect(204);
+      await prisma.productTranslation.updateMany({ where: { productId: first.product.id, locale: 'en' }, data: { name } });
+
       const filesBefore = (await readdir(uploadDir)).sort();
       // Competing approvals of the same empty target: exactly one wins.
       const competing = await Promise.all([
@@ -601,7 +627,7 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       await staffPut(path(first.restaurant.id, '/CATEGORY/' + first.category.id), first.cookie, choice(categoryResult.body.data as Suggestion)).expect(200);
       expect(await prisma.product.count({ where: { restaurantId: { in: restaurantIds }, primaryImageAssetPath: image.assetPath } })).toBe(2);
 
-      const job = await prisma.menuImportJob.create({
+      const seedDraft = () => prisma.menuImportJob.create({
         data: {
           publicId: 'matching-import-' + randomUUID(), restaurantId: first.restaurant.id,
           targetMenuId: first.menu.id, createdByUserId: first.userId, status: 'READY_FOR_REVIEW',
@@ -621,6 +647,7 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
         },
         include: { categories: { include: { products: true } } },
       });
+      const job = await seedDraft();
       const draftCategory = job.categories[0];
       const draftProduct = draftCategory.products[0];
       const importPath = '/api/v1/restaurants/' + first.restaurant.id + '/menu-imports/' + job.publicId;
@@ -639,6 +666,85 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       const importedProductId = (await prisma.menuImportProduct.findUniqueOrThrow({ where: { id: draftProduct.id } })).createdProductId!;
       expect(await prisma.category.findUniqueOrThrow({ where: { id: importedCategoryId } })).toMatchObject({ imageAssetPath: image.assetPath });
       expect(await prisma.product.findUniqueOrThrow({ where: { id: importedProductId } })).toMatchObject({ primaryImageAssetPath: image.assetPath });
+      expect((await readdir(uploadDir)).sort()).toEqual(filesBefore);
+
+      // A second editable draft exercises private staged files, replacement,
+      // cleanup, stale choices and atomic adoption without copying files.
+      const uploadJob = await seedDraft();
+      const uploadCategory = uploadJob.categories[0];
+      const uploadProduct = uploadCategory.products[0];
+      const uploadBase = '/api/v1/restaurants/' + first.restaurant.id + '/menu-imports/' + uploadJob.publicId;
+      const uploadFile = (url: string, session: string, file: Awaited<ReturnType<typeof fixtureFile>>) =>
+        request(app.getHttpServer()).post(url).set('Origin', originStaff).set('Cookie', session)
+          .attach('image', file.buffer, { filename: file.originalname, contentType: file.mimetype });
+      const uploadRoute = (rowId: string) => uploadBase + '/images/' + rowId + '/upload';
+      const pickerRoute = (rowId: string) => uploadBase + '/images/' + rowId + '/picker';
+      const file = await fixtureFile();
+      await uploadFile(uploadRoute(randomUUID()), first.cookie, file).expect(404);
+      await uploadFile(uploadRoute(uploadProduct.id), cashier.cookie, file).expect(403);
+      await uploadFile(uploadRoute(uploadProduct.id).replace(first.restaurant.id, second.restaurant.id), second.cookie, file).expect(404);
+      expect((await readdir(uploadDir)).sort()).toEqual(filesBefore);
+      const firstUpload = (await uploadFile(uploadRoute(uploadProduct.id), first.cookie, file).expect(200)).body.data;
+      const stagedPath = (assetPath: string) => join(uploadDir, assetPath.slice('/media/'.length));
+      await access(stagedPath(firstUpload.assetPath));
+      await storage.deleteImage(firstUpload.assetPath);
+      await access(stagedPath(firstUpload.assetPath));
+      expect(await prisma.foodImageAsset.count({ where: { assetPath: firstUpload.assetPath } })).toBe(0);
+      const replacement = (await uploadFile(uploadRoute(uploadProduct.id), first.cookie, await fixtureFile()).expect(200)).body.data;
+      await expect(access(stagedPath(firstUpload.assetPath))).rejects.toMatchObject({ code: 'ENOENT' });
+      const categoryUpload = (await uploadFile(uploadRoute(uploadCategory.id), first.cookie, await fixtureFile()).expect(200)).body.data;
+      const draftView = await request(app.getHttpServer()).get(uploadBase + '/draft').set('Origin', originStaff).set('Cookie', first.cookie).expect(200);
+      expect(draftView.body.data.stagedUploads.map((row: {imageId:string}) => row.imageId).sort()).toEqual([replacement.imageId, categoryUpload.imageId].sort());
+      const asSelection = (row: {rowId:string;imageId:string;contextKey:string}) => ({
+        rowId: row.rowId, imageId: row.imageId, expectedRevision: 0, contextKey: row.contextKey, manual: true, upload: true,
+      });
+      await staffPost(uploadBase + '/approve', first.cookie, {
+        productStatus: 'ACTIVE', imageSelections: [asSelection(firstUpload)],
+      }).expect(409);
+      await request(app.getHttpServer()).patch(uploadBase + '/products/' + uploadProduct.id)
+        .set('Origin', originStaff).set('Cookie', first.cookie).send({ names: { en: 'Edited after upload' } }).expect(204);
+      await staffPost(uploadBase + '/approve', first.cookie, {
+        productStatus: 'ACTIVE', imageSelections: [asSelection(replacement), asSelection(categoryUpload)],
+      }).expect(409);
+      expect((await prisma.menuImportJob.findUniqueOrThrow({where:{id:uploadJob.id}})).status).toBe('READY_FOR_REVIEW');
+      const freshPicker = await staffPost(pickerRoute(uploadProduct.id), first.cookie, {mode:'LIBRARY'}).expect(200);
+      const reconfirmed = asSelection(freshPicker.body.data.stagedUpload);
+      expect(reconfirmed.imageId).toBe(replacement.imageId);
+      await staffPost(uploadBase + '/approve', first.cookie, {
+        productStatus: 'ACTIVE', imageSelections: [reconfirmed, asSelection(categoryUpload)],
+      }).expect(200);
+      const adoptedProduct = (await prisma.menuImportProduct.findUniqueOrThrow({where:{id:uploadProduct.id}})).createdProductId!;
+      const adoptedCategory = (await prisma.menuImportCategory.findUniqueOrThrow({where:{id:uploadCategory.id}})).createdCategoryId!;
+      expect((await prisma.product.findUniqueOrThrow({where:{id:adoptedProduct}})).primaryImageAssetPath).toBe(replacement.assetPath);
+      expect((await prisma.category.findUniqueOrThrow({where:{id:adoptedCategory}})).imageAssetPath).toBe(categoryUpload.assetPath);
+      expect(await prisma.menuImportImageUpload.count({where:{jobId:uploadJob.id}})).toBe(0);
+      await access(stagedPath(replacement.assetPath));
+      await access(stagedPath(categoryUpload.assetPath));
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + adoptedProduct + '/image', first.cookie).expect(204);
+      await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/categories/' + adoptedCategory + '/image', first.cookie).expect(204);
+      await expect(access(stagedPath(replacement.assetPath))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(access(stagedPath(categoryUpload.assetPath))).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const discardJob = await seedDraft();
+      const discardBase = uploadBase.replace(uploadJob.publicId, discardJob.publicId);
+      const discardRow = discardJob.categories[0].products[0].id;
+      const discardUploadRoute = discardBase + '/images/' + discardRow + '/upload';
+      const expires = (await uploadFile(discardUploadRoute, first.cookie, await fixtureFile()).expect(200)).body.data;
+      await prisma.menuImportImageUpload.update({where:{id:expires.imageId},data:{expiresAt:new Date(0)}});
+      await app.get(MenuImportImageUploadsService).cleanup(discardJob.id);
+      await expect(access(stagedPath(expires.assetPath))).rejects.toMatchObject({code:'ENOENT'});
+      await staffPost(discardBase + '/approve', first.cookie, {productStatus:'ACTIVE',imageSelections:[asSelection(expires)]}).expect(409);
+      const discarded = (await uploadFile(discardUploadRoute, first.cookie, await fixtureFile()).expect(200)).body.data;
+      await staffPost(discardBase + '/discard', first.cookie, {}).expect(204);
+      await expect(access(stagedPath(discarded.assetPath))).rejects.toMatchObject({code:'ENOENT'});
+      expect(await prisma.menuImportImageUpload.count({where:{jobId:discardJob.id}})).toBe(0);
+
+      const noImageJob = await seedDraft();
+      const noImageBase = uploadBase.replace(uploadJob.publicId, noImageJob.publicId);
+      const unused = (await uploadFile(noImageBase + '/images/' + noImageJob.categories[0].id + '/upload', first.cookie, await fixtureFile()).expect(200)).body.data;
+      await staffPost(noImageBase + '/approve', first.cookie, {productStatus:'ACTIVE'}).expect(200);
+      await expect(access(stagedPath(unused.assetPath))).rejects.toMatchObject({code:'ENOENT'});
+      expect(await prisma.menuImportImageUpload.count({where:{jobId:noImageJob.id}})).toBe(0);
       expect((await readdir(uploadDir)).sort()).toEqual(filesBefore);
 
       await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + first.product.id + '/image', first.cookie).expect(204);
@@ -682,6 +788,9 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       const racedProduct = await prisma.product.findUniqueOrThrow({ where: { id: first.product.id } });
       expect(racedProduct.primaryImageAssetPath).toBe(racingAssignment.status === 200 ? image.assetPath : null);
       await staffDelete('/api/v1/restaurants/' + first.restaurant.id + '/products/' + first.product.id + '/image', first.cookie).expect(204);
+      const archivedLibrary = await staffPost(path(first.restaurant.id, '/picker'), first.cookie,
+        { ...query, picker:{mode:'LIBRARY', search:name} }).expect(200);
+      expect(archivedLibrary.body.data.candidates.some((candidate:Candidate) => candidate.imageId === image.id)).toBe(false);
       const archived = await staffPost(path(first.restaurant.id), first.cookie, query).expect(200);
       expect((archived.body.data as Suggestion).candidates.some((candidate) => candidate.imageId === image.id)).toBe(false);
       await staffPut(path(first.restaurant.id, '/PRODUCT/' + first.product.id), first.cookie, picked).expect(409);
@@ -703,6 +812,7 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
       await expect(access(join(uploadDir, image.assetPath.slice('/media/'.length)))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       for (const restaurantId of restaurantIds) {
+        await prisma.menuImportImageUpload.deleteMany({ where: { job: { restaurantId } } });
         await prisma.menuImportJob.deleteMany({ where: { restaurantId } });
         await prisma.productTranslation.deleteMany({ where: { product: { restaurantId } } });
         await prisma.product.deleteMany({ where: { restaurantId } });
@@ -721,7 +831,7 @@ describeSandbox('Food image taxonomy HTTP lifecycle (real PostgreSQL)', () => {
         await prisma.user.delete({ where: { id: userId } });
       }
     }
-  }, 60_000);
+  }, 120_000);
 
   it('ordinary media cleanup retains a library file in every lifecycle state', async () => {
     const a = await fixture();
