@@ -14,6 +14,7 @@ import type {
   MenuImportSourceType,
   MenuImportStatus,
 } from '../generated/prisma/client';
+import type { FoodImagePickerDto } from '../menu/food-image-picker.dto';
 import { FoodImageMatchingService, type ImageMatchRow, type ImageSelection } from '../menu/food-image-matching.service';
 import { EntitlementsService } from '../entitlements/entitlements.service';
 import { featureNotAvailableException } from '../entitlements/feature-not-available';
@@ -549,6 +550,13 @@ export class MenuImportService {
   async suggestImages(restaurantId: string, publicId: string) {
     const view = await this.getDraft(restaurantId, publicId);
     return this.imageMatching.suggestRows(await this.imageMatchRows(this.prisma, restaurantId, view));
+  }
+
+  async imagePicker(restaurantId: string, publicId: string, rowId: string, query: FoodImagePickerDto) {
+    const view = await this.getDraft(restaurantId, publicId);
+    const row = (await this.imageMatchRows(this.prisma, restaurantId, view)).find(candidate => candidate.rowId === rowId);
+    if (!row) throw new NotFoundException({ error: { code: 'MENU_IMAGE_TARGET_NOT_FOUND', message: 'Menu item not found.' } });
+    return this.imageMatching.picker(row.context, query);
   }
 
   private async imageMatchRows(

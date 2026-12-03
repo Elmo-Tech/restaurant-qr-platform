@@ -36,6 +36,7 @@ import type { RestaurantAuthorizedRequest } from '../auth/guard/restaurant-autho
 import { CsrfGuard } from '../auth/csrf/csrf.guard';
 import { PERMISSIONS } from '../auth/permission/permission';
 import { RequirePermission } from '../auth/permission/require-permission.decorator';
+import { FoodImagePickerDto } from '../menu/food-image-picker.dto';
 import { MAX_IMAGE_MATCH_ROWS } from '../menu/food-image-matching.service';
 import { MenuImportFeatureGuard } from './menu-import-feature.guard';
 import { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_FILES } from './menu-import-file';
@@ -100,6 +101,10 @@ class DraftImageSelectionDto {
   @IsString()
   @Matches(/^[a-f0-9]{64}$/)
   contextKey!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  manual?: boolean;
 }
 
 class ApproveImportDto {
@@ -256,6 +261,19 @@ export class MenuImportController {
     @Req() request: RestaurantAuthorizedRequest,
   ) {
     return { data: await this.service.suggestImages(request.restaurantAccess.restaurantId, importId) };
+  }
+
+  @Post(':importId/images/:rowId/picker')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(...WRITE_GUARDS, MenuImportFeatureGuard)
+  @RequirePermission(PERMISSIONS.MENU_MANAGE)
+  async imagePicker(
+    @Param('importId') importId: string,
+    @Param('rowId') rowId: string,
+    @Body() dto: FoodImagePickerDto,
+    @Req() request: RestaurantAuthorizedRequest,
+  ) {
+    return { data: await this.service.imagePicker(request.restaurantAccess.restaurantId, importId, rowId, dto) };
   }
 
   @Post(':importId/approve')
