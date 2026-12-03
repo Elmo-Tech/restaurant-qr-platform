@@ -100,6 +100,80 @@ export interface OnboardingDetails {
   restaurant: RestaurantDraft;
   owner: OwnerDraft;
   acquisition: AcquisitionDraft | null;
+  /** Onboarding V2: additional branches and operational settings (the primary branch stays in `restaurant`). */
+  operations: OperationsDraft;
+}
+
+/** Opening hours as the Staff hours form submits them: HH:MM strings per weekday (0 = Sunday … 6 = Saturday). */
+export interface OperationsHours {
+  mode: "ALWAYS_OPEN" | "SCHEDULE";
+  days: { day: number; intervals: { opens: string; closes: string }[] }[];
+}
+export interface OperationsBranch {
+  /** Client-generated stable id of the draft row. */
+  key: string;
+  name: string | null;
+  address: string | null;
+  phone: string | null;
+  /** null = the restaurant timezone. */
+  timezone: string | null;
+  /** null = always open. */
+  hours: OperationsHours | null;
+}
+export interface OperationsOrdering {
+  destination: "DASHBOARD" | "WHATSAPP" | null;
+  pickupEnabled: boolean | null;
+  deliveryEnabled: boolean | null;
+  tableOrderingEnabled: boolean | null;
+}
+export interface OperationsDraft {
+  branches: OperationsBranch[];
+  primaryHours: OperationsHours | null;
+  ordering: OperationsOrdering;
+}
+/** A PATCH of `details.operations`: branches / primaryHours are replaced as a whole, ordering is merged. */
+export interface OperationsPatch {
+  branches?: OperationsBranch[];
+  primaryHours?: OperationsHours | null;
+  ordering?: Partial<OperationsOrdering>;
+}
+
+export type OperationsProblemCode =
+  | "OPS_BRANCH_LIMIT_EXCEEDED"
+  | "OPS_BRANCH_NAME_INVALID"
+  | "OPS_BRANCH_ADDRESS_TOO_LONG"
+  | "OPS_BRANCH_PHONE_INVALID"
+  | "OPS_BRANCH_TIMEZONE_INVALID"
+  | "OPS_BRANCH_HOURS_INVALID"
+  | "OPS_BRANCH_HOURS_SCHEDULE_EMPTY"
+  | "OPS_PRIMARY_HOURS_INVALID"
+  | "OPS_PRIMARY_HOURS_SCHEDULE_EMPTY"
+  | "OPS_WHATSAPP_NUMBER_REQUIRED";
+export interface OperationsProblem {
+  code: OperationsProblemCode;
+  /** The draft row's `key` for a per-branch problem. */
+  branch?: string;
+}
+
+/** The server's ordering decision for the chosen package (authoritative; the console only displays it). */
+export interface OrderingDecision {
+  entitlements: { dashboard: boolean; whatsapp: boolean; table: boolean };
+  whatsappNumber: "VALID" | "MISSING" | "INVALID";
+  routing: "DASHBOARD" | "WHATSAPP" | "NONE";
+  choiceAvailable: boolean;
+  whatsappChoiceBlocked: boolean;
+  switches: {
+    whatsappOrderingEnabled: boolean;
+    pickupEnabled: boolean | null;
+    deliveryEnabled: boolean | null;
+    tableOrderingEnabled: boolean | null;
+  };
+  effective: { whatsapp: boolean; dashboardOrders: boolean; pickup: boolean; delivery: boolean; table: boolean };
+  warnings: ("WHATSAPP_NUMBER_MISSING" | "WHATSAPP_NUMBER_INVALID" | "NO_ORDER_DESTINATION")[];
+}
+export interface OperationsView {
+  limits: { maxAdditionalBranches: number; source: "PLATFORM_CAP" };
+  ordering: { state: "READY" | "PACKAGE_REQUIRED" | "PACKAGE_NOT_AVAILABLE"; decision: OrderingDecision | null };
 }
 
 export interface ModeConfig {
@@ -194,7 +268,9 @@ export interface OnboardingCase {
   details: OnboardingDetails;
   modeConfig: ModeConfig;
   completedSteps: OnboardingStep[];
-  problems: { customer: CustomerProblem[]; mode: ModeProblem[]; menu: string[] };
+  problems: { customer: CustomerProblem[]; mode: ModeProblem[]; menu: string[]; operations?: OperationsProblem[] };
+  /** Onboarding V2: ordering preview and branch limits; null for a DEMO. */
+  operations?: OperationsView | null;
   menuDraft: OnboardingMenuDraft | null;
   /** Non-blocking language notes for the draft (null when there is no draft). */
   menuLanguageNotes: { ignoredLocales: string[]; fallbackCount: number } | null;
@@ -302,6 +378,7 @@ export interface OnboardingPatch {
     restaurant?: Partial<RestaurantDraft>;
     owner?: Partial<OwnerDraft>;
     acquisition?: AcquisitionDraft | null;
+    operations?: OperationsPatch;
   };
   modeConfig?: Partial<ModeConfig>;
   mode?: OnboardingMode | null;

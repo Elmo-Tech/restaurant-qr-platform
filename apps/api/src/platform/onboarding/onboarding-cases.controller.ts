@@ -295,6 +295,7 @@ function unwrap<T>(result: CaseOutcome<T>): { data: T } {
               ...result.problems.customer,
               ...result.problems.mode,
               ...(result.problems.menu ?? []),
+              ...(result.problems.operations ?? []).map((p) => p.code),
             ],
             details: result.problems,
           },

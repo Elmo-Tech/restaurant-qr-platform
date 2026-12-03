@@ -5,6 +5,7 @@ import { OnboardingMenuImportService } from './onboarding/onboarding-menu-import
 import { OnboardingMenuWriterService } from './onboarding/onboarding-menu-writer.service';
 import { OnboardingHandoffLinksService } from './onboarding/onboarding-handoff-links.service';
 import { OnboardingProvisioningService } from './onboarding/onboarding-provisioning.service';
+import { OnboardingOperationsService } from './onboarding/onboarding-operations.service';
 import { AuthModule } from '../auth/auth.module';
 import { DatabaseModule } from '../database/database.module';
 import { StorageModule } from '../storage/storage.module';
@@ -93,6 +94,7 @@ import { PlatformController } from './platform.controller';
     OnboardingMenuImportService,
     OnboardingMenuWriterService,
     OnboardingProvisioningService,
+    OnboardingOperationsService,
     OnboardingHandoffLinksService,
   ],
   // the restaurant-facing "My subscription" module records its requests in the same audit log

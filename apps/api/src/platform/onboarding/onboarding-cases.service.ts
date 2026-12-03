@@ -53,6 +53,11 @@ import {
   describeMenuLanguages,
   type MenuLanguageNotes,
 } from './onboarding-menu-locales';
+import {
+  OnboardingOperationsService,
+  type OperationsView,
+} from './onboarding-operations.service';
+import type { OperationsProblem } from './onboarding-operations';
 import { PlatformLeadsService } from '../leads/platform-leads.service';
 import {
   OnboardingHandoffLinksService,
@@ -108,7 +113,11 @@ export interface OnboardingCaseView {
     customer: CustomerProblem[];
     mode: ModeProblem[];
     menu: string[];
+    /** Onboarding V2 branches / ordering step; present only when something is wrong (never for a DEMO). */
+    operations?: OperationsProblem[];
   };
+  /** Onboarding V2: ordering preview and branch limits (null for a DEMO). */
+  operations: OperationsView | null;
   menuDraft: OnboardingMenuDraft | null;
   /** Non-blocking: languages in the draft the restaurant does not use, and default names filled as written. */
   menuLanguageNotes: MenuLanguageNotes | null;
@@ -211,6 +220,7 @@ export type CaseOutcome<T> =
         customer: CustomerProblem[];
         mode: ModeProblem[];
         menu?: string[];
+        operations?: OperationsProblem[];
       };
     };
 
@@ -354,6 +364,7 @@ export class OnboardingCasesService {
     private readonly trialSettings: PlatformTrialSettingsService,
     private readonly links: OnboardingHandoffLinksService,
     private readonly leads: PlatformLeadsService,
+    private readonly operations: OnboardingOperationsService,
   ) {}
 
   async list(input: {
@@ -676,6 +687,22 @@ export class OnboardingCasesService {
             outcome: 'incomplete',
             problems: { customer: evaluation.customer, mode: evaluation.mode },
           };
+    }
+    // Prepared branches / ordering choices that are wrong are refused here too (an empty draft never blocks).
+    const prepared = await this.operations.assess(
+      row.mode,
+      readModeConfig(row.modeConfig),
+      details,
+    );
+    if (prepared.problems.length > 0) {
+      return {
+        outcome: 'incomplete',
+        problems: {
+          customer: evaluation.customer,
+          mode: evaluation.mode,
+          operations: prepared.problems,
+        },
+      };
     }
     // The package was ACTIVE when evaluated; the guarded write re-checks it in the same statement, so a package
     // archived between the evaluation and this write cannot slip through (A-D3, PO 2026-11-22).
@@ -1271,6 +1298,11 @@ export class OnboardingCasesService {
     const modeConfig = readModeConfig(row.modeConfig);
     const evaluation = await this.evaluate(row.mode, modeConfig, details);
     const menu = menuProblemsForCase(row, details);
+    const prepared = await this.operations.assess(
+      row.mode,
+      modeConfig,
+      details,
+    );
     const ready = row.status === 'READY' || row.status === 'DELIVERED';
     const demoHistory = this.demoHistoryOf(row);
     const demoExpiresAt = row.demo?.demoExpiresAt ?? null;
@@ -1288,7 +1320,16 @@ export class OnboardingCasesService {
           : []),
         ...handoffSteps(row.status),
       ],
-      problems: { customer: evaluation.customer, mode: evaluation.mode, menu },
+      problems: {
+        customer: evaluation.customer,
+        mode: evaluation.mode,
+        menu,
+        // Additive: absent while nothing is wrong, so every pre-V2 reader / assertion sees the shape it always saw.
+        ...(prepared.problems.length > 0
+          ? { operations: prepared.problems }
+          : {}),
+      },
+      operations: prepared.view,
       menuDraft: readCaseMenu(row),
       menuLanguageNotes: this.languageNotes(row, details),
       menuProvenance:
