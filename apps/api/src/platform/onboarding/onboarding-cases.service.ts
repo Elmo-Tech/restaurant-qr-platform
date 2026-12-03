@@ -58,6 +58,8 @@ import {
   type OperationsView,
 } from './onboarding-operations.service';
 import type { OperationsProblem } from './onboarding-operations';
+import { OnboardingMenuImagesService } from './onboarding-menu-images.service';
+import { assignDraftKeys } from './onboarding-menu-workspace';
 import { PlatformLeadsService } from '../leads/platform-leads.service';
 import {
   OnboardingHandoffLinksService,
@@ -253,6 +255,8 @@ export interface CasePatch {
   details?: unknown;
   modeConfig?: unknown;
   menuDraft?: unknown;
+  /** Draft-local keys whose existing image the operator explicitly confirmed to replace. */
+  confirmImageReplacements?: string[];
   mode?: OnboardingModeKey | null;
 }
 
@@ -365,6 +369,7 @@ export class OnboardingCasesService {
     private readonly links: OnboardingHandoffLinksService,
     private readonly leads: PlatformLeadsService,
     private readonly operations: OnboardingOperationsService,
+    private readonly menuImages: OnboardingMenuImagesService,
   ) {}
 
   async list(input: {
@@ -549,6 +554,7 @@ export class OnboardingCasesService {
     let details = readDetails(row.details);
     let modeConfig = readModeConfig(row.modeConfig);
     let menuDraft = row.menuDraft;
+    let keyedDraft: OnboardingMenuDraft | null = null;
     const menuEdited = patch.menuDraft !== undefined;
     const problems: string[] = [];
     if (patch.details !== undefined) {
@@ -573,11 +579,13 @@ export class OnboardingCasesService {
         };
       }
       const result = sanitizeOnboardingMenuDraft(patch.menuDraft);
-      if (result.ok) menuDraft = result.value;
-      else problems.push(...result.problems);
+      // Stable draft-local identities are stored from the first save on.
+      if (result.ok) {
+        keyedDraft = assignDraftKeys(result.value);
+        menuDraft = keyedDraft;
+      } else problems.push(...result.problems);
     }
     if (problems.length > 0) return { outcome: 'invalidInput', problems };
-
     const mode = patch.mode === undefined ? row.mode : patch.mode;
     // Choosing a trial prefills the global default length (DEC-056). The default package is only shown as a
     // recommendation and a mode change clears the package unless this PATCH supplies one (PO 2026-11-22).
@@ -643,6 +651,18 @@ export class OnboardingCasesService {
           revision: { increment: 1 },
         },
       });
+      if (result.count === 1 && menuEdited && keyedDraft) {
+        // The guarded update holds the case lock shared by image deletion and cleanup.
+        // Rejecting a reference rolls back both the draft and expiry changes.
+        const saved = sanitizeOnboardingMenuDraft(row.menuDraft);
+        await this.menuImages.checkDraft(
+          tx,
+          id,
+          keyedDraft,
+          saved.ok ? saved.value : null,
+          patch.confirmImageReplacements ?? [],
+        );
+      }
       if (result.count === 1 && revokeForDemo) {
         await this.audit.record(
           {

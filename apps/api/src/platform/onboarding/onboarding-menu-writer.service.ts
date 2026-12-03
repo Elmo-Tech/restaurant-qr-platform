@@ -7,6 +7,7 @@ import { createProductPublicId } from '../../menu/product-public-id';
 import { PlatformAuditService } from '../platform-audit.service';
 import type { PlatformAdminPrincipal } from '../platform-auth.service';
 import { isUuid } from './onboarding-details';
+import { OnboardingMenuImagesService } from './onboarding-menu-images.service';
 import {
   describeMenuLanguages,
   resolveTranslations,
@@ -24,6 +25,7 @@ type PublishRefusalCode =
   | 'ONBOARDING_RESTAURANT_NOT_ELIGIBLE'
   | 'PACKAGE_NOT_AVAILABLE'
   | 'ONBOARDING_MENU_INCOMPLETE'
+  | 'ONBOARDING_MENU_IMAGE_UNAVAILABLE'
   | 'ONBOARDING_IMPORT_EXPIRED'
   | 'ONBOARDING_IMPORT_REVIEW_REQUIRED'
   | 'ONBOARDING_IMPORT_GRANT_REQUIRED'
@@ -47,6 +49,7 @@ export class OnboardingMenuWriterService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: PlatformAuditService,
+    private readonly images: OnboardingMenuImagesService,
   ) {}
 
   async publish(
@@ -58,6 +61,28 @@ export class OnboardingMenuWriterService {
       return refuse('ONBOARDING_PROVISIONING_KEY_CONFLICT');
     }
 
+    // Tenant copies of staged images are written before the database rows; a failed publication removes them again
+    // (ownership-checked, so a path that did commit is retained).
+    const promoted: string[] = [];
+    let result: OnboardingMenuPublishResult;
+    try {
+      result = await this.publishLocked(admin, input, promoted);
+    } catch (error) {
+      await this.images.discardPromoted(promoted);
+      throw error;
+    }
+    // The tenant copies are authoritative now; the case's staged bytes are no longer needed (the sweep retries).
+    if (result.outcome === 'published') {
+      await this.images.purgeCase(input.caseId).catch(() => undefined);
+    }
+    return result;
+  }
+
+  private publishLocked(
+    admin: PlatformAdminPrincipal,
+    input: { caseId: string; provisioningKey: string },
+    promoted: string[],
+  ): Promise<OnboardingMenuPublishResult> {
     // This lock belongs to the writer transaction, never to the orchestrating caller.
     return this.prisma.$transaction(
       async (tx) => {
@@ -177,12 +202,14 @@ export class OnboardingMenuWriterService {
           defaultLocale: restaurant.defaultLocale,
           activeLocales: locales.map(({ locale }) => locale),
         };
-        const counts = await this.insertMenuGraph(
-          tx,
-          restaurant,
-          draft.value,
-          menuLocales,
-        );
+        const images = await this.images.resolveForPublish(tx, row.id, draft.value);
+        if (!images.ok)
+          return refuse('ONBOARDING_MENU_IMAGE_UNAVAILABLE', images.problems);
+        const tenantPaths = await this.images.promote(images.staged, promoted);
+        const counts = await this.insertMenuGraph(tx, restaurant, draft.value, menuLocales, {
+          staged: tenantPaths,
+          library: images.library,
+        });
         const languages = describeMenuLanguages(draft.value, menuLocales);
         await tx.onboardingCase.update({
           where: { id: row.id },
@@ -211,7 +238,7 @@ export class OnboardingMenuWriterService {
         );
         return { outcome: 'published' };
       },
-      { timeout: 15_000 },
+      { timeout: 45_000 },
     );
   }
 
@@ -220,12 +247,32 @@ export class OnboardingMenuWriterService {
     restaurant: { id: string; defaultLocale: string },
     draft: OnboardingMenuDraft,
     menuLocales: { defaultLocale: string; activeLocales: readonly string[] },
+    images: {
+      staged: Map<string, string>;
+      library: Map<string, { assetPath: string; revision: number }>;
+    },
   ) {
     const restaurantId = restaurant.id;
-    // Publish only the restaurant's active languages without relabeling text. Validation requires a default name.
     const published = <T extends { locale: string; name: string }>(
       entries: readonly T[],
     ) => resolveTranslations(entries, menuLocales).entries;
+    const libraryProducts = new Map<
+      string,
+      { assetPath: string; revision: number; ids: string[] }
+    >();
+    const libraryCategories = new Map<
+      string,
+      { assetPath: string; revision: number; ids: string[] }
+    >();
+    const useLibrary = (
+      groups: typeof libraryProducts,
+      library: { assetPath: string; revision: number },
+      id: string,
+    ) => {
+      const group = groups.get(library.assetPath) ?? { ...library, ids: [] };
+      group.ids.push(id);
+      groups.set(library.assetPath, group);
+    };
     const menus: Prisma.MenuCreateManyInput[] = [];
     const menuTranslations: Prisma.MenuTranslationCreateManyInput[] = [];
     const categories: Prisma.CategoryCreateManyInput[] = [];
@@ -270,12 +317,17 @@ export class OnboardingMenuWriterService {
       );
       menu.categories.forEach((category, categoryOrder) => {
         const categoryId = randomUUID();
+        const categorySlot = `menus[${menuOrder}].categories[${categoryOrder}]`;
+        const categoryLibrary = images.library.get(categorySlot);
+        if (categoryLibrary)
+          useLibrary(libraryCategories, categoryLibrary, categoryId);
         categories.push({
           id: categoryId,
           restaurantId,
           menuId,
           status: 'ACTIVE',
           displayOrder: categoryOrder,
+          imageAssetPath: images.staged.get(categorySlot),
         });
         categoryTranslations.push(
           ...published(category.translations).map(
@@ -289,6 +341,10 @@ export class OnboardingMenuWriterService {
         );
         category.products.forEach((product, productOrder) => {
           const productId = randomUUID();
+          const productSlot = `menus[${menuOrder}].categories[${categoryOrder}].products[${productOrder}]`;
+          const productLibrary = images.library.get(productSlot);
+          if (productLibrary)
+            useLibrary(libraryProducts, productLibrary, productId);
           // DEC-041: basePrice represents the cheapest ACTIVE size, not an adjustment or a nominal base price.
           const sizes = product.variants.map(
             (size) => new Prisma.Decimal(size.price),
@@ -308,6 +364,7 @@ export class OnboardingMenuWriterService {
             displayOrder: productOrder,
             allowCustomerNotes: false,
             featured: false,
+            primaryImageAssetPath: images.staged.get(productSlot),
           });
           productTranslations.push(
             ...published(product.translations).map(
@@ -389,6 +446,22 @@ export class OnboardingMenuWriterService {
     await tx.category.createMany({ data: categories });
     await tx.categoryTranslation.createMany({ data: categoryTranslations });
     await tx.product.createMany({ data: products });
+    // The shared-path guard authorizes exactly one library path:revision per transaction setting, so each
+    // distinct library image is assigned in its own statement (after its owner row was share-locked above).
+    for (const group of libraryCategories.values()) {
+      await this.authorizeLibraryPath(tx, group);
+      await tx.category.updateMany({
+        where: { id: { in: group.ids }, restaurantId },
+        data: { imageAssetPath: group.assetPath },
+      });
+    }
+    for (const group of libraryProducts.values()) {
+      await this.authorizeLibraryPath(tx, group);
+      await tx.product.updateMany({
+        where: { id: { in: group.ids }, restaurantId },
+        data: { primaryImageAssetPath: group.assetPath },
+      });
+    }
     await tx.productTranslation.createMany({ data: productTranslations });
     if (variants.length) {
       await tx.productVariant.createMany({ data: variants });
@@ -411,6 +484,17 @@ export class OnboardingMenuWriterService {
       variants: variants.length,
       modifierGroups: groups.length,
       modifierOptions: options.length,
+      // Only present when the draft carried images (counts only, never a path).
+      ...(images.staged.size + images.library.size
+        ? { images: images.staged.size + images.library.size }
+        : {}),
     };
+  }
+
+  private async authorizeLibraryPath(
+    tx: Prisma.TransactionClient,
+    image: { assetPath: string; revision: number },
+  ) {
+    await tx.$queryRaw`SELECT set_config('wayta.food_library_assignment', ${image.assetPath + ':' + image.revision}, true)`;
   }
 }

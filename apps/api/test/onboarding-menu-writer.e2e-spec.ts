@@ -1,4 +1,5 @@
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
+import { createMenuImagesHarness } from './support/onboarding-menu-images-harness';
 import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../src/database/prisma.service';
@@ -61,7 +62,11 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
     );
     await assertSandboxIdentity(prisma);
     audit = new PlatformAuditService(prisma);
-    writer = new OnboardingMenuWriterService(prisma, audit);
+    writer = new OnboardingMenuWriterService(
+      prisma,
+      audit,
+      createMenuImagesHarness(prisma, audit).images,
+    );
     const email = `menu-writer-${randomUUID()}@example.test`;
     const row = await prisma.platformAdmin.create({
       data: {

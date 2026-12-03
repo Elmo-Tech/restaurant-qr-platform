@@ -1,0 +1,147 @@
+import { Injectable } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  ImageStorageService,
+  MAX_IMAGE_BYTES,
+  MEDIA_PUBLIC_PATH_PREFIX,
+} from '../../storage/image-storage.service';
+
+/** A dot-directory: the public `/media` static route (default `dotfiles: ignore`) never serves it. */
+export const STAGING_DIRECTORY = '.onboarding-staging';
+
+const EXTENSION: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+const STAGED_FILE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/;
+
+export type StagedFileIdentity = {
+  id: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+};
+
+/**
+ * The only code that touches the private onboarding staging directory. Every file name is built from a
+ * server-generated UUID and a whitelisted extension; nothing client-supplied ever reaches the filesystem.
+ */
+@Injectable()
+export class OnboardingMenuImageStorage {
+  constructor(private readonly images: ImageStorageService) {}
+
+  private directory() {
+    return join(this.images.getUploadDir(), STAGING_DIRECTORY);
+  }
+
+  fileName(id: string, mimeType: string): string | null {
+    const extension = EXTENSION[mimeType];
+    const name = extension ? `${id}.${extension}` : '';
+    return STAGED_FILE.test(name) ? name : null;
+  }
+
+  async write(id: string, mimeType: string, buffer: Buffer): Promise<void> {
+    const name = this.fileName(id, mimeType);
+    if (!name) throw new Error('Unsupported staged image identity.');
+    await mkdir(this.directory(), { recursive: true });
+    await writeFile(join(this.directory(), name), buffer, { flag: 'wx' });
+  }
+
+  /** Reads at most MAX_IMAGE_BYTES; a missing, linked or oversized file reads as null. */
+  async read(id: string, mimeType: string): Promise<Buffer | null> {
+    const name = this.fileName(id, mimeType);
+    if (!name) return null;
+    try {
+      const handle = await open(
+        join(this.directory(), name),
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+      );
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size < 1 || info.size > MAX_IMAGE_BYTES)
+          return null;
+        const buffer = Buffer.alloc(info.size);
+        const { bytesRead } = await handle.read(buffer, 0, info.size, 0);
+        return bytesRead === info.size ? buffer : null;
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  async verify(image: StagedFileIdentity): Promise<boolean> {
+    const buffer = await this.read(image.id, image.mimeType);
+    return (
+      !!buffer &&
+      buffer.length === image.sizeBytes &&
+      createHash('sha256').update(buffer).digest('hex') === image.sha256
+    );
+  }
+
+  async remove(id: string, mimeType: string): Promise<void> {
+    const name = this.fileName(id, mimeType);
+    if (name) await this.removeFile(name);
+  }
+
+  async removeFile(name: string): Promise<void> {
+    if (!STAGED_FILE.test(name)) return;
+    try {
+      await unlink(join(this.directory(), name));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+
+  /**
+   * Copies the staged bytes to the tenant media location under the staged id, the same `/media/<uuid>.<ext>`
+   * convention Staff uploads use. Deterministic: a retry after an interrupted publication overwrites the same
+   * file, so it never produces a second copy.
+   */
+  async promote(id: string, mimeType: string): Promise<string> {
+    const name = this.fileName(id, mimeType);
+    if (!name) throw new Error('Unsupported staged image identity.');
+    await copyFile(
+      join(this.directory(), name),
+      join(this.images.getUploadDir(), name),
+    );
+    return `${MEDIA_PUBLIC_PATH_PREFIX}${name}`;
+  }
+
+  async listFiles(): Promise<{ name: string; modifiedMs: number }[]> {
+    let names: string[];
+    try {
+      const root = await lstat(this.directory());
+      if (!root.isDirectory()) return [];
+      names = await readdir(this.directory());
+    } catch {
+      return [];
+    }
+    const files: { name: string; modifiedMs: number }[] = [];
+    for (const name of names) {
+      if (!STAGED_FILE.test(name)) continue;
+      try {
+        const info = await stat(join(this.directory(), name));
+        if (info.isFile()) files.push({ name, modifiedMs: info.mtimeMs });
+      } catch {
+        // Removed concurrently.
+      }
+    }
+    return files;
+  }
+}

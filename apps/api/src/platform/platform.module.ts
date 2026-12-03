@@ -2,6 +2,10 @@ import { Module } from '@nestjs/common';
 import { MenuImportModule } from '../menu-import/menu-import.module';
 import { PublicModule } from '../public/public.module';
 import { OnboardingMenuImportService } from './onboarding/onboarding-menu-import.service';
+import { OnboardingMenuImagesController } from './onboarding/onboarding-menu-images.controller';
+import { OnboardingMenuImagesService } from './onboarding/onboarding-menu-images.service';
+import { OnboardingMenuImageStorage } from './onboarding/onboarding-menu-image-storage';
+import { FoodImageMatchingModule } from '../menu/food-image-matching.module';
 import { OnboardingMenuWriterService } from './onboarding/onboarding-menu-writer.service';
 import { OnboardingHandoffLinksService } from './onboarding/onboarding-handoff-links.service';
 import { OnboardingProvisioningService } from './onboarding/onboarding-provisioning.service';
@@ -57,6 +61,7 @@ import { PlatformController } from './platform.controller';
     StorageModule,
     MenuImportModule,
     PublicModule,
+    FoodImageMatchingModule,
   ],
   controllers: [
     PlatformController,
@@ -68,6 +73,7 @@ import { PlatformController } from './platform.controller';
     PlatformRequestsController,
     PlatformLeadsController,
     OnboardingCasesController,
+    OnboardingMenuImagesController,
   ],
   providers: [
     PlatformAuthService,
@@ -93,6 +99,8 @@ import { PlatformController } from './platform.controller';
     OnboardingCasesService,
     OnboardingMenuImportService,
     OnboardingMenuWriterService,
+    OnboardingMenuImagesService,
+    OnboardingMenuImageStorage,
     OnboardingProvisioningService,
     OnboardingOperationsService,
     OnboardingHandoffLinksService,

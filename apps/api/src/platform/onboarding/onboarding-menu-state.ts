@@ -2,6 +2,7 @@ import type { OnboardingCase } from '../../generated/prisma/client';
 import { importGrantStatus } from './onboarding-import-grant';
 import { normalizePlatformLocale } from '../../restaurants/platform-locales';
 import type { OnboardingDetails } from './onboarding-details';
+import { assignDraftKeys } from './onboarding-menu-workspace';
 import {
   sanitizeOnboardingMenuDraft,
   validateOnboardingMenuDraft,
@@ -24,7 +25,8 @@ export function readCaseMenu(row: MenuCase, now = new Date()) {
   if (!row.menuDraft || (row.importExpiresAt && row.importExpiresAt <= now))
     return null;
   const draft = sanitizeOnboardingMenuDraft(row.menuDraft);
-  return draft.ok ? draft.value : null;
+  // Older stored drafts have no draft-local keys: derive them deterministically, without writing.
+  return draft.ok ? assignDraftKeys(draft.value) : null;
 }
 
 export function onboardingLocales(details: OnboardingDetails) {
