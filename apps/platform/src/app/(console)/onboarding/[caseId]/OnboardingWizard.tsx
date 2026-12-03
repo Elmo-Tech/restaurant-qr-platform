@@ -27,6 +27,7 @@ import {
   type OnboardingMode,
   type OnboardingPatch,
   type OnboardingStep,
+  type OperationsPatch,
   type OwnerDraft,
   type RestaurantDraft,
 } from "@/lib/api/onboarding";
@@ -44,6 +45,7 @@ import {
   stepsForMode,
   visibleStep,
 } from "@/lib/onboarding-steps";
+import { applyOperationsPatch, mergeOperationsPatch } from "@/lib/onboarding-operations";
 import { cn } from "@/lib/utils";
 import { OnboardingStatusBadge } from "../shared";
 import { CustomerStep, type CustomerField } from "./CustomerStep";
@@ -66,6 +68,7 @@ interface Pending {
   mode?: OnboardingMode | null;
   modeConfig: Partial<ModeConfig>;
   menuDraft?: OnboardingMenuDraft;
+  operations?: OperationsPatch;
 }
 const emptyPending = (): Pending => ({ restaurant: {}, owner: {}, modeConfig: {} });
 const hasPending = (p: Pending) =>
@@ -74,6 +77,7 @@ const hasPending = (p: Pending) =>
   p.acquisition !== undefined ||
   p.mode !== undefined ||
   p.menuDraft !== undefined ||
+  p.operations !== undefined ||
   Object.keys(p.modeConfig).length > 0;
 /** `later` wins over `earlier` (a failed save is put back under the edits made meanwhile). */
 const mergePending = (earlier: Pending, later: Pending): Pending => ({
@@ -83,6 +87,7 @@ const mergePending = (earlier: Pending, later: Pending): Pending => ({
   mode: later.mode !== undefined ? later.mode : earlier.mode,
   modeConfig: { ...earlier.modeConfig, ...later.modeConfig },
   menuDraft: later.menuDraft ?? earlier.menuDraft,
+  operations: mergeOperationsPatch(earlier.operations, later.operations),
 });
 
 /** Which field each step-1 problem belongs to. */
@@ -261,6 +266,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
       if (Object.keys(patch.restaurant).length > 0) details.restaurant = patch.restaurant;
       if (Object.keys(patch.owner).length > 0) details.owner = patch.owner;
       if (patch.acquisition !== undefined) details.acquisition = patch.acquisition;
+      if (patch.operations !== undefined) details.operations = patch.operations;
       if (Object.keys(details).length > 0) body.details = details;
       if (patch.mode !== undefined) body.mode = patch.mode;
       if (Object.keys(patch.modeConfig).length > 0) body.modeConfig = patch.modeConfig;
@@ -356,6 +362,16 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
     setForm((current) => (current ? { ...current, details: { ...current.details, acquisition: value } } : current));
     pendingRef.current = { ...pendingRef.current, acquisition: value };
     markPending("acquisition");
+    schedule();
+  };
+  const onOperations = (patch: OperationsPatch) => {
+    setForm((current) =>
+      current
+        ? { ...current, details: { ...current.details, operations: applyOperationsPatch(current.details.operations, patch) } }
+        : current,
+    );
+    pendingRef.current = { ...pendingRef.current, operations: mergeOperationsPatch(pendingRef.current.operations, patch) };
+    markPending("operations");
     schedule();
   };
   const onMode = (mode: OnboardingMode) => {
@@ -762,7 +778,12 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
             />
           ) : null}
           {current === "branding" ? <BrandingStep data={data} disabled={!editable || conflict} /> : null}
-          {current === "branches" ? <BranchesStep data={data} disabled={!editable || conflict} /> : null}
+          {current === "branches" ? (
+            <BranchesStep data={data} disabled={!editable || conflict} operations={form.details.operations}
+              restaurant={form.details.restaurant} problems={pendingFields.has("operations") ? [] : (data.problems.operations ?? [])}
+              pending={pendingFields.has("operations") || saveState === "saving"} onOperations={onOperations}
+              onOpenCustomerStep={() => goTo("customer")} onOpenModeStep={() => goTo("mode")} />
+          ) : null}
           {current === "menu" ? (
             <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={!editable || conflict}
               grantDisabled={conflict || !['REAL', 'TRIAL'].includes(data.mode ?? '') || !['DRAFT', 'READY_FOR_REVIEW', 'FAILED', 'PROVISIONING', 'MENU_SETUP'].includes(data.status)}
