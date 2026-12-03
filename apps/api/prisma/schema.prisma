@@ -1609,6 +1609,7 @@ model OnboardingCase {
   updatedBy  PlatformAdmin? @relation("OnboardingCaseUpdatedBy", fields: [updatedByAdminId], references: [id], onDelete: SetNull)
   assignedTo PlatformAdmin? @relation("OnboardingCaseAssignedTo", fields: [assignedAdminId], references: [id], onDelete: SetNull)
   archivedBy PlatformAdmin? @relation("OnboardingCaseArchivedBy", fields: [archivedByAdminId], references: [id], onDelete: SetNull)
+  menuImages OnboardingCaseMenuImage[]
 
   @@index([status, updatedAt])
   @@index([archivedAt, updatedAt])
@@ -1616,6 +1617,28 @@ model OnboardingCase {
   @@index([leadId])
   @@index([demoId])
   @@map("onboarding_cases")
+}
+
+// Operator-uploaded Product/Category image staged for ONE onboarding case (menu workspace). Bytes live in a private
+// staging directory (never under the public /media route); the draft stores only this row's id. Removed with the
+// case, on expiry, on cancel/delivery and by the orphan sweep.
+model OnboardingCaseMenuImage {
+  id                String   @id @default(uuid()) @db.Uuid
+  caseId            String   @map("case_id") @db.Uuid
+  mimeType          String   @map("mime_type") @db.VarChar(40)
+  sizeBytes         Int      @map("size_bytes")
+  width             Int
+  height            Int
+  sha256            String   @db.VarChar(64)
+  createdByAdminId  String?  @map("created_by_admin_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+  expiresAt         DateTime @map("expires_at") @db.Timestamptz
+
+  onboardingCase OnboardingCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([caseId])
+  @@index([expiresAt])
+  @@map("onboarding_case_menu_images")
 }
 
 // Manual suggestion rule (DEC-042): when `product` is in the Guest cart, suggest `suggestedProduct`.

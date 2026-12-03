@@ -19,21 +19,38 @@ type DraftModifierGroup = {
   maxSelections: number;
   options: DraftOption[];
 };
+/** Opaque reference only: never a path or URL. Publication re-validates it. */
+export type DraftImageRef =
+  | { source: 'STAGED'; imageId: string }
+  | { source: 'LIBRARY'; imageId: string; revision: number };
 type DraftProduct = {
+  /** Draft-local identity, unique per draft. Assigned on read when absent. */
+  key?: string;
+  image?: DraftImageRef;
   translations: TextTranslation[];
   price: string;
   variants: DraftVariant[];
   modifierGroups: DraftModifierGroup[];
 };
 type DraftCategory = {
+  key?: string;
+  image?: DraftImageRef;
   translations: TextTranslation[];
   products: DraftProduct[];
 };
 
 /** No IDs or persistence settings. Array order becomes display order; the first menu is primary. */
 export type OnboardingMenuDraft = {
-  menus: { translations: TextTranslation[]; categories: DraftCategory[] }[];
+  menus: {
+    key?: string;
+    translations: TextTranslation[];
+    categories: DraftCategory[];
+  }[];
 };
+
+export const DRAFT_KEY_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const ONBOARDING_MENU_LIMITS = {
   menus: 10,
@@ -64,6 +81,8 @@ export function sanitizeOnboardingMenuDraft(
   let categories = 0;
   let products = 0;
   let textBytes = 0;
+  const usedKeys = new Set<string>();
+  const stagedImages = new Set<string>();
 
   function object(
     value: unknown,
@@ -150,6 +169,58 @@ export function sanitizeOnboardingMenuDraft(
     return value;
   }
 
+  function keyOf(fields: Record<string, unknown>, at: string) {
+    if (fields.key === undefined || fields.key === null) return {};
+    if (
+      typeof fields.key !== 'string' ||
+      !DRAFT_KEY_PATTERN.test(fields.key) ||
+      usedKeys.has(fields.key)
+    ) {
+      throw new InvalidDraft(`${at}.key`);
+    }
+    usedKeys.add(fields.key);
+    return { key: fields.key };
+  }
+
+  function imageOf(fields: Record<string, unknown>, at: string) {
+    const value = fields.image;
+    if (value === undefined || value === null) return {};
+    const path = `${at}.image`;
+    const ref = object(value, path, ['source', 'imageId', 'revision']);
+    if (
+      (ref.source !== 'STAGED' && ref.source !== 'LIBRARY') ||
+      typeof ref.imageId !== 'string' ||
+      !UUID_PATTERN.test(ref.imageId)
+    ) {
+      throw new InvalidDraft(
+        ref.source === 'STAGED' || ref.source === 'LIBRARY'
+          ? `${path}.imageId`
+          : `${path}.source`,
+      );
+    }
+    const imageId = ref.imageId.toLowerCase();
+    if (ref.source === 'STAGED') {
+      if (Object.hasOwn(ref, 'revision')) {
+        throw new InvalidDraft(`${path}.revision`);
+      }
+      // A staged file becomes exactly one tenant file; reuse needs a second upload.
+      if (stagedImages.has(imageId)) throw new InvalidDraft(path);
+      stagedImages.add(imageId);
+      return { image: { source: 'STAGED', imageId } as const };
+    }
+    if (
+      typeof ref.revision !== 'number' ||
+      !Number.isInteger(ref.revision) ||
+      ref.revision < 0 ||
+      ref.revision > 2_147_483_647
+    ) {
+      throw new InvalidDraft(`${path}.revision`);
+    }
+    return {
+      image: { source: 'LIBRARY', imageId, revision: ref.revision } as const,
+    };
+  }
+
   function selections(value: unknown, path: string, minimum: number): number {
     if (
       typeof value !== 'number' ||
@@ -201,12 +272,16 @@ export function sanitizeOnboardingMenuDraft(
   function product(value: unknown, at: string): DraftProduct {
     if (++products > limits.products) throw new InvalidDraft('menuDraft');
     const fields = object(value, at, [
+      'key',
+      'image',
       'translations',
       'price',
       'variants',
       'modifierGroups',
     ]);
     return {
+      ...keyOf(fields, at),
+      ...imageOf(fields, at),
       translations: translations(
         fields.translations,
         `${at}.translations`,
@@ -230,8 +305,15 @@ export function sanitizeOnboardingMenuDraft(
 
   function category(value: unknown, at: string): DraftCategory {
     if (++categories > limits.categories) throw new InvalidDraft('menuDraft');
-    const fields = object(value, at, ['translations', 'products']);
+    const fields = object(value, at, [
+      'key',
+      'image',
+      'translations',
+      'products',
+    ]);
     return {
+      ...keyOf(fields, at),
+      ...imageOf(fields, at),
       translations: translations(
         fields.translations,
         `${at}.translations`,
@@ -249,8 +331,9 @@ export function sanitizeOnboardingMenuDraft(
   try {
     const root = object(input, 'menuDraft', ['menus']);
     const menus = list(root.menus, 'menus', limits.menus, (entry, at) => {
-      const fields = object(entry, at, ['translations', 'categories']);
+      const fields = object(entry, at, ['key', 'translations', 'categories']);
       return {
+        ...keyOf(fields, at),
         translations: translations(
           fields.translations,
           `${at}.translations`,

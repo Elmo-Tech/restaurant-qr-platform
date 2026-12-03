@@ -45,6 +45,8 @@ import {
   type RemovalRefusal,
 } from './onboarding-transitions';
 import { menuProblemsForCase, readCaseMenu } from './onboarding-menu-state';
+import { OnboardingMenuImagesService } from './onboarding-menu-images.service';
+import { assignDraftKeys } from './onboarding-menu-workspace';
 import { PlatformLeadsService } from '../leads/platform-leads.service';
 import {
   OnboardingHandoffLinksService,
@@ -233,6 +235,8 @@ export interface CasePatch {
   details?: unknown;
   modeConfig?: unknown;
   menuDraft?: unknown;
+  /** Draft-local keys whose existing image the operator explicitly confirmed to replace. */
+  confirmImageReplacements?: string[];
   mode?: OnboardingModeKey | null;
 }
 
@@ -344,6 +348,7 @@ export class OnboardingCasesService {
     private readonly trialSettings: PlatformTrialSettingsService,
     private readonly links: OnboardingHandoffLinksService,
     private readonly leads: PlatformLeadsService,
+    private readonly menuImages: OnboardingMenuImagesService,
   ) {}
 
   async list(input: {
@@ -528,6 +533,7 @@ export class OnboardingCasesService {
     let details = readDetails(row.details);
     let modeConfig = readModeConfig(row.modeConfig);
     let menuDraft = row.menuDraft;
+    let keyedDraft: OnboardingMenuDraft | null = null;
     const menuEdited = patch.menuDraft !== undefined;
     const problems: string[] = [];
     if (patch.details !== undefined) {
@@ -552,10 +558,23 @@ export class OnboardingCasesService {
         };
       }
       const result = sanitizeOnboardingMenuDraft(patch.menuDraft);
-      if (result.ok) menuDraft = result.value;
-      else problems.push(...result.problems);
+      // Stable draft-local identities are stored from the first save on.
+      if (result.ok) {
+        keyedDraft = assignDraftKeys(result.value);
+        menuDraft = keyedDraft;
+      } else problems.push(...result.problems);
     }
     if (problems.length > 0) return { outcome: 'invalidInput', problems };
+    if (menuEdited && keyedDraft) {
+      // Image references (staged / library) must hold for THIS case now; replacing an existing image is explicit.
+      const saved = sanitizeOnboardingMenuDraft(row.menuDraft);
+      await this.menuImages.checkDraft(
+        id,
+        keyedDraft,
+        saved.ok ? saved.value : null,
+        patch.confirmImageReplacements ?? [],
+      );
+    }
 
     const mode = patch.mode === undefined ? row.mode : patch.mode;
     // Choosing a trial prefills the global default length (DEC-056). The default package is only shown as a

@@ -183,6 +183,14 @@ class PatchBody extends RevisionBody {
   @IsOptional()
   @IsIn(ONBOARDING_MODES)
   mode?: OnboardingModeKey | null;
+
+  // Draft-local keys whose existing menu image the operator explicitly confirmed to replace.
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(40, { each: true })
+  confirmImageReplacements?: string[];
 }
 
 const NOT_FOUND = {
@@ -397,6 +405,7 @@ export class OnboardingCasesController {
         details: body.details,
         modeConfig: body.modeConfig,
         menuDraft: body.menuDraft,
+        confirmImageReplacements: body.confirmImageReplacements,
         mode: body.mode,
       }),
     );
