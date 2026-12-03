@@ -35,6 +35,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `states.spec.cjs` | No menu, no category, no products, no match, loading, API failure + Retry, offline. |
 | `safe-save.spec.cjs` | **Phase 6A-1**: concurrent availability is never reverted, PATCH carries only changed fields, no-op writes are not sent, the dirty indicator through every transition, failed / partial saves keep unsaved edits, duplicate submits and late responses, the unsaved-navigation guard, save-mode labels, staged Smart Image Matching in the edit save; **review fixes**: a delayed product response never overwrites a newer size-derived price or its baseline, a Save clicked while a size write (or the reload that follows a failed write / delete) runs waits for it, size edits stay immediate, and a confirmed server `null` image is never replaced by an older path. |
 | `list-states.spec.cjs` | **Phase 6A-2**: plain-language hidden / sold out / available (EN + AR, independent facts, no enum names), read-only honesty (static indicators + note, view-only and Branch-scoped), per-product availability locks (slow / failed / double-tap, confirmed state kept through the refresh) that belong to the workspace and survive category / All-products navigation (returning to the same product, independent writes, failure after navigation, a late older list response), All-products empty copy, no-match + Clear filters, why reordering is unavailable (All view, filters), long Latin / Arabic / unbroken names wrapping and 44px touch targets at 320 / 390 / 768 / 1365 px in LTR and RTL. |
+| `daily-operations.spec.cjs` | **Phase 6A-3**: the Daily Operations Strip — sold-out / hidden counts per scope (Category vs All products), overlap (a hidden, sold-out product counts under both), absent when nothing to act on, no counts while loading or after a failed refresh (and back after Retry), chips apply the existing filters (and stay in step with the selects; the category-keyed reset is unchanged), read-only members, confirmed writes reflected at once, pending / failed writes not counted, an older list response cannot revert counts, 6A-2 locks across navigation, layouts with three-digit counts and 44px chips at 320 / 390 / 768 / 1365 in LTR and RTL. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -154,3 +155,20 @@ Each defect was reintroduced in `apps/web/src` one at a time, the matching `list
 | no workspace-level duplicate-write guard | 1 failure (two taps in one tick) |
 
 Chromium may coalesce identical in-flight GETs, so the late-response test asserts the final state rather than the order the browser delivered the two list requests in.
+
+## Mutation check for Phase 6A-3 (recorded 2026-12-02, Node 24.23.0)
+
+Each defect was reintroduced one at a time, the matching `daily-operations` tests were run, and the source was restored byte for byte.
+
+| Defect reintroduced | Caught by (browser) |
+| --- | --- |
+| counts are still shown after a failed list load | 1 failure (stale counts) |
+| hidden and sold-out are merged into one count | 4 failures |
+| a chip keeps the search / the other filter | 1 failure |
+| the strip shows with nothing to act on | 1 failure |
+| counts are taken from the filtered rows instead of the loaded scope | 2 failures |
+| the chip is below 44px | 6 failures (320 / 390 / 768, LTR and RTL) |
+| the strip is hidden for read-only members | 2 failures |
+| a confirmed write is not reflected until the refresh returns | 1 failure |
+
+The "no counts while loading" rule holds by structure (the strip only renders for a loaded list); the test asserts it, and `daily-operations.test.mjs` covers the derivation (`null` products or a failed load -> no counts).

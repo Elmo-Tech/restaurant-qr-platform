@@ -20,6 +20,8 @@ import {
 } from '../../../../../components/staff/icons';
 import { DragGrip, MoveArrows, useDragReorder } from '../../../../../components/menu/reorder';
 import { AvailabilityBadge, FeaturedBadge, ProductHiddenBadge } from './StatusBadges';
+import { DailyOperationsStrip } from './DailyOperationsStrip';
+import { deriveDailyOperations, isChipActive, toggleChip, type ListFilters } from '../../../../../lib/menu/daily-operations';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 
 type StatusFilter = 'ALL' | ProductStatus;
@@ -155,6 +157,17 @@ export function ProductList({
   const canReorder = canManage && !isAllProducts && !isFiltering && (products?.length ?? 0) > 1;
   const reorder = useDragReorder({ ids: productIds, enabled: canReorder, onReorder });
 
+  // The strip's counts: the loaded list of THIS scope, and only while it is current (not loading, last load not failed).
+  const operations = deriveDailyOperations(products, { failed: error !== null });
+  const currentFilters: ListFilters = { search: searchQuery, status: statusFilter, availability: availabilityFilter };
+
+  function applyChip(chip: 'soldOut' | 'hidden') {
+    const next = toggleChip(chip, currentFilters);
+    setSearchQuery(next.search);
+    setStatusFilter(next.status);
+    setAvailabilityFilter(next.availability);
+  }
+
   function clearFilters() {
     setSearchQuery('');
     setStatusFilter('ALL');
@@ -258,6 +271,17 @@ export function ProductList({
 
           {products !== null && products.length > 0 ? (
             <>
+              {operations ? (
+                <DailyOperationsStrip
+                  counts={operations}
+                  active={{
+                    soldOut: isChipActive('soldOut', currentFilters),
+                    hidden: isChipActive('hidden', currentFilters),
+                  }}
+                  onToggle={applyChip}
+                />
+              ) : null}
+
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <div className="relative flex-1 sm:max-w-xs">
                   <IconSearch className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
