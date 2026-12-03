@@ -202,14 +202,24 @@ export class OnboardingMenuWriterService {
           defaultLocale: restaurant.defaultLocale,
           activeLocales: locales.map(({ locale }) => locale),
         };
-        const images = await this.images.resolveForPublish(tx, row.id, draft.value);
+        const images = await this.images.resolveForPublish(
+          tx,
+          row.id,
+          draft.value,
+        );
         if (!images.ok)
           return refuse('ONBOARDING_MENU_IMAGE_UNAVAILABLE', images.problems);
         const tenantPaths = await this.images.promote(images.staged, promoted);
-        const counts = await this.insertMenuGraph(tx, restaurant, draft.value, menuLocales, {
-          staged: tenantPaths,
-          library: images.library,
-        });
+        const counts = await this.insertMenuGraph(
+          tx,
+          restaurant,
+          draft.value,
+          menuLocales,
+          {
+            staged: tenantPaths,
+            library: images.library,
+          },
+        );
         const languages = describeMenuLanguages(draft.value, menuLocales);
         await tx.onboardingCase.update({
           where: { id: row.id },

@@ -140,11 +140,7 @@ export class OnboardingBrandingStorage {
    * Copies the staged bytes to the tenant media location (`/media/<id>.<ext>`) with a temp file + atomic rename.
    * The name is deterministic, so a retry after a crash overwrites the very same file instead of leaving a copy.
    */
-  async copyToFinal(
-    id: string,
-    mime: string,
-    buffer: Buffer,
-  ): Promise<string> {
+  async copyToFinal(id: string, mime: string, buffer: Buffer): Promise<string> {
     const name = stagingFileName(id, mime);
     const assetPath = finalAssetPath(id, mime);
     if (!name || !assetPath) throw new Error('Invalid staged asset identity.');

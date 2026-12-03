@@ -52,7 +52,11 @@ class BrandingRevisionBody {
   revision!: number;
 }
 
-function stable(code: string, message: string, status = HttpStatus.BAD_REQUEST) {
+function stable(
+  code: string,
+  message: string,
+  status = HttpStatus.BAD_REQUEST,
+) {
   return new HttpException({ error: { code, message } }, status);
 }
 

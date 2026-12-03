@@ -69,14 +69,8 @@ import {
   sanitizeOnboardingMenuDraft,
   type OnboardingMenuDraft,
 } from './onboarding-menu';
-import {
-  discardCaseAssets,
-  loadBrandingView,
-} from './onboarding-branding-db';
-import type {
-  BrandingProblem,
-  BrandingView,
-} from './onboarding-branding';
+import { discardCaseAssets, loadBrandingView } from './onboarding-branding-db';
+import type { BrandingProblem, BrandingView } from './onboarding-branding';
 
 export interface AdminRef {
   id: string;

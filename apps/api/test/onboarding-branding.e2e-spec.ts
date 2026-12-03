@@ -347,11 +347,16 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
   }
 
   function final(c: Ctx, retry = false, password: string | null = SECRET) {
-    return send('post', `${c.path}/${retry ? 'retry' : 'provision'}`, c.cookie, {
-      revision: c.revision,
-      provisioningKey: c.key,
-      ...(password !== null ? { ownerPassword: password } : {}),
-    });
+    return send(
+      'post',
+      `${c.path}/${retry ? 'retry' : 'provision'}`,
+      c.cookie,
+      {
+        revision: c.revision,
+        provisioningKey: c.key,
+        ...(password !== null ? { ownerPassword: password } : {}),
+      },
+    );
   }
 
   async function remember(c: Ctx) {
@@ -420,14 +425,21 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       (await send('get', `${c.path}/branding/logo/preview`, null)).status,
     ).toBe(401);
     expect(
-      (await send('get', `${c.path}/branding/logo/preview`, 'platform_session=nope'))
-        .status,
+      (
+        await send(
+          'get',
+          `${c.path}/branding/logo/preview`,
+          'platform_session=nope',
+        )
+      ).status,
     ).toBe(401);
     const unknown = await upload(c, 'banner', png, c.revision);
     expect(unknown.status).toBe(404);
     expect(unknown.body.error.code).toBe('ONBOARDING_BRANDING_NOT_FOUND');
     expect(stagedFiles()).toEqual(before);
-    expect(await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } })).toBe(0);
+    expect(
+      await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } }),
+    ).toBe(0);
   });
 
   // ---------------------------------------------------------------- validation
@@ -441,7 +453,13 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     const cases: [string, Buffer | null, string, number, string, string?][] = [
       ['logo', svg, 'image/svg+xml', 400, 'INVALID_IMAGE_TYPE'],
       ['logo', svg, 'image/png', 400, 'INVALID_IMAGE_TYPE'],
-      ['logo', Buffer.from('GIF89a-not-allowed'), 'image/gif', 400, 'INVALID_IMAGE_TYPE'],
+      [
+        'logo',
+        Buffer.from('GIF89a-not-allowed'),
+        'image/gif',
+        400,
+        'INVALID_IMAGE_TYPE',
+      ],
       ['logo', png, 'image/jpeg', 400, 'INVALID_IMAGE_TYPE'],
       [
         'logo',
@@ -453,7 +471,13 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       ['logo', png.subarray(0, 60), 'image/png', 400, 'IMAGE_UNREADABLE'],
       ['logo', null, 'image/png', 400, 'IMAGE_REQUIRED'],
       ['logo', png, 'image/png', 400, 'IMAGE_REQUIRED', 'file'],
-      ['cover', await solid(400, 200, 5), 'image/png', 400, 'COVER_IMAGE_TOO_SMALL'],
+      [
+        'cover',
+        await solid(400, 200, 5),
+        'image/png',
+        400,
+        'COVER_IMAGE_TOO_SMALL',
+      ],
       [
         'cover',
         await solid(1000, 1000, 5),
@@ -461,16 +485,29 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
         400,
         'COVER_IMAGE_INVALID_ASPECT_RATIO',
       ],
-      ['logo', await solid(6001, 20, 5), 'image/png', 400, 'IMAGE_DIMENSIONS_TOO_LARGE'],
+      [
+        'logo',
+        await solid(6001, 20, 5),
+        'image/png',
+        400,
+        'IMAGE_DIMENSIONS_TOO_LARGE',
+      ],
     ];
     for (const [kind, buffer, mime, status, code, field] of cases) {
       const res = await upload(c, kind, buffer, c.revision, { mime, field });
-      expect([kind, res.status, res.body.error?.code]).toEqual([kind, status, code]);
+      expect([kind, res.status, res.body.error?.code]).toEqual([
+        kind,
+        status,
+        code,
+      ]);
     }
     expect(stagedFiles()).toEqual(before);
-    expect(await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } })).toBe(0);
     expect(
-      (await prisma.onboardingCase.findUniqueOrThrow({ where: { id: c.id } })).revision,
+      await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } }),
+    ).toBe(0);
+    expect(
+      (await prisma.onboardingCase.findUniqueOrThrow({ where: { id: c.id } }))
+        .revision,
     ).toBe(c.revision);
   });
 
@@ -491,11 +528,16 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       attached: false,
       expired: false,
     });
-    expect(view.branding.cover).toMatchObject({ present: true, width: 1600, height: 900 });
+    expect(view.branding.cover).toMatchObject({
+      present: true,
+      width: 1600,
+      height: 900,
+    });
     expect(view.brandingWarnings).toEqual([]);
-    expect(Date.parse(view.branding.logo.expiresAt) - Date.parse(view.branding.logo.stagedAt)).toBe(
-      7 * 24 * 3600_000,
-    );
+    expect(
+      Date.parse(view.branding.logo.expiresAt) -
+        Date.parse(view.branding.logo.stagedAt),
+    ).toBe(7 * 24 * 3600_000);
     // The staged files are private, server-named, and NOT in the public media directory.
     const rows = await activeRows(c.id);
     expect(rows).toHaveLength(2);
@@ -506,26 +548,38 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     expect(JSON.stringify(view)).not.toMatch(FORBIDDEN);
     expect(JSON.stringify(view)).not.toContain(rows[0].id);
 
-    const preview = await send('get', `${c.path}/branding/logo/preview`, c.cookie).buffer(true).parse(
-      (res, done) => {
+    const preview = await send(
+      'get',
+      `${c.path}/branding/logo/preview`,
+      c.cookie,
+    )
+      .buffer(true)
+      .parse((res, done) => {
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
         res.on('end', () => done(null, Buffer.concat(chunks)));
-      },
-    );
+      });
     expect(preview.status).toBe(200);
     expect(preview.headers['content-type']).toBe('image/png');
     expect(preview.headers['cache-control']).toBe('private, no-store');
     expect(preview.headers['x-content-type-options']).toBe('nosniff');
-    expect(preview.headers['content-security-policy']).toContain("default-src 'none'");
+    expect(preview.headers['content-security-policy']).toContain(
+      "default-src 'none'",
+    );
     expect(Buffer.compare(preview.body as Buffer, png)).toBe(0);
     // The public media route does not serve staged files by any name.
     const audit = await prisma.platformAuditLog.findMany({
-      where: { action: 'onboarding.branding_staged', details: { path: ['caseId'], equals: c.id } },
+      where: {
+        action: 'onboarding.branding_staged',
+        details: { path: ['caseId'], equals: c.id },
+      },
     });
     expect(audit).toHaveLength(2);
     expect(JSON.stringify(audit)).not.toMatch(FORBIDDEN);
-    expect(audit[0].details).toMatchObject({ contentType: 'image/png', replaced: false });
+    expect(audit[0].details).toMatchObject({
+      contentType: 'image/png',
+      replaced: false,
+    });
   });
 
   it('replaces atomically: one active asset, the superseded file is cleaned, the new bytes are served', async () => {
@@ -533,22 +587,35 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     await put(c, 'logo', png);
     const [old] = await activeRows(c.id);
     const replaced = await put(c, 'logo', png2);
-    expect(replaced.body.data.branding.logo).toMatchObject({ width: 300, height: 300, bytes: png2.length });
+    expect(replaced.body.data.branding.logo).toMatchObject({
+      width: 300,
+      height: 300,
+      bytes: png2.length,
+    });
     const active = await activeRows(c.id);
     expect(active).toHaveLength(1);
     expect(active[0].id).not.toBe(old.id);
     expect(existsSync(join(stagingDir, `${old.id}.png`))).toBe(false);
     expect(existsSync(join(stagingDir, `${active[0].id}.png`))).toBe(true);
-    const oldRow = await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: old.id } });
-    expect(oldRow).toMatchObject({ status: 'DISCARDED', discardReason: 'REPLACED' });
+    const oldRow = await prisma.onboardingCaseAsset.findUniqueOrThrow({
+      where: { id: old.id },
+    });
+    expect(oldRow).toMatchObject({
+      status: 'DISCARDED',
+      discardReason: 'REPLACED',
+    });
     expect(oldRow.filesCleanedAt).not.toBeNull();
-    const preview = await send('get', `${c.path}/branding/logo/preview`, c.cookie).buffer(true).parse(
-      (res, done) => {
+    const preview = await send(
+      'get',
+      `${c.path}/branding/logo/preview`,
+      c.cookie,
+    )
+      .buffer(true)
+      .parse((res, done) => {
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
         res.on('end', () => done(null, Buffer.concat(chunks)));
-      },
-    );
+      });
     expect(Buffer.compare(preview.body as Buffer, png2)).toBe(0);
     // Concurrent replacements keep the one-active invariant.
     const [a, b] = await Promise.all([
@@ -556,9 +623,13 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       upload(c, 'cover', cover, c.revision),
     ]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
-    expect((await activeRows(c.id)).filter((row) => row.kind === 'COVER')).toHaveLength(1);
+    expect(
+      (await activeRows(c.id)).filter((row) => row.kind === 'COVER'),
+    ).toHaveLength(1);
     const files = stagedFiles().filter((name) => !name.startsWith('.tmp'));
-    const rowsNow = await prisma.onboardingCaseAsset.findMany({ where: { caseId: c.id } });
+    const rowsNow = await prisma.onboardingCaseAsset.findMany({
+      where: { caseId: c.id },
+    });
     for (const row of rowsNow)
       if (row.status === 'STAGED') expect(files).toContain(`${row.id}.png`);
   });
@@ -567,19 +638,28 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     const c = await start();
     await put(c, 'logo', png);
     const [row] = await activeRows(c.id);
-    const removed = await send('delete', `${c.path}/branding/logo`, c.cookie, { revision: c.revision });
+    const removed = await send('delete', `${c.path}/branding/logo`, c.cookie, {
+      revision: c.revision,
+    });
     expect(removed.status).toBe(200);
     c.revision = removed.body.data.revision as number;
     expect(removed.body.data.branding.logo.present).toBe(false);
     expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(false);
     expect(await activeRows(c.id)).toHaveLength(0);
-    expect((await send('get', `${c.path}/branding/logo/preview`, c.cookie)).status).toBe(404);
-    const again = await send('delete', `${c.path}/branding/logo`, c.cookie, { revision: c.revision });
+    expect(
+      (await send('get', `${c.path}/branding/logo/preview`, c.cookie)).status,
+    ).toBe(404);
+    const again = await send('delete', `${c.path}/branding/logo`, c.cookie, {
+      revision: c.revision,
+    });
     expect(again.status).toBe(404);
     expect(again.body.error.code).toBe('ONBOARDING_BRANDING_NOT_FOUND');
     expect(
       await prisma.platformAuditLog.count({
-        where: { action: 'onboarding.branding_removed', details: { path: ['caseId'], equals: c.id } },
+        where: {
+          action: 'onboarding.branding_removed',
+          details: { path: ['caseId'], equals: c.id },
+        },
       }),
     ).toBe(1);
   });
@@ -590,17 +670,32 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     const stale = c.revision;
     await put(c, 'logo', png);
     const before = stagedFiles();
-    const conflict = await upload({ ...c, cookie: other }, 'cover', cover, stale);
+    const conflict = await upload(
+      { ...c, cookie: other },
+      'cover',
+      cover,
+      stale,
+    );
     expect(conflict.status).toBe(409);
     expect(conflict.body.error).toMatchObject({
       code: 'ONBOARDING_REVISION_CONFLICT',
       details: { currentRevision: c.revision },
     });
-    const conflictDelete = await send('delete', `${c.path}/branding/logo`, other, { revision: stale });
+    const conflictDelete = await send(
+      'delete',
+      `${c.path}/branding/logo`,
+      other,
+      { revision: stale },
+    );
     expect(conflictDelete.status).toBe(409);
     expect(stagedFiles()).toEqual(before);
     expect(await activeRows(c.id)).toHaveLength(1);
-    const ok = await upload({ ...c, cookie: other }, 'cover', cover, c.revision);
+    const ok = await upload(
+      { ...c, cookie: other },
+      'cover',
+      cover,
+      c.revision,
+    );
     expect(ok.status).toBe(200);
   });
 
@@ -613,24 +708,44 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
 
     const cancelled = await start();
     await put(cancelled, 'logo', png);
-    const cancel = await send('post', `${cancelled.path}/cancel`, cancelled.cookie, {
-      revision: cancelled.revision,
-    });
+    const cancel = await send(
+      'post',
+      `${cancelled.path}/cancel`,
+      cancelled.cookie,
+      {
+        revision: cancelled.revision,
+      },
+    );
     expect(cancel.status).toBe(200);
     cancelled.revision = cancel.body.data.revision as number;
-    expect((await upload(cancelled, 'cover', cover, cancelled.revision)).body.error.code).toBe(
-      'ONBOARDING_NOT_EDITABLE',
-    );
     expect(
-      (await send('delete', `${cancelled.path}/branding/logo`, cancelled.cookie, { revision: cancelled.revision }))
-        .status,
+      (await upload(cancelled, 'cover', cover, cancelled.revision)).body.error
+        .code,
+    ).toBe('ONBOARDING_NOT_EDITABLE');
+    expect(
+      (
+        await send(
+          'delete',
+          `${cancelled.path}/branding/logo`,
+          cancelled.cookie,
+          { revision: cancelled.revision },
+        )
+      ).status,
     ).toBe(409);
 
     const locked = await start();
     await put(locked, 'logo', png);
     const beforeRefused = stagedFiles();
-    for (const status of ['PROVISIONING', 'MENU_SETUP', 'READY', 'FAILED'] as const) {
-      await prisma.onboardingCase.update({ where: { id: locked.id }, data: { status } });
+    for (const status of [
+      'PROVISIONING',
+      'MENU_SETUP',
+      'READY',
+      'FAILED',
+    ] as const) {
+      await prisma.onboardingCase.update({
+        where: { id: locked.id },
+        data: { status },
+      });
       const res = await upload(locked, 'cover', cover, locked.revision);
       expect([status, res.status]).toEqual([status, 409]);
     }
@@ -646,9 +761,27 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     const a = await start('REAL', cookie);
     const b = await start('REAL', cookie);
     await put(a, 'logo', png);
-    expect((await send('get', `${b.path}/branding/logo/preview`, cookie)).status).toBe(404);
-    expect((await send('get', `/onboarding-cases/${randomUUID()}/branding/logo/preview`, cookie)).status).toBe(404);
-    expect((await send('get', `/onboarding-cases/not-a-uuid/branding/logo/preview`, cookie)).status).toBe(404);
+    expect(
+      (await send('get', `${b.path}/branding/logo/preview`, cookie)).status,
+    ).toBe(404);
+    expect(
+      (
+        await send(
+          'get',
+          `/onboarding-cases/${randomUUID()}/branding/logo/preview`,
+          cookie,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await send(
+          'get',
+          `/onboarding-cases/not-a-uuid/branding/logo/preview`,
+          cookie,
+        )
+      ).status,
+    ).toBe(404);
     const bView = await send('get', b.path, cookie);
     expect(bView.body.data.branding.logo.present).toBe(false);
     await put(b, 'logo', png2);
@@ -656,13 +789,19 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     expect((await final(b)).status).toBe(200);
     const bRow = await remember(b);
     const bRestaurant = await trackFinalFiles(bRow.restaurantId!);
-    const bBytes = await readFile(join(uploadDir, bRestaurant.logoAssetPath!.slice('/media/'.length)));
+    const bBytes = await readFile(
+      join(uploadDir, bRestaurant.logoAssetPath!.slice('/media/'.length)),
+    );
     expect(Buffer.compare(bBytes, png2)).toBe(0);
     // Case A is untouched: still staged, never attached anywhere.
     const aRows = await activeRows(a.id);
     expect(aRows).toHaveLength(1);
     expect(aRows[0].status).toBe('STAGED');
-    expect(await prisma.restaurant.count({ where: { logoAssetPath: { contains: aRows[0].id } } })).toBe(0);
+    expect(
+      await prisma.restaurant.count({
+        where: { logoAssetPath: { contains: aRows[0].id } },
+      }),
+    ).toBe(0);
     expect(existsSync(join(uploadDir, `${aRows[0].id}.png`))).toBe(false);
   });
 
@@ -673,18 +812,32 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     await put(c, 'logo', png);
     await put(c, 'cover', cover);
     await review(c);
-    const [logo] = (await activeRows(c.id)).filter((row) => row.kind === 'LOGO');
+    const [logo] = (await activeRows(c.id)).filter(
+      (row) => row.kind === 'LOGO',
+    );
     await prisma.$executeRaw`UPDATE onboarding_case_assets SET staged_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE id = ${logo.id}::uuid`;
     // Before the sweep the view already refuses to show it, and the preview is gone.
     const early = (await send('get', c.path, c.cookie)).body.data;
-    expect(early.branding.logo).toMatchObject({ present: false, expired: true });
-    expect(early.brandingWarnings).toEqual(['ONBOARDING_BRANDING_LOGO_EXPIRED']);
+    expect(early.branding.logo).toMatchObject({
+      present: false,
+      expired: true,
+    });
+    expect(early.brandingWarnings).toEqual([
+      'ONBOARDING_BRANDING_LOGO_EXPIRED',
+    ]);
     expect(early.status).toBe('READY_FOR_REVIEW'); // non-blocking
-    expect((await send('get', `${c.path}/branding/logo/preview`, c.cookie)).status).toBe(404);
+    expect(
+      (await send('get', `${c.path}/branding/logo/preview`, c.cookie)).status,
+    ).toBe(404);
 
     await app.get(OnboardingBrandingService).cleanup();
-    const marker = await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: logo.id } });
-    expect(marker).toMatchObject({ status: 'DISCARDED', discardReason: 'EXPIRED' });
+    const marker = await prisma.onboardingCaseAsset.findUniqueOrThrow({
+      where: { id: logo.id },
+    });
+    expect(marker).toMatchObject({
+      status: 'DISCARDED',
+      discardReason: 'EXPIRED',
+    });
     expect(marker.filesCleanedAt).not.toBeNull();
     expect(existsSync(join(stagingDir, `${logo.id}.png`))).toBe(false);
     const after = (await send('get', c.path, c.cookie)).body.data;
@@ -694,20 +847,30 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     expect(after.branding.cover.present).toBe(true); // the cover did not expire
     expect(
       await prisma.platformAuditLog.count({
-        where: { action: 'onboarding.branding_expired', details: { path: ['caseId'], equals: c.id } },
+        where: {
+          action: 'onboarding.branding_expired',
+          details: { path: ['caseId'], equals: c.id },
+        },
       }),
     ).toBe(1);
 
     // Re-uploading replaces the marker; acknowledging (removing) clears the warning.
     const re = await put(c, 'logo', png2);
-    expect(re.body.data.branding.logo).toMatchObject({ present: true, expired: false });
+    expect(re.body.data.branding.logo).toMatchObject({
+      present: true,
+      expired: false,
+    });
     expect(re.body.data.brandingWarnings).toEqual([]);
     await prisma.$executeRaw`UPDATE onboarding_case_assets SET staged_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE case_id = ${c.id}::uuid AND kind = 'LOGO' AND status = 'STAGED'`;
     await app.get(OnboardingBrandingService).cleanup();
     const reload = (await send('get', c.path, c.cookie)).body.data;
     c.revision = reload.revision as number;
-    expect(reload.brandingWarnings).toEqual(['ONBOARDING_BRANDING_LOGO_EXPIRED']);
-    const ack = await send('delete', `${c.path}/branding/logo`, c.cookie, { revision: c.revision });
+    expect(reload.brandingWarnings).toEqual([
+      'ONBOARDING_BRANDING_LOGO_EXPIRED',
+    ]);
+    const ack = await send('delete', `${c.path}/branding/logo`, c.cookie, {
+      revision: c.revision,
+    });
     expect(ack.status).toBe(200);
     expect(ack.body.data.brandingWarnings).toEqual([]);
     expect(ack.body.data.branding.logo.expired).toBe(false);
@@ -724,7 +887,11 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     await prisma.$executeRaw`UPDATE onboarding_case_assets SET staged_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE id = ${row.id}::uuid`;
     await app.get(OnboardingBrandingService).cleanup();
     expect(
-      (await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: row.id } })).status,
+      (
+        await prisma.onboardingCaseAsset.findUniqueOrThrow({
+          where: { id: row.id },
+        })
+      ).status,
     ).toBe('STAGED');
     expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(true);
   });
@@ -734,15 +901,25 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     await put(cancelled, 'logo', png);
     await put(cancelled, 'cover', cover);
     const rows = await activeRows(cancelled.id);
-    const cancel = await send('post', `${cancelled.path}/cancel`, cancelled.cookie, {
-      revision: cancelled.revision,
-    });
+    const cancel = await send(
+      'post',
+      `${cancelled.path}/cancel`,
+      cancelled.cookie,
+      {
+        revision: cancelled.revision,
+      },
+    );
     expect(cancel.status).toBe(200);
     expect(await activeRows(cancelled.id)).toHaveLength(0);
     expect(cancel.body.data.branding.logo.present).toBe(false);
     await app.get(OnboardingBrandingService).cleanup();
-    for (const row of rows) expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(false);
-    expect(await prisma.onboardingCaseAsset.count({ where: { caseId: cancelled.id } })).toBe(0);
+    for (const row of rows)
+      expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(false);
+    expect(
+      await prisma.onboardingCaseAsset.count({
+        where: { caseId: cancelled.id },
+      }),
+    ).toBe(0);
 
     // Safety net: statuses changed behind the hooks' back.
     for (const status of ['CANCELLED', 'DELIVERED'] as const) {
@@ -751,11 +928,18 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       const [row] = await activeRows(c.id);
       await prisma.onboardingCase.update({
         where: { id: c.id },
-        data: { status, ...(status === 'CANCELLED' ? { cancelledAt: new Date() } : { deliveredAt: new Date() }) },
+        data: {
+          status,
+          ...(status === 'CANCELLED'
+            ? { cancelledAt: new Date() }
+            : { deliveredAt: new Date() }),
+        },
       });
       await app.get(OnboardingBrandingService).cleanup();
       expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(false);
-      expect(await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } })).toBe(0);
+      expect(
+        await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } }),
+      ).toBe(0);
     }
   });
 
@@ -765,11 +949,15 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     const temp = `.tmp-${randomUUID()}`;
     const stranger = 'notes.txt';
     const seed = randomUUID();
-    await app.get(OnboardingBrandingStorage).writeStaged(seed, 'image/png', png); // creates the directory
+    await app
+      .get(OnboardingBrandingStorage)
+      .writeStaged(seed, 'image/png', png); // creates the directory
     await rm(join(stagingDir, `${seed}.png`), { force: true });
-    for (const name of [orphan, fresh, temp, stranger]) writeFileSync(join(stagingDir, name), 'x');
+    for (const name of [orphan, fresh, temp, stranger])
+      writeFileSync(join(stagingDir, name), 'x');
     const old = new Date(Date.now() - 2 * 3600_000);
-    for (const name of [orphan, temp]) utimesSync(join(stagingDir, name), old, old);
+    for (const name of [orphan, temp])
+      utimesSync(join(stagingDir, name), old, old);
     await app.get(OnboardingBrandingService).cleanup();
     expect(existsSync(join(stagingDir, orphan))).toBe(false);
     expect(existsSync(join(stagingDir, temp))).toBe(false);
@@ -806,29 +994,53 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expect(restaurant.coverAssetPath).toMatch(uuidPath);
       const logo = rows.find((r) => r.kind === 'LOGO')!;
       expect(restaurant.logoAssetPath).toBe(`/media/${logo.id}.png`);
-      expect(Buffer.compare(await readFile(join(uploadDir, `${logo.id}.png`)), png)).toBe(0);
+      expect(
+        Buffer.compare(await readFile(join(uploadDir, `${logo.id}.png`)), png),
+      ).toBe(0);
       const cov = rows.find((r) => r.kind === 'COVER')!;
-      expect(Buffer.compare(await readFile(join(uploadDir, `${cov.id}.png`)), cover)).toBe(0);
+      expect(
+        Buffer.compare(await readFile(join(uploadDir, `${cov.id}.png`)), cover),
+      ).toBe(0);
       for (const r of rows) {
         expect(existsSync(join(stagingDir, `${r.id}.png`))).toBe(false);
-        const saved = await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: r.id } });
-        expect(saved).toMatchObject({ status: 'ATTACHED', attachedRestaurantId: row.restaurantId });
+        const saved = await prisma.onboardingCaseAsset.findUniqueOrThrow({
+          where: { id: r.id },
+        });
+        expect(saved).toMatchObject({
+          status: 'ATTACHED',
+          attachedRestaurantId: row.restaurantId,
+        });
         expect(saved.filesCleanedAt).not.toBeNull();
       }
-      expect(done.body.data.branding.logo).toMatchObject({ present: true, attached: true });
+      expect(done.body.data.branding.logo).toMatchObject({
+        present: true,
+        attached: true,
+      });
       // The attached final file is public media (served by the existing static mount), staging never was.
       const audit = await prisma.platformAuditLog.findMany({
-        where: { action: 'onboarding.branding_attached', restaurantId: row.restaurantId },
+        where: {
+          action: 'onboarding.branding_attached',
+          restaurantId: row.restaurantId,
+        },
       });
-      expect(audit.map((a) => (a.details as { outcome: string }).outcome)).toEqual(['APPLIED', 'APPLIED']);
+      expect(
+        audit.map((a) => (a.details as { outcome: string }).outcome),
+      ).toEqual(['APPLIED', 'APPLIED']);
       expect(JSON.stringify(audit)).not.toMatch(FORBIDDEN);
       // A replayed provision is a no-op and never double-attaches.
       expect((await final(c, false, null)).body.data.status).toBe('READY');
-      expect(await prisma.platformAuditLog.count({
-        where: { action: 'onboarding.branding_attached', restaurantId: row.restaurantId },
-      })).toBe(2);
+      expect(
+        await prisma.platformAuditLog.count({
+          where: {
+            action: 'onboarding.branding_attached',
+            restaurantId: row.restaurantId,
+          },
+        }),
+      ).toBe(2);
       // The preview of an attached asset still works (served from the final file), privately.
-      expect((await send('get', `${c.path}/branding/logo/preview`, c.cookie)).status).toBe(200);
+      expect(
+        (await send('get', `${c.path}/branding/logo/preview`, c.cookie)).status,
+      ).toBe(200);
       // And it can no longer be replaced or removed from the case.
       const refused = await upload(c, 'logo', png2, row.revision);
       expect(refused.status).toBe(409);
@@ -839,10 +1051,14 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       await review(c);
       expect((await final(c)).body.data.status).toBe('READY');
       const row = await remember(c);
-      const r = await prisma.restaurant.findUniqueOrThrow({ where: { id: row.restaurantId! } });
+      const r = await prisma.restaurant.findUniqueOrThrow({
+        where: { id: row.restaurantId! },
+      });
       expect(r.logoAssetPath).toBeNull();
       expect(r.coverAssetPath).toBeNull();
-      expect(await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } })).toBe(0);
+      expect(
+        await prisma.onboardingCaseAsset.count({ where: { caseId: c.id } }),
+      ).toBe(0);
     });
 
     it('never publishes before the attach transaction commits and retries exactly once', async () => {
@@ -852,10 +1068,13 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       const [row] = await activeRows(c.id);
       const audit = app.get(PlatformAuditService);
       const original = audit.record.bind(audit);
-      const crash = jest.spyOn(audit, 'record').mockImplementation(async (event, db) => {
-        if (event.action === 'onboarding.branding_attached') throw new Error('Simulated crash before commit');
-        await original(event, db);
-      });
+      const crash = jest
+        .spyOn(audit, 'record')
+        .mockImplementation(async (event, db) => {
+          if (event.action === 'onboarding.branding_attached')
+            throw new Error('Simulated crash before commit');
+          await original(event, db);
+        });
       let failed;
       try {
         failed = await final(c);
@@ -872,8 +1091,20 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expect(existsSync(join(uploadDir, `${row.id}.png`))).toBe(false);
       fixtures.files.push(join(uploadDir, `${row.id}.png`));
       expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(true);
-      expect((await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('STAGED');
-      expect((await prisma.restaurant.findUniqueOrThrow({ where: { id: mid.restaurantId! } })).logoAssetPath).toBeNull();
+      expect(
+        (
+          await prisma.onboardingCaseAsset.findUniqueOrThrow({
+            where: { id: row.id },
+          })
+        ).status,
+      ).toBe('STAGED');
+      expect(
+        (
+          await prisma.restaurant.findUniqueOrThrow({
+            where: { id: mid.restaurantId! },
+          })
+        ).logoAssetPath,
+      ).toBeNull();
       // READY is not claimed while the attach is incomplete.
       expect(mid.status).toBe('FAILED');
 
@@ -881,16 +1112,33 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       const retried = await final(c, true, null);
       expect(retried.body.data.status).toBe('READY');
       expect(retried.body.data.lastErrorCode).toBeNull();
-      const restaurant = await prisma.restaurant.findUniqueOrThrow({ where: { id: mid.restaurantId! } });
+      const restaurant = await prisma.restaurant.findUniqueOrThrow({
+        where: { id: mid.restaurantId! },
+      });
       expect(restaurant.logoAssetPath).toBe(`/media/${row.id}.png`);
-      expect(Buffer.compare(await readFile(join(uploadDir, `${row.id}.png`)), png)).toBe(0);
+      expect(
+        Buffer.compare(await readFile(join(uploadDir, `${row.id}.png`)), png),
+      ).toBe(0);
       expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(false);
-      expect(readdirSync(uploadDir).filter((name) => name.startsWith(row.id))).toEqual([`${row.id}.png`]);
-      expect(await prisma.platformAuditLog.count({
-        where: { action: 'onboarding.branding_attached', restaurantId: mid.restaurantId },
-      })).toBe(1);
-      expect(await prisma.restaurant.count({ where: { name: c.name } })).toBe(1);
-      expect(await prisma.onboardingCaseAsset.count({ where: { caseId: c.id, status: 'ATTACHED' } })).toBe(1);
+      expect(
+        readdirSync(uploadDir).filter((name) => name.startsWith(row.id)),
+      ).toEqual([`${row.id}.png`]);
+      expect(
+        await prisma.platformAuditLog.count({
+          where: {
+            action: 'onboarding.branding_attached',
+            restaurantId: mid.restaurantId,
+          },
+        }),
+      ).toBe(1);
+      expect(await prisma.restaurant.count({ where: { name: c.name } })).toBe(
+        1,
+      );
+      expect(
+        await prisma.onboardingCaseAsset.count({
+          where: { caseId: c.id, status: 'ATTACHED' },
+        }),
+      ).toBe(1);
     });
 
     it('fails closed on a transient error or lost file and resumes after the bytes are restored', async () => {
@@ -899,14 +1147,19 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       await put(c, 'cover', cover);
       await review(c);
       const storage = app.get(OnboardingBrandingStorage);
-      const spy = jest.spyOn(storage, 'readStaged').mockResolvedValueOnce({ kind: 'error' });
+      const spy = jest
+        .spyOn(storage, 'readStaged')
+        .mockResolvedValueOnce({ kind: 'error' });
       let failed;
       try {
         failed = await final(c);
       } finally {
         spy.mockRestore();
       }
-      expect(failed.body.data).toMatchObject({ status: 'FAILED', lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED' });
+      expect(failed.body.data).toMatchObject({
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED',
+      });
       const mid = await remember(c);
       expect(mid.restaurantId).toEqual(expect.any(String));
       // Between the attempts the staged cover file is lost for good.
@@ -914,9 +1167,18 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       await rm(join(stagingDir, `${cov.id}.png`));
       c.revision = mid.revision;
       const retried = await final(c, true, null);
-      expect(retried.body.data).toMatchObject({ status: 'FAILED', lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED' });
+      expect(retried.body.data).toMatchObject({
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED',
+      });
       const afterMissing = await remember(c);
-      expect((await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: cov.id } })).status).toBe('STAGED');
+      expect(
+        (
+          await prisma.onboardingCaseAsset.findUniqueOrThrow({
+            where: { id: cov.id },
+          })
+        ).status,
+      ).toBe('STAGED');
       writeFileSync(join(stagingDir, `${cov.id}.png`), cover);
       c.revision = afterMissing.revision;
       expect((await final(c, true, null)).body.data.status).toBe('READY');
@@ -924,8 +1186,15 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expect(restaurant.logoAssetPath).toEqual(expect.any(String));
       expect(restaurant.coverAssetPath).toEqual(expect.any(String));
       const outcomes = (
-        await prisma.platformAuditLog.findMany({ where: { action: 'onboarding.branding_attached', details: { path: ['caseId'], equals: c.id } } })
-      ).map((a) => (a.details as { outcome: string }).outcome).sort();
+        await prisma.platformAuditLog.findMany({
+          where: {
+            action: 'onboarding.branding_attached',
+            details: { path: ['caseId'], equals: c.id },
+          },
+        })
+      )
+        .map((a) => (a.details as { outcome: string }).outcome)
+        .sort();
       expect(outcomes).toEqual(['APPLIED', 'APPLIED']);
     });
 
@@ -935,12 +1204,23 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       await review(c);
       const [asset] = await activeRows(c.id);
       const storage = app.get(OnboardingBrandingStorage);
-      const failure = jest.spyOn(storage, 'copyToFinal').mockRejectedValueOnce(new Error('simulated interruption'));
+      const failure = jest
+        .spyOn(storage, 'copyToFinal')
+        .mockRejectedValueOnce(new Error('simulated interruption'));
       const failed = await final(c);
       failure.mockRestore();
-      expect(failed.body.data).toMatchObject({ status: 'FAILED', lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED' });
+      expect(failed.body.data).toMatchObject({
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED',
+      });
       const mid = await remember(c);
-      expect((await prisma.onboardingCaseAsset.findUniqueOrThrow({ where: { id: asset.id } })).status).toBe('ATTACHED');
+      expect(
+        (
+          await prisma.onboardingCaseAsset.findUniqueOrThrow({
+            where: { id: asset.id },
+          })
+        ).status,
+      ).toBe('ATTACHED');
       expect(existsSync(join(uploadDir, `${asset.id}.png`))).toBe(false);
       expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(true);
       c.revision = mid.revision;
@@ -955,7 +1235,9 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       await review(c);
       const [asset] = await activeRows(c.id);
       const storage = app.get(OnboardingBrandingStorage);
-      const failure = jest.spyOn(storage, 'copyToFinal').mockRejectedValueOnce(new Error('simulated interruption'));
+      const failure = jest
+        .spyOn(storage, 'copyToFinal')
+        .mockRejectedValueOnce(new Error('simulated interruption'));
       const failed = await final(c);
       failure.mockRestore();
       expect(failed.body.data.status).toBe('FAILED');
@@ -973,19 +1255,30 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       await review(c);
       const [asset] = await activeRows(c.id);
       const storage = app.get(OnboardingBrandingStorage);
-      const failure = jest.spyOn(storage, 'copyToFinal').mockRejectedValueOnce(new Error('simulated interruption'));
+      const failure = jest
+        .spyOn(storage, 'copyToFinal')
+        .mockRejectedValueOnce(new Error('simulated interruption'));
       const failed = await final(c);
       failure.mockRestore();
       expect(failed.body.data.status).toBe('FAILED');
       const mid = await remember(c);
       const ownerPath = `/media/${randomUUID()}.png`;
-      await prisma.restaurant.update({ where: { id: mid.restaurantId! }, data: { logoAssetPath: ownerPath } });
+      await prisma.restaurant.update({
+        where: { id: mid.restaurantId! },
+        data: { logoAssetPath: ownerPath },
+      });
       await app.get(OnboardingBrandingService).cleanup();
       expect(existsSync(join(uploadDir, `${asset.id}.png`))).toBe(false);
       expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(false);
       c.revision = mid.revision;
       expect((await final(c, true, null)).body.data.status).toBe('READY');
-      expect((await prisma.restaurant.findUniqueOrThrow({ where: { id: mid.restaurantId! } })).logoAssetPath).toBe(ownerPath);
+      expect(
+        (
+          await prisma.restaurant.findUniqueOrThrow({
+            where: { id: mid.restaurantId! },
+          })
+        ).logoAssetPath,
+      ).toBe(ownerPath);
     });
 
     it('does not create an orphan when a delayed attach loses a race with cancellation and cleanup', async () => {
@@ -997,25 +1290,37 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       const original = storage.readStaged.bind(storage);
       let release!: () => void;
       let entered!: () => void;
-      const gate = new Promise<void>((resolve) => { release = resolve; });
-      const started = new Promise<void>((resolve) => { entered = resolve; });
-      let calls = 0;
-      const spy = jest.spyOn(storage, 'readStaged').mockImplementation(async (...args) => {
-        if (++calls === 1) {
-          const result = await original(...args);
-          entered();
-          await gate;
-          return result;
-        }
-        return { kind: 'error' };
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
       });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let calls = 0;
+      const spy = jest
+        .spyOn(storage, 'readStaged')
+        .mockImplementation(async (...args) => {
+          if (++calls === 1) {
+            const result = await original(...args);
+            entered();
+            await gate;
+            return result;
+          }
+          return { kind: 'error' };
+        });
       const first = Promise.resolve(final(c));
       try {
         await started;
         const failed = await final(c);
         expect(failed.body.data.status).toBe('FAILED');
         const mid = await remember(c);
-        expect((await send('post', `${c.path}/cancel`, c.cookie, { revision: mid.revision })).status).toBe(200);
+        expect(
+          (
+            await send('post', `${c.path}/cancel`, c.cookie, {
+              revision: mid.revision,
+            })
+          ).status,
+        ).toBe(200);
         await app.get(OnboardingBrandingService).cleanup();
         release();
         await first;
@@ -1035,11 +1340,16 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       const audit = app.get(PlatformAuditService);
       const original = audit.record.bind(audit);
       // Fail the logo attach only, after its file copy.
-      const crash = jest.spyOn(audit, 'record').mockImplementation(async (event, db) => {
-        if (event.action === 'onboarding.branding_attached' && (event.details as { kind?: string }).kind === 'LOGO')
-          throw new Error('Simulated crash');
-        await original(event, db);
-      });
+      const crash = jest
+        .spyOn(audit, 'record')
+        .mockImplementation(async (event, db) => {
+          if (
+            event.action === 'onboarding.branding_attached' &&
+            (event.details as { kind?: string }).kind === 'LOGO'
+          )
+            throw new Error('Simulated crash');
+          await original(event, db);
+        });
       try {
         await final(c);
       } finally {
@@ -1047,7 +1357,10 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       }
       const mid = await remember(c);
       const ownerLogo = `/media/${randomUUID()}.png`;
-      await prisma.restaurant.update({ where: { id: mid.restaurantId! }, data: { logoAssetPath: ownerLogo } });
+      await prisma.restaurant.update({
+        where: { id: mid.restaurantId! },
+        data: { logoAssetPath: ownerLogo },
+      });
       const logo = (await activeRows(c.id)).find((r) => r.kind === 'LOGO');
       expect(logo?.status).toBe('STAGED');
       c.revision = mid.revision;
@@ -1055,13 +1368,22 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expect(retried.body.data.status).toBe('READY');
       const restaurant = await trackFinalFiles(mid.restaurantId!);
       expect(restaurant.logoAssetPath).toBe(ownerLogo);
-      expect(restaurant.coverAssetPath).toEqual(expect.stringMatching(/^\/media\//));
+      expect(restaurant.coverAssetPath).toEqual(
+        expect.stringMatching(/^\/media\//),
+      );
       // The copy made for the skipped logo is not referenced by anyone and is removed.
       expect(existsSync(join(uploadDir, `${logo!.id}.png`))).toBe(false);
       expect(existsSync(join(stagingDir, `${logo!.id}.png`))).toBe(false);
       const outcomes = (
-        await prisma.platformAuditLog.findMany({ where: { action: 'onboarding.branding_attached', details: { path: ['caseId'], equals: c.id } } })
-      ).map((a) => (a.details as { kind: string; outcome: string }).outcome).sort();
+        await prisma.platformAuditLog.findMany({
+          where: {
+            action: 'onboarding.branding_attached',
+            details: { path: ['caseId'], equals: c.id },
+          },
+        })
+      )
+        .map((a) => (a.details as { kind: string; outcome: string }).outcome)
+        .sort();
       expect(outcomes).toEqual(['APPLIED', 'OWNER_VALUE_EXISTS']);
     });
 
@@ -1074,9 +1396,15 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       const done = await final(c);
       expect(done.body.data.status).toBe('READY');
       const saved = await remember(c);
-      const restaurant = await prisma.restaurant.findUniqueOrThrow({ where: { id: saved.restaurantId! } });
+      const restaurant = await prisma.restaurant.findUniqueOrThrow({
+        where: { id: saved.restaurantId! },
+      });
       expect(restaurant.logoAssetPath).toBeNull();
-      expect(done.body.data.branding.logo).toMatchObject({ present: false, expired: true, attached: false });
+      expect(done.body.data.branding.logo).toMatchObject({
+        present: false,
+        expired: true,
+        attached: false,
+      });
       expect(existsSync(join(uploadDir, `${row.id}.png`))).toBe(false);
       expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(false);
     });

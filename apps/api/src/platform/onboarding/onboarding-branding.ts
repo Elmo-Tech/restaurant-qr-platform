@@ -77,8 +77,7 @@ export function extensionForMime(mime: string): 'jpg' | 'png' | 'webp' | null {
     : null;
 }
 
-const UUID =
-  '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const STAGING_FILE = new RegExp(`^(${UUID})\\.(jpg|png|webp)$`);
 const STAGING_TEMP_FILE = /^\.tmp-[0-9a-f-]{36}$/;
 
@@ -130,8 +129,7 @@ export async function validateBrandingUpload(
 ): Promise<ValidatedBrandingImage> {
   if (kind === 'COVER') assertValidCoverImageUpload(file);
   else assertValidImageUpload(file);
-  // `assertValid*` narrows `file`; TypeScript cannot carry that across the ternary above.
-  const image = file as UploadedImageFile;
+  const image = file;
   const dimensions = readImageDimensions(image.buffer, image.mimetype);
   if (dimensions === null)
     return refuse(
@@ -301,8 +299,7 @@ export function buildBrandingView(
 }
 
 export type BrandingProblem =
-  | 'ONBOARDING_BRANDING_LOGO_EXPIRED'
-  | 'ONBOARDING_BRANDING_COVER_EXPIRED';
+  'ONBOARDING_BRANDING_LOGO_EXPIRED' | 'ONBOARDING_BRANDING_COVER_EXPIRED';
 
 /**
  * Non-blocking warnings (never gate review or provisioning): an asset expired before the restaurant was created,
@@ -312,10 +309,15 @@ export function brandingProblems(
   view: BrandingView,
   facts: BrandingCaseFacts,
 ): BrandingProblem[] {
-  if (facts.provisioned || !['DRAFT', 'READY_FOR_REVIEW'].includes(facts.status))
+  if (
+    facts.provisioned ||
+    !['DRAFT', 'READY_FOR_REVIEW'].includes(facts.status)
+  )
     return [];
   return [
-    ...(view.logo.expired ? (['ONBOARDING_BRANDING_LOGO_EXPIRED'] as const) : []),
+    ...(view.logo.expired
+      ? (['ONBOARDING_BRANDING_LOGO_EXPIRED'] as const)
+      : []),
     ...(view.cover.expired
       ? (['ONBOARDING_BRANDING_COVER_EXPIRED'] as const)
       : []),

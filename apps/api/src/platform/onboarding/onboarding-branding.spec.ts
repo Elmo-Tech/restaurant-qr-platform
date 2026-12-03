@@ -110,15 +110,15 @@ describe('validateBrandingUpload', () => {
     const svg = Buffer.from(
       '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
     );
-    expect(await codeOf(validateBrandingUpload('LOGO', file(svg, 'image/svg+xml')))).toBe(
-      'INVALID_IMAGE_TYPE',
-    );
-    expect(await codeOf(validateBrandingUpload('LOGO', file(svg, 'image/png')))).toBe(
-      'INVALID_IMAGE_TYPE',
-    );
-    expect(await codeOf(validateBrandingUpload('COVER', file(svg, 'image/png')))).toBe(
-      'INVALID_IMAGE_TYPE',
-    );
+    expect(
+      await codeOf(validateBrandingUpload('LOGO', file(svg, 'image/svg+xml'))),
+    ).toBe('INVALID_IMAGE_TYPE');
+    expect(
+      await codeOf(validateBrandingUpload('LOGO', file(svg, 'image/png'))),
+    ).toBe('INVALID_IMAGE_TYPE');
+    expect(
+      await codeOf(validateBrandingUpload('COVER', file(svg, 'image/png'))),
+    ).toBe('INVALID_IMAGE_TYPE');
   });
 
   it('refuses a missing file, a wrong signature, a mismatched MIME and an oversized file', async () => {
@@ -126,44 +126,74 @@ describe('validateBrandingUpload', () => {
       'IMAGE_REQUIRED',
     );
     const png = await image(100, 100, 'png');
-    expect(await codeOf(validateBrandingUpload('LOGO', file(png, 'image/jpeg')))).toBe(
-      'INVALID_IMAGE_TYPE',
-    );
+    expect(
+      await codeOf(validateBrandingUpload('LOGO', file(png, 'image/jpeg'))),
+    ).toBe('INVALID_IMAGE_TYPE');
     expect(
       await codeOf(
-        validateBrandingUpload('LOGO', file(Buffer.from('GIF89a......'), 'image/gif')),
+        validateBrandingUpload(
+          'LOGO',
+          file(Buffer.from('GIF89a......'), 'image/gif'),
+        ),
       ),
     ).toBe('INVALID_IMAGE_TYPE');
     const big = Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]);
-    expect(await codeOf(validateBrandingUpload('LOGO', file(big, 'image/png')))).toBe(
-      'IMAGE_TOO_LARGE',
-    );
+    expect(
+      await codeOf(validateBrandingUpload('LOGO', file(big, 'image/png'))),
+    ).toBe('IMAGE_TOO_LARGE');
   });
 
   it('refuses an image that does not really decode (truncated body behind a valid header)', async () => {
     const png = await image(900, 400, 'png');
     const truncated = png.subarray(0, 64);
     expect(
-      await codeOf(validateBrandingUpload('COVER', file(truncated, 'image/png'))),
+      await codeOf(
+        validateBrandingUpload('COVER', file(truncated, 'image/png')),
+      ),
     ).toBe('IMAGE_UNREADABLE');
   });
 
   it('applies the banner rules to a cover and a pixel cap to every image', async () => {
     expect(
-      await codeOf(validateBrandingUpload('COVER', file(await image(1600, 900), 'image/png'))),
+      await codeOf(
+        validateBrandingUpload(
+          'COVER',
+          file(await image(1600, 900), 'image/png'),
+        ),
+      ),
     ).toBe('ACCEPTED');
     expect(
-      await codeOf(validateBrandingUpload('COVER', file(await image(400, 200), 'image/png'))),
+      await codeOf(
+        validateBrandingUpload(
+          'COVER',
+          file(await image(400, 200), 'image/png'),
+        ),
+      ),
     ).toBe('COVER_IMAGE_TOO_SMALL');
     expect(
-      await codeOf(validateBrandingUpload('COVER', file(await image(1000, 1000), 'image/png'))),
+      await codeOf(
+        validateBrandingUpload(
+          'COVER',
+          file(await image(1000, 1000), 'image/png'),
+        ),
+      ),
     ).toBe('COVER_IMAGE_INVALID_ASPECT_RATIO');
     expect(
-      await codeOf(validateBrandingUpload('LOGO', file(await image(6001, 20), 'image/png'))),
+      await codeOf(
+        validateBrandingUpload(
+          'LOGO',
+          file(await image(6001, 20), 'image/png'),
+        ),
+      ),
     ).toBe('IMAGE_DIMENSIONS_TOO_LARGE');
     // A logo is not held to the banner ratio.
     expect(
-      await codeOf(validateBrandingUpload('LOGO', file(await image(1000, 1000), 'image/png'))),
+      await codeOf(
+        validateBrandingUpload(
+          'LOGO',
+          file(await image(1000, 1000), 'image/png'),
+        ),
+      ),
     ).toBe('ACCEPTED');
   });
 });
@@ -223,9 +253,12 @@ describe('branding view', () => {
     ]);
     const provisioned = { status: 'MENU_SETUP' as const, provisioned: true };
     expect(isStagedExpired(stale, provisioned, now)).toBe(false);
-    expect(brandingProblems(buildBrandingView([stale], provisioned, now), provisioned)).toEqual(
-      [],
-    );
+    expect(
+      brandingProblems(
+        buildBrandingView([stale], provisioned, now),
+        provisioned,
+      ),
+    ).toEqual([]);
   });
 
   it('keeps an EXPIRED marker visible, ignores other discards, and is silent on closed cases', () => {
@@ -236,7 +269,14 @@ describe('branding view', () => {
       discardedAt: now,
     });
     const view = buildBrandingView(
-      [marker, row({ status: 'DISCARDED', discardReason: 'REMOVED', discardedAt: now })],
+      [
+        marker,
+        row({
+          status: 'DISCARDED',
+          discardReason: 'REMOVED',
+          discardedAt: now,
+        }),
+      ],
       open,
       now,
     );
@@ -245,9 +285,13 @@ describe('branding view', () => {
     expect(brandingProblems(view, open)).toEqual([
       'ONBOARDING_BRANDING_COVER_EXPIRED',
     ]);
-    expect(brandingProblems(view, { status: 'CANCELLED', provisioned: false })).toEqual([]);
+    expect(
+      brandingProblems(view, { status: 'CANCELLED', provisioned: false }),
+    ).toEqual([]);
     // A newer active asset wins over an old marker.
-    expect(buildBrandingView([marker, row({ kind: 'COVER' })], open, now).cover).toMatchObject({
+    expect(
+      buildBrandingView([marker, row({ kind: 'COVER' })], open, now).cover,
+    ).toMatchObject({
       present: true,
       expired: false,
     });
