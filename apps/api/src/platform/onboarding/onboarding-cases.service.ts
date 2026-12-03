@@ -108,11 +108,11 @@ export interface OnboardingCaseView {
     customer: CustomerProblem[];
     mode: ModeProblem[];
     menu: string[];
-    /** Non-blocking: an uploaded logo / cover expired before the restaurant was created. */
-    branding: BrandingProblem[];
   };
   /** Staged logo / cover facts (never a path). Additive; see onboarding-branding.ts. */
   branding: BrandingView;
+  /** Non-blocking: an uploaded logo / cover expired before the restaurant was created (never gates anything). */
+  brandingWarnings: BrandingProblem[];
   menuDraft: OnboardingMenuDraft | null;
   menuProvenance: 'MANUAL' | 'IMPORTED' | 'LEGACY';
   importExpiresAt: string | null;
@@ -1286,13 +1286,9 @@ export class OnboardingCasesService {
           : []),
         ...handoffSteps(row.status),
       ],
-      problems: {
-        customer: evaluation.customer,
-        mode: evaluation.mode,
-        menu,
-        branding: branding.problems,
-      },
+      problems: { customer: evaluation.customer, mode: evaluation.mode, menu },
       branding: branding.view,
+      brandingWarnings: branding.problems,
       menuDraft: readCaseMenu(row),
       menuProvenance:
         row.menuProvenance === 'IMPORTED'

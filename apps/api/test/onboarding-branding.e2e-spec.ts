@@ -493,7 +493,7 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expired: false,
     });
     expect(view.branding.cover).toMatchObject({ present: true, width: 1600, height: 900 });
-    expect(view.problems.branding).toEqual([]);
+    expect(view.brandingWarnings).toEqual([]);
     expect(Date.parse(view.branding.logo.expiresAt) - Date.parse(view.branding.logo.stagedAt)).toBe(
       7 * 24 * 3600_000,
     );
@@ -679,7 +679,7 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     // Before the sweep the view already refuses to show it, and the preview is gone.
     const early = (await send('get', c.path, c.cookie)).body.data;
     expect(early.branding.logo).toMatchObject({ present: false, expired: true });
-    expect(early.problems.branding).toEqual(['ONBOARDING_BRANDING_LOGO_EXPIRED']);
+    expect(early.brandingWarnings).toEqual(['ONBOARDING_BRANDING_LOGO_EXPIRED']);
     expect(early.status).toBe('READY_FOR_REVIEW'); // non-blocking
     expect((await send('get', `${c.path}/branding/logo/preview`, c.cookie)).status).toBe(404);
 
@@ -702,15 +702,15 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
     // Re-uploading replaces the marker; acknowledging (removing) clears the warning.
     const re = await put(c, 'logo', png2);
     expect(re.body.data.branding.logo).toMatchObject({ present: true, expired: false });
-    expect(re.body.data.problems.branding).toEqual([]);
+    expect(re.body.data.brandingWarnings).toEqual([]);
     await prisma.$executeRaw`UPDATE onboarding_case_assets SET staged_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE case_id = ${c.id}::uuid AND kind = 'LOGO' AND status = 'STAGED'`;
     await app.get(OnboardingBrandingService).cleanup();
     const reload = (await send('get', c.path, c.cookie)).body.data;
     c.revision = reload.revision as number;
-    expect(reload.problems.branding).toEqual(['ONBOARDING_BRANDING_LOGO_EXPIRED']);
+    expect(reload.brandingWarnings).toEqual(['ONBOARDING_BRANDING_LOGO_EXPIRED']);
     const ack = await send('delete', `${c.path}/branding/logo`, c.cookie, { revision: c.revision });
     expect(ack.status).toBe(200);
-    expect(ack.body.data.problems.branding).toEqual([]);
+    expect(ack.body.data.brandingWarnings).toEqual([]);
     expect(ack.body.data.branding.logo.expired).toBe(false);
   });
 
