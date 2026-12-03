@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { importImageContexts, mergeImageReview, reviewSelections, setAllImageChoices } from './image-review.ts';
+import { importImageContexts, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage } from './image-review.ts';
 
 const draft = {
   defaultLocale: 'en', activeLocales: ['en'],
@@ -34,4 +34,20 @@ test('changed or withdrawn selection requires review; refreshing never silently 
   assert.equal(refreshed.p.selectedId,null);
   assert.equal(refreshed.p.needsReview,true);
   assert.equal(reviewSelections(setAllImageChoices(refreshed,newer,false),newer).staleCount,0);
+});
+
+test('explicit library selection works with no strict match and survives a refreshed batch', () => {
+  const contexts = importImageContexts(draft);
+  const choice = {...b, contextKey: 'context-p', manual: true};
+  const review = chooseManualImage({}, 'p', contexts.p, choice);
+  assert.deepEqual(reviewSelections(review, contexts).selections, [{
+    rowId:'p', imageId:'b', expectedRevision:1, contextKey:'context-p', manual:true,
+  }]);
+  const refreshed = mergeImageReview(review,[{rowId:'p',contextKey:'context-p',candidates:[]}],contexts);
+  assert.equal(refreshed.p.selectedId,'b');
+  const deselected = setAllImageChoices(refreshed,contexts,false);
+  assert.equal(mergeImageReview(deselected,[{rowId:'p',contextKey:'context-p',candidates:[a]}],contexts).p.selectedId,null);
+  const changed = mergeImageReview(refreshed,[{rowId:'p',contextKey:'changed',candidates:[a]}],contexts);
+  assert.equal(changed.p.needsReview,true);
+  assert.equal(changed.p.selectedId,null);
 });

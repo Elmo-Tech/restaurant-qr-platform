@@ -54,14 +54,16 @@ export function mergeImageReview(
     if (!context) continue;
     const old = previous[row.rowId];
     const oldCandidate = old?.candidates.find((candidate) => candidate.imageId === old.selectedId);
+    const manual = old?.context === context.key && old.contextKey === row.contextKey && !old.needsReview
+      ? old.candidates.find(candidate => candidate.manual) : undefined;
     const stillValid = old?.context === context.key && old.contextKey === row.contextKey &&
-      oldCandidate && row.candidates.some((candidate) => candidate.imageId === oldCandidate.imageId && candidate.expectedRevision === oldCandidate.expectedRevision);
+      oldCandidate && (manual?.imageId === oldCandidate.imageId || row.candidates.some((candidate) => candidate.imageId === oldCandidate.imageId && candidate.expectedRevision === oldCandidate.expectedRevision));
     // A reviewed choice is never silently swapped for another candidate.
     // Default-select only a row the operator has not previously reviewed.
     next[row.rowId] = {
       context: context.key,
       contextKey: row.contextKey,
-      candidates: row.candidates,
+      candidates: manual ? [manual, ...row.candidates.filter(candidate => candidate.imageId !== manual.imageId)].slice(0, 3) : row.candidates,
       selectedId: !old ? row.candidates[0]?.imageId ?? null : stillValid ? old.selectedId : null,
       needsReview: Boolean(old && (old.needsReview || (old.selectedId && !stillValid))),
     };
@@ -93,6 +95,7 @@ export function reviewSelections(
       imageId: candidate.imageId,
       expectedRevision: candidate.expectedRevision,
       contextKey: row.contextKey,
+      ...(candidate.manual ? { manual: true } : {}),
     });
   }
   return { selections, staleCount, candidateCount };
@@ -108,4 +111,21 @@ export function setAllImageChoices(review: DraftImageReview, contexts: Record<st
       next[id] = { ...row, selectedId: row.selectedId ?? row.candidates[0]?.imageId ?? null };
   }
   return next;
+}
+
+/** A manual choice is deliberate, including when the strict matcher returned
+ * no candidates. Keep it in the thumbnail slot without silently selecting
+ * another candidate on the next batch request. */
+export function chooseManualImage(review: DraftImageReview, rowId: string, context: DraftImageContext, choice: FoodImageCandidate & {contextKey: string}): DraftImageReview {
+  const old = review[rowId];
+  const candidate: FoodImageCandidate = {
+    imageId: choice.imageId, expectedRevision: choice.expectedRevision,
+    assetPath: choice.assetPath, manual: true,
+  };
+  return { ...review, [rowId]: {
+    context: context.key, contextKey: choice.contextKey,
+    candidates: [candidate, ...(old?.context === context.key && old.contextKey === choice.contextKey
+      ? old.candidates.filter(image => !image.manual && image.imageId !== candidate.imageId) : [])].slice(0, 3),
+    selectedId: candidate.imageId, needsReview: false,
+  } };
 }
