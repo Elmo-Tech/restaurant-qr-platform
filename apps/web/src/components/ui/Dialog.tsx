@@ -44,7 +44,6 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
       'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
     ),
   );
-  return portal ? createPortal(content, document.body) : content;
 }
 
 /**
@@ -216,4 +215,5 @@ export function Dialog({
       </div>
     </div>
   );
+  return portal ? createPortal(content, document.body) : content;
 }
