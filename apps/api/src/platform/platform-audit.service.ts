@@ -80,6 +80,11 @@ export type PlatformAction =
   | 'onboarding.import_reviewed'
   | 'onboarding.legacy_draft_recovered'
   | 'onboarding.import_discarded'
+  // Branding (logo / cover) staging and attach. Details never carry a file name, path, URL or bytes.
+  | 'onboarding.branding_staged'
+  | 'onboarding.branding_removed'
+  | 'onboarding.branding_attached'
+  | 'onboarding.branding_expired'
   | 'onboarding.failed'
   | 'onboarding.ready'
   | 'onboarding.demo_provisioned'

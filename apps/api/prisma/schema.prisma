@@ -425,6 +425,7 @@ model Restaurant {
   referredAcquisitions  RestaurantAcquisition[]     @relation("RestaurantAcquisitionReferrer")
   onboardingCases       OnboardingCase[]            @relation("OnboardingCaseRestaurant")
   onboardingDemoCases   OnboardingCase[]            @relation("OnboardingCaseDemo")
+  onboardingAssets      OnboardingCaseAsset[]       @relation("OnboardingAssetRestaurant")
   promotions            Promotion[]
   orderPromotions       OrderPromotion[]
 
@@ -1130,6 +1131,7 @@ model PlatformAdmin {
   onboardingCasesUpdated  OnboardingCase[] @relation("OnboardingCaseUpdatedBy")
   onboardingCasesAssigned OnboardingCase[] @relation("OnboardingCaseAssignedTo")
   onboardingCasesArchived OnboardingCase[] @relation("OnboardingCaseArchivedBy")
+  onboardingAssetsStaged  OnboardingCaseAsset[] @relation("OnboardingAssetStagedBy")
 
   @@map("platform_admins")
 }
@@ -1610,6 +1612,7 @@ model OnboardingCase {
   assignedTo PlatformAdmin? @relation("OnboardingCaseAssignedTo", fields: [assignedAdminId], references: [id], onDelete: SetNull)
   archivedBy PlatformAdmin? @relation("OnboardingCaseArchivedBy", fields: [archivedByAdminId], references: [id], onDelete: SetNull)
   menuImages OnboardingCaseMenuImage[]
+  assets     OnboardingCaseAsset[]
 
   @@index([status, updatedAt])
   @@index([archivedAt, updatedAt])
@@ -1639,6 +1642,55 @@ model OnboardingCaseMenuImage {
   @@index([caseId])
   @@index([expiresAt])
   @@map("onboarding_case_menu_images")
+}
+
+enum OnboardingAssetKind {
+  LOGO
+  COVER
+
+  @@map("onboarding_asset_kind")
+}
+
+enum OnboardingAssetStatus {
+  STAGED
+  ATTACHED
+  DISCARDED
+
+  @@map("onboarding_asset_status")
+}
+
+// Onboarding V2 branding: a logo / cover staged on a case BEFORE the restaurant exists, attached by the provisioning
+// saga. Never holds a client-supplied name or path: the staged file is `<id>.<ext>` in a private directory and the
+// final file `/media/<id>.<ext>`. The one-active-asset-per-(case, kind) partial unique index, the lifecycle CHECKs and
+// RLS live in migration 20261203100000_onboarding_branding_assets. docs/02-technical/ONBOARDING_V2_BRANDING.md.
+model OnboardingCaseAsset {
+  id                   String                @id @default(uuid()) @db.Uuid
+  caseId               String                @map("case_id") @db.Uuid
+  kind                 OnboardingAssetKind
+  status               OnboardingAssetStatus @default(STAGED)
+  contentType          String                @map("content_type") @db.VarChar(16)
+  sizeBytes            Int                   @map("size_bytes")
+  width                Int
+  height               Int
+  sha256               String                @db.Char(64)
+  stagedByAdminId      String?               @map("staged_by_admin_id") @db.Uuid
+  stagedAt             DateTime              @default(now()) @map("staged_at") @db.Timestamptz
+  expiresAt            DateTime              @map("expires_at") @db.Timestamptz
+  attachedAt           DateTime?             @map("attached_at") @db.Timestamptz
+  attachedRestaurantId String?               @map("attached_restaurant_id") @db.Uuid
+  discardedAt          DateTime?             @map("discarded_at") @db.Timestamptz
+  discardReason        String?               @map("discard_reason") @db.VarChar(24)
+  filesCleanedAt       DateTime?             @map("files_cleaned_at") @db.Timestamptz
+  createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz
+
+  case               OnboardingCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  stagedBy           PlatformAdmin? @relation("OnboardingAssetStagedBy", fields: [stagedByAdminId], references: [id], onDelete: SetNull)
+  attachedRestaurant Restaurant?    @relation("OnboardingAssetRestaurant", fields: [attachedRestaurantId], references: [id], onDelete: SetNull)
+
+  @@index([caseId])
+  @@index([status, expiresAt])
+  @@map("onboarding_case_assets")
 }
 
 // Manual suggestion rule (DEC-042): when `product` is in the Guest cart, suggest `suggestedProduct`.

@@ -14,10 +14,12 @@ import {
   grantOnboardingImport,
   importOnboardingMenu,
   recoverLegacyOnboardingMenu,
+  removeOnboardingBranding,
   revokeOnboardingImport,
   reviewOnboardingMenu,
   submitOnboardingForReview,
   updateOnboardingCase,
+  uploadOnboardingBranding,
   type AcquisitionDraft,
   type CustomerProblem,
   type ModeConfig,
@@ -446,7 +448,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
   /** Actions consume the revision only after any queued edits have been saved. */
   async function runAction(
     request: (revision: number) => Promise<OnboardingCase>,
-    kind: "submit" | "cancel" | "menu" | "grant" | "recover" | "final" | "deliver",
+    kind: "submit" | "cancel" | "menu" | "branding" | "grant" | "recover" | "final" | "deliver",
     pendingMenu: "normal" | "discard" | "preserve" = "normal",
   ): Promise<boolean> {
     if (!data || loadBusy || actionRef.current || conflictRef.current) return false;
@@ -519,13 +521,15 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
       } else if (code === "ONBOARDING_INCOMPLETE" && kind === "menu") {
         setActionError(caught instanceof ApiError && caught.problems.includes("ONBOARDING_IMPORT_EXPIRED")
           ? "onboarding.menu.error.expired" : "onboarding.menu.error.review");
+      } else if (kind === "branding" && caught instanceof ApiError && caught.status < 500) {
+        // The branding card shows its own specific message (type / size / dimensions / locked).
       } else {
         setActionError(kind === "recover" && code === "ONBOARDING_INVALID_TRANSITION"
           ? "onboarding.menu.recoverUnavailable"
           : kind === "deliver" && code === "ONBOARDING_INVALID_TRANSITION"
             ? "onboarding.handoff.deliveryChanged" : failure.key);
       }
-      if (kind === "menu" || kind === "grant" || kind === "recover" || kind === "final" || kind === "deliver" || code === "ONBOARDING_INCOMPLETE") {
+      if (kind === "menu" || kind === "branding" || kind === "grant" || kind === "recover" || kind === "final" || kind === "deliver" || code === "ONBOARDING_INCOMPLETE") {
         // A lost response can still have committed; reconciliations only read the case, never replay a mutation.
         try {
           const fresh = await getOnboardingCase(caseId);
@@ -793,7 +797,11 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
               }}
             />
           ) : null}
-          {current === "branding" ? <BrandingStep data={data} disabled={!editable || conflict} /> : null}
+          {current === "branding" ? (
+            <BrandingStep data={data} disabled={locked} busy={actionBusy}
+              onUpload={(kind, file, onError) => runAction((revision) => uploadOnboardingBranding(caseId, revision, kind, file).catch((caught: unknown) => { onError(caught); throw caught; }), "branding")}
+              onRemove={(kind, onError) => runAction((revision) => removeOnboardingBranding(caseId, revision, kind).catch((caught: unknown) => { onError(caught); throw caught; }), "branding")} />
+          ) : null}
           {current === "branches" ? (
             <BranchesStep data={data} disabled={locked} operations={form.details.operations}
               restaurant={form.details.restaurant} problems={pendingFields.has("operations") ? [] : (data.problems.operations ?? [])}

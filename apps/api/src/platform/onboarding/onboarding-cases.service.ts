@@ -69,6 +69,14 @@ import {
   sanitizeOnboardingMenuDraft,
   type OnboardingMenuDraft,
 } from './onboarding-menu';
+import {
+  discardCaseAssets,
+  loadBrandingView,
+} from './onboarding-branding-db';
+import type {
+  BrandingProblem,
+  BrandingView,
+} from './onboarding-branding';
 
 export interface AdminRef {
   id: string;
@@ -120,6 +128,10 @@ export interface OnboardingCaseView {
   };
   /** Onboarding V2: ordering preview and branch limits (null for a DEMO). */
   operations: OperationsView | null;
+  /** Staged logo / cover facts (never a path). Additive; see onboarding-branding.ts. */
+  branding: BrandingView;
+  /** Non-blocking: an uploaded logo / cover expired before the restaurant was created (never gates anything). */
+  brandingWarnings: BrandingProblem[];
   menuDraft: OnboardingMenuDraft | null;
   /** Non-blocking: languages in the draft the restaurant does not use, and default names filled as written. */
   menuLanguageNotes: MenuLanguageNotes | null;
@@ -830,6 +842,7 @@ export class OnboardingCasesService {
             revision: { increment: 1 },
           },
         });
+        await discardCaseAssets(tx, id, 'CASE_DELIVERED');
         await this.audit.record(
           {
             admin,
@@ -943,6 +956,9 @@ export class OnboardingCasesService {
       data: cancelledFields(admin.adminId, new Date()),
     });
     if (written.count !== 1) return this.writeRefused(id, revision);
+    await discardCaseAssets(this.prisma, id, 'CASE_CANCELLED', {
+      swallow: true,
+    });
     await this.audit.record({
       admin,
       action: 'onboarding.cancelled',
@@ -1028,6 +1044,7 @@ export class OnboardingCasesService {
           });
           if (written.count !== 1)
             return { outcome: 'invalidTransition', status: row.status };
+          await discardCaseAssets(tx, id, 'CASE_CANCELLED');
           await this.audit.record(
             {
               admin,
@@ -1326,6 +1343,7 @@ export class OnboardingCasesService {
     const ready = row.status === 'READY' || row.status === 'DELIVERED';
     const demoHistory = this.demoHistoryOf(row);
     const demoExpiresAt = row.demo?.demoExpiresAt ?? null;
+    const branding = await loadBrandingView(this.prisma, row);
     return {
       id: row.id,
       status: row.status,
@@ -1350,6 +1368,8 @@ export class OnboardingCasesService {
           : {}),
       },
       operations: prepared.view,
+      branding: branding.view,
+      brandingWarnings: branding.problems,
       menuDraft: readCaseMenu(row),
       menuLanguageNotes: this.languageNotes(row, details),
       menuProvenance:

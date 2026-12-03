@@ -41,6 +41,8 @@ import {
 } from './onboarding-operations.service';
 import { canTransition } from './onboarding-transitions';
 import { OnboardingHandoffLinksService } from './onboarding-handoff-links.service';
+import { BRANDING_ERROR } from './onboarding-branding';
+import { OnboardingBrandingService } from './onboarding-branding.service';
 
 interface ProvisionRequest {
   revision: number;
@@ -100,6 +102,7 @@ export class OnboardingProvisioningService {
     private readonly demos: DemoService,
     private readonly links: OnboardingHandoffLinksService,
     private readonly operations: OnboardingOperationsService,
+    private readonly branding: OnboardingBrandingService,
   ) {}
 
   async run(
@@ -128,6 +131,9 @@ export class OnboardingProvisioningService {
       );
       if (!restaurant) return this.cases.get(id);
       expectedRevision = restaurant.revision;
+      // Idempotent: attaches the staged logo / cover to the new restaurant (no-op without assets or on a retry).
+      stepError = BRANDING_ERROR.attachFailed;
+      await this.branding.attach(id, key, admin);
       stepError = 'ONBOARDING_MENU_PUBLISH_FAILED';
       const menu = await this.writer.publish(admin, {
         caseId: id,

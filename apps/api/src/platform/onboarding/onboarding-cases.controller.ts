@@ -201,7 +201,7 @@ const NOT_FOUND = {
 };
 
 /** Maps a service refusal to the platform error envelope; returns the data otherwise. */
-function unwrap<T>(result: CaseOutcome<T>): { data: T } {
+export function unwrap<T>(result: CaseOutcome<T>): { data: T } {
   switch (result.outcome) {
     case 'ok':
       return { data: result.data };
