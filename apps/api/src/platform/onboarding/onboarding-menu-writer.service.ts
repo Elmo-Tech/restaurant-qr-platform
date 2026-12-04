@@ -197,15 +197,6 @@ export class OnboardingMenuWriterService {
         if (await tx.menu.count({ where: { restaurantId } })) {
           return refuse('ONBOARDING_MENU_TARGET_NOT_EMPTY');
         }
-        // Recheck after lock waits and validation, immediately before the writes start.
-        if (expiresAt !== undefined && expiresAt <= Date.now()) {
-          return refuse('ONBOARDING_IMPORT_EXPIRED');
-        }
-        if (
-          row.menuProvenance !== 'MANUAL' &&
-          importGrantStatus(row) !== 'ACTIVE'
-        )
-          return refuse('ONBOARDING_IMPORT_GRANT_REQUIRED');
         const menuLocales = {
           defaultLocale: restaurant.defaultLocale,
           activeLocales: locales.map(({ locale }) => locale),
@@ -218,6 +209,13 @@ export class OnboardingMenuWriterService {
         if (!images.ok)
           return refuse('ONBOARDING_MENU_IMAGE_UNAVAILABLE', images.problems);
         const tenantPaths = this.images.pathsForPublish(images.staged);
+        // Image resolution can wait; recheck time-sensitive import gates under the case lock.
+        if (row.menuProvenance !== 'MANUAL') {
+          if (expiresAt === undefined || expiresAt <= Date.now())
+            return refuse('ONBOARDING_IMPORT_EXPIRED');
+          if (importGrantStatus(row) !== 'ACTIVE')
+            return refuse('ONBOARDING_IMPORT_GRANT_REQUIRED');
+        }
         const counts = await this.insertMenuGraph(
           tx,
           restaurant,

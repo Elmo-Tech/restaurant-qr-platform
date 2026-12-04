@@ -14,6 +14,11 @@ import {
 import { join } from 'node:path';
 import { ImageStorageService } from '../../storage/image-storage.service';
 import {
+  beginStagedWrite,
+  finishStagedWrite,
+  isStagedWritePending,
+} from './onboarding-staging-pending';
+import {
   ensurePublicationReceipt,
   sweepPublicationReceipts,
 } from './onboarding-publication-receipts';
@@ -56,6 +61,18 @@ export class OnboardingBrandingStorage {
     return join(this.root, STAGING_DIR_NAME);
   }
 
+  beginWrite(id: string, createDirectory: boolean) {
+    return beginStagedWrite(this.stagingDir, id, createDirectory);
+  }
+
+  finishWrite(id: string) {
+    return finishStagedWrite(this.stagingDir, id);
+  }
+
+  isWritePending(id: string) {
+    return isStagedWritePending(this.stagingDir, id);
+  }
+
   /** Recovery must not mistake a missing upload or staging directory for a deliberately missing asset. */
   async storageAvailable(): Promise<boolean> {
     try {
@@ -73,11 +90,12 @@ export class OnboardingBrandingStorage {
     target: string,
     buffer: Buffer,
     mode: number,
+    id: string,
     createDirectory = true,
   ) {
     if (createDirectory)
       await mkdir(this.stagingDir, { recursive: true, mode: 0o700 });
-    const temp = join(this.stagingDir, `.tmp-${randomUUID()}`);
+    const temp = join(this.stagingDir, `.tmp-${id}`);
     try {
       await writeFile(temp, buffer, { mode, flag: 'wx' });
       await rename(temp, target);
@@ -100,6 +118,7 @@ export class OnboardingBrandingStorage {
       join(this.stagingDir, name),
       buffer,
       0o600,
+      id,
       createDirectory,
     );
   }

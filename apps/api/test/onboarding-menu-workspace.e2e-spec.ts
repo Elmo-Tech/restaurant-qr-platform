@@ -1832,7 +1832,15 @@ describeSandbox('Onboarding menu workspace (real PostgreSQL)', () => {
         details: { path: ['caseId'], equals: t.caseId },
       },
     });
-    expect(entry.details).toMatchObject({ action: 'OMIT', products: 1 });
+    const restaurant = await prisma.restaurant.findUniqueOrThrow({
+      where: { id: t.restaurantId },
+      select: { id: true, name: true },
+    });
+    expect(entry).toMatchObject({
+      restaurantId: restaurant.id,
+      restaurantName: restaurant.name,
+      details: { caseId: t.caseId, action: 'OMIT', products: 1 },
+    });
     expect(JSON.stringify(entry.details)).not.toMatch(/media|\.png/);
     // Replaying the decision is refused (superseded revision), never applied twice.
     const replay = await call(
@@ -1902,14 +1910,27 @@ describeSandbox('Onboarding menu workspace (real PostgreSQL)', () => {
         })
       ).primaryImageAssetPath,
     ).toBe(staffPath);
-    expect(
-      await prisma.platformAuditLog.count({
-        where: {
-          action: 'onboarding.menu_image_recovered',
-          details: { path: ['caseId'], equals: t.caseId },
-        },
-      }),
-    ).toBe(1);
+    const events = await prisma.platformAuditLog.findMany({
+      where: {
+        action: 'onboarding.menu_image_recovered',
+        details: { path: ['caseId'], equals: t.caseId },
+      },
+    });
+    const restaurant = await prisma.restaurant.findUniqueOrThrow({
+      where: { id: t.restaurantId },
+      select: { id: true, name: true },
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      restaurantId: restaurant.id,
+      restaurantName: restaurant.name,
+      details: {
+        caseId: t.caseId,
+        action: 'REPLACE',
+        replacementImageId: replacement.id,
+      },
+    });
+    expect(JSON.stringify(events[0].details)).not.toMatch(/media|\.png/);
   });
 
   it('after publication: a replacement is published by the retry when the entity still references the lost image', async () => {

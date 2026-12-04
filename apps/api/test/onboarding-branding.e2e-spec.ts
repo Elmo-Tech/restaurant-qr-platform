@@ -15,9 +15,12 @@ import { AppModule } from './../src/app.module';
 import { PasswordHasherService } from './../src/auth/password/password-hasher.service';
 import { validationExceptionFactory } from './../src/common/http/validation-exception.factory';
 import { PrismaService } from './../src/database/prisma.service';
+import type { Prisma } from './../src/generated/prisma/client';
 import { ImageStorageService } from './../src/storage/image-storage.service';
 import { OnboardingBrandingService } from './../src/platform/onboarding/onboarding-branding.service';
 import { OnboardingBrandingStorage } from './../src/platform/onboarding/onboarding-branding-storage';
+import { OnboardingMenuImageStorage } from './../src/platform/onboarding/onboarding-menu-image-storage';
+import { OnboardingMenuImagesService } from './../src/platform/onboarding/onboarding-menu-images.service';
 import { PlatformAuditService } from './../src/platform/platform-audit.service';
 
 /**
@@ -388,6 +391,397 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
 
   const FORBIDDEN = /\/media\/|onboarding-staging|my private logo name/;
 
+  it.each(['branding', 'menu'] as const)(
+    'keeps a pending %s upload through both orphan sweeps before its PostgreSQL commit',
+    async (kind) => {
+      const c = await start();
+      let release!: () => void;
+      let reached!: (id: string) => void;
+      const paused = new Promise<string>((resolve) => {
+        reached = resolve;
+      });
+      const resume = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pause = async (id: string) => {
+        const path = join(stagingDir, `${id}.png`);
+        fixtures.files.push(path, join(stagingDir, `.pending-${id}`));
+        const old = new Date(Date.now() - 2 * 60 * 60_000);
+        utimesSync(path, old, old);
+        reached(id);
+        await resume;
+      };
+      const branding = app.get(OnboardingBrandingStorage);
+      const menuStorage = app.get(OnboardingMenuImageStorage);
+      const originalBranding = branding.writeStaged.bind(branding);
+      const originalMenu = menuStorage.write.bind(menuStorage);
+      const spy =
+        kind === 'branding'
+          ? jest
+              .spyOn(branding, 'writeStaged')
+              .mockImplementation(async (...args) => {
+                await originalBranding(...args);
+                await pause(args[0]);
+              })
+          : jest
+              .spyOn(menuStorage, 'write')
+              .mockImplementation(async (...args) => {
+                await originalMenu(...args);
+                await pause(args[0]);
+              });
+      const pending =
+        kind === 'branding'
+          ? upload(c, 'logo', png, c.revision).then((response) => response)
+          : request(app.getHttpServer())
+              .post(`/api/v1/platform${c.path}/menu-images`)
+              .set('Cookie', c.cookie)
+              .set('Origin', platformOrigin)
+              .attach('image', png, {
+                filename: 'test.png',
+                contentType: 'image/png',
+              })
+              .then((response) => response);
+      try {
+        const id = await paused;
+        await app.get(OnboardingBrandingService).cleanup();
+        await app.get(OnboardingMenuImagesService).sweep();
+        expect(existsSync(join(stagingDir, `${id}.png`))).toBe(true);
+        release();
+        expect((await pending).status).toBe(kind === 'branding' ? 200 : 201);
+        const owner =
+          kind === 'branding'
+            ? await prisma.onboardingCaseAsset.findUnique({ where: { id } })
+            : await prisma.onboardingCaseMenuImage.findUnique({
+                where: { id },
+              });
+        expect(owner).not.toBeNull();
+        expect(await readFile(join(stagingDir, `${id}.png`))).toEqual(png);
+      } finally {
+        release();
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['branding', 'menu'] as const)(
+    'retains the %s file and marker when post-commit marker cleanup fails',
+    async (kind) => {
+      const c = await start();
+      const storage =
+        kind === 'branding'
+          ? app.get(OnboardingBrandingStorage)
+          : app.get(OnboardingMenuImageStorage);
+      let imageId = '';
+      const spy = jest
+        .spyOn(storage, 'finishWrite')
+        .mockImplementation((id) => {
+          imageId = id;
+          return Promise.reject(new Error('response lost'));
+        });
+      try {
+        const response =
+          kind === 'branding'
+            ? await upload(c, 'logo', png, c.revision)
+            : await request(app.getHttpServer())
+                .post(`/api/v1/platform${c.path}/menu-images`)
+                .set('Cookie', c.cookie)
+                .set('Origin', platformOrigin)
+                .attach('image', png, {
+                  filename: 'test.png',
+                  contentType: 'image/png',
+                });
+        expect(response.status).toBe(500);
+        expect(imageId).not.toBe('');
+        const path = join(stagingDir, `${imageId}.png`);
+        const marker = join(stagingDir, `.pending-${imageId}`);
+        fixtures.files.push(path, marker);
+        const old = new Date(Date.now() - 2 * 60 * 60_000);
+        utimesSync(path, old, old);
+        await app.get(OnboardingBrandingService).cleanup();
+        await app.get(OnboardingMenuImagesService).sweep();
+        expect(existsSync(marker)).toBe(true);
+        expect(await readFile(path)).toEqual(png);
+        const owner =
+          kind === 'branding'
+            ? await prisma.onboardingCaseAsset.findUnique({
+                where: { id: imageId },
+              })
+            : await prisma.onboardingCaseMenuImage.findUnique({
+                where: { id: imageId },
+              });
+        expect(owner).not.toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('keeps a committed branding file when the transaction response is lost', async () => {
+    const c = await start();
+    const storage = app.get(OnboardingBrandingStorage);
+    const originalWrite = storage.writeStaged.bind(storage);
+    const originalTransaction = prisma.$transaction.bind(prisma);
+    let id = '';
+    let txSpy: jest.SpyInstance | undefined;
+    const writeSpy = jest
+      .spyOn(storage, 'writeStaged')
+      .mockImplementation(async (...args) => {
+        await originalWrite(...args);
+        id = args[0];
+        txSpy = jest
+          .spyOn(prisma, '$transaction')
+          .mockImplementationOnce((...txArgs) => {
+            const result = Reflect.apply(originalTransaction, prisma, txArgs);
+            return result.then(() => {
+              throw new Error('commit response lost');
+            });
+          });
+      });
+    try {
+      expect((await upload(c, 'logo', png, c.revision)).status).toBe(500);
+      txSpy?.mockRestore();
+      const path = join(stagingDir, `${id}.png`);
+      const marker = join(stagingDir, `.pending-${id}`);
+      fixtures.files.push(path, marker);
+      expect(
+        await prisma.onboardingCaseAsset.findUnique({ where: { id } }),
+      ).not.toBeNull();
+      const old = new Date(Date.now() - 2 * 60 * 60_000);
+      utimesSync(path, old, old);
+      await app.get(OnboardingBrandingService).cleanup();
+      await app.get(OnboardingMenuImagesService).sweep();
+      expect(existsSync(marker)).toBe(true);
+      expect(await readFile(path)).toEqual(png);
+    } finally {
+      txSpy?.mockRestore();
+      writeSpy.mockRestore();
+    }
+  });
+
+  it('keeps a committed menu image when the transaction response is lost', async () => {
+    const c = await start();
+    const storage = app.get(OnboardingMenuImageStorage);
+    const originalWrite = storage.write.bind(storage);
+    const originalTransaction = prisma.$transaction.bind(prisma);
+    let id = '';
+    const writeSpy = jest
+      .spyOn(storage, 'write')
+      .mockImplementation(async (...args) => {
+        id = args[0];
+        await originalWrite(...args);
+      });
+    const txSpy = jest
+      .spyOn(prisma, '$transaction')
+      .mockImplementationOnce((...args) => {
+        const result = Reflect.apply(originalTransaction, prisma, args);
+        return result.then(() => {
+          throw new Error('commit response lost');
+        });
+      });
+    try {
+      const response = await request(app.getHttpServer())
+        .post(`/api/v1/platform${c.path}/menu-images`)
+        .set('Cookie', c.cookie)
+        .set('Origin', platformOrigin)
+        .attach('image', png, {
+          filename: 'test.png',
+          contentType: 'image/png',
+        });
+      expect(response.status).toBe(500);
+      txSpy.mockRestore();
+      const path = join(stagingDir, `${id}.png`);
+      const marker = join(stagingDir, `.pending-${id}`);
+      fixtures.files.push(path, marker);
+      expect(
+        await prisma.onboardingCaseMenuImage.findUnique({ where: { id } }),
+      ).not.toBeNull();
+      const old = new Date(Date.now() - 2 * 60 * 60_000);
+      utimesSync(path, old, old);
+      await app.get(OnboardingBrandingService).cleanup();
+      await app.get(OnboardingMenuImagesService).sweep();
+      expect(existsSync(marker)).toBe(true);
+      expect(await readFile(path)).toEqual(png);
+    } finally {
+      txSpy.mockRestore();
+      writeSpy.mockRestore();
+    }
+  });
+
+  it('retains a menu marker when the transaction times out before the file operation settles', async () => {
+    const c = await start();
+    const storage = app.get(OnboardingMenuImageStorage);
+    const original = storage.write.bind(storage);
+    const originalTransaction = prisma.$transaction.bind(prisma);
+    const txSpy = jest
+      .spyOn(prisma, '$transaction')
+      .mockImplementationOnce((...args) => {
+        const callback = args[0];
+        return Reflect.apply(originalTransaction, prisma, [
+          async (tx: Prisma.TransactionClient) => {
+            await tx.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '1s'`;
+            return callback(tx);
+          },
+          ...args.slice(1),
+        ]) as never;
+      });
+    let release!: () => void;
+    let reached!: (id: string) => void;
+    let finished!: () => void;
+    const paused = new Promise<string>((resolve) => {
+      reached = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const completed = new Promise<void>((resolve) => {
+      finished = resolve;
+    });
+    const spy = jest
+      .spyOn(storage, 'write')
+      .mockImplementation(async (...args) => {
+        reached(args[0]);
+        await resume;
+        await original(...args);
+        finished();
+      });
+    const requestPromise = request(app.getHttpServer())
+      .post(`/api/v1/platform${c.path}/menu-images`)
+      .set('Cookie', c.cookie)
+      .set('Origin', platformOrigin)
+      .attach('image', png, { filename: 'test.png', contentType: 'image/png' })
+      .then((response) => response);
+    try {
+      const id = await paused;
+      const path = join(stagingDir, `${id}.png`);
+      const marker = join(stagingDir, `.pending-${id}`);
+      fixtures.files.push(path, marker);
+      txSpy.mockRestore();
+      // The second connection acquires the case lock only once PostgreSQL has
+      // terminated the idle upload transaction; the filesystem write is still paused.
+      await prisma.$queryRaw`SELECT id FROM onboarding_cases WHERE id = ${c.id}::uuid FOR UPDATE`;
+      expect(existsSync(marker)).toBe(true);
+      await app.get(OnboardingBrandingService).cleanup();
+      await app.get(OnboardingMenuImagesService).sweep();
+      release();
+      await completed;
+      expect((await requestPromise).status).toBe(500);
+      const old = new Date(Date.now() - 2 * 60 * 60_000);
+      utimesSync(path, old, old);
+      await app.get(OnboardingBrandingService).cleanup();
+      await app.get(OnboardingMenuImagesService).sweep();
+      expect(existsSync(marker)).toBe(true);
+      expect(await readFile(path)).toEqual(png);
+    } finally {
+      release();
+      txSpy.mockRestore();
+      spy.mockRestore();
+      await requestPromise.catch(() => undefined);
+    }
+  }, 20_000);
+
+  it('does not finalize away an upload waiting for its post-commit response', async () => {
+    const c = await start();
+    const storage = app.get(OnboardingMenuImageStorage);
+    const original = storage.finishWrite.bind(storage);
+    let release!: () => void;
+    let reached!: (id: string) => void;
+    const paused = new Promise<string>((resolve) => {
+      reached = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const spy = jest
+      .spyOn(storage, 'finishWrite')
+      .mockImplementation(async (id) => {
+        reached(id);
+        await resume;
+        await original(id);
+      });
+    const requestPromise = request(app.getHttpServer())
+      .post(`/api/v1/platform${c.path}/menu-images`)
+      .set('Cookie', c.cookie)
+      .set('Origin', platformOrigin)
+      .attach('image', png, { filename: 'test.png', contentType: 'image/png' })
+      .then((response) => response);
+    try {
+      const id = await paused;
+      fixtures.files.push(
+        join(stagingDir, `${id}.png`),
+        join(stagingDir, `.pending-${id}`),
+      );
+      await prisma.onboardingCase.update({
+        where: { id: c.id },
+        data: { menuPublishedAt: new Date() },
+      });
+      await expect(
+        app.get(OnboardingMenuImagesService).finalizePublished(c.id),
+      ).rejects.toThrow();
+      expect(
+        await prisma.onboardingCaseMenuImage.findUnique({ where: { id } }),
+      ).not.toBeNull();
+      expect(await readFile(join(stagingDir, `${id}.png`))).toEqual(png);
+      release();
+      expect((await requestPromise).status).toBe(201);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+
+  it('protects an aged active branding temporary file and fails closed on marker lookup errors', async () => {
+    const storage = app.get(OnboardingBrandingStorage);
+    const id = randomUUID();
+    await storage.beginWrite(id, true);
+    const marker = join(stagingDir, `.pending-${id}`);
+    const temporary = join(stagingDir, `.tmp-${id}`);
+    const orphanId = randomUUID();
+    const orphan = join(stagingDir, `${orphanId}.png`);
+    fixtures.files.push(marker, temporary, orphan);
+    writeFileSync(temporary, png);
+    writeFileSync(orphan, png);
+    const old = new Date(Date.now() - 2 * 60 * 60_000);
+    utimesSync(temporary, old, old);
+    utimesSync(orphan, old, old);
+    const original = storage.isWritePending.bind(storage);
+    const spy = jest
+      .spyOn(storage, 'isWritePending')
+      .mockImplementation((candidate) =>
+        candidate === orphanId
+          ? Promise.reject(new Error('marker stat failed'))
+          : original(candidate),
+      );
+    try {
+      await expect(
+        app.get(OnboardingBrandingService).cleanup(),
+      ).rejects.toThrow('marker stat failed');
+      expect(existsSync(temporary)).toBe(true);
+      expect(existsSync(orphan)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('preserves the previous branding when a replacement write fails', async () => {
+    const c = await start();
+    await put(c, 'logo', png);
+    const [previous] = await activeRows(c.id);
+    const storage = app.get(OnboardingBrandingStorage);
+    const spy = jest
+      .spyOn(storage, 'writeStaged')
+      .mockRejectedValueOnce(new Error('disk failed'));
+    try {
+      expect((await upload(c, 'logo', png2, c.revision)).status).toBe(500);
+      const [stillActive] = await activeRows(c.id);
+      expect(stillActive.id).toBe(previous.id);
+      expect(await readFile(join(stagingDir, `${previous.id}.png`))).toEqual(
+        png,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   // ---------------------------------------------------------------- guards
 
   it('refuses without a platform session, from a foreign Origin, without an Origin, and for an unknown kind', async () => {
@@ -575,6 +969,11 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       },
     });
     expect(audit).toHaveLength(2);
+    expect(
+      audit.every(
+        (event) => event.restaurantId === null && event.restaurantName === null,
+      ),
+    ).toBe(true);
     expect(JSON.stringify(audit)).not.toMatch(FORBIDDEN);
     expect(audit[0].details).toMatchObject({
       contentType: 'image/png',
@@ -1400,6 +1799,18 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
         where: { id: saved.restaurantId! },
       });
       expect(restaurant.logoAssetPath).toBeNull();
+      const expiredAudit = await prisma.platformAuditLog.findFirstOrThrow({
+        where: {
+          action: 'onboarding.branding_attached',
+          details: { path: ['caseId'], equals: c.id },
+        },
+      });
+      expect(expiredAudit).toMatchObject({
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        details: { caseId: c.id, outcome: 'EXPIRED' },
+      });
+      expect(JSON.stringify(expiredAudit.details)).not.toMatch(FORBIDDEN);
       expect(done.body.data.branding.logo).toMatchObject({
         present: false,
         expired: true,
@@ -1663,11 +2074,15 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
           details: { path: ['caseId'], equals: c.id },
         },
       });
-      expect(
-        audit.some(
-          (a) => (a.details as { recovery?: boolean }).recovery === true,
-        ),
-      ).toBe(true);
+      const recoveryAudit = audit.find(
+        (a) => (a.details as { recovery?: boolean }).recovery === true,
+      );
+      expect(recoveryAudit).toMatchObject({
+        restaurantId: restaurantBefore.id,
+        restaurantName: restaurantBefore.name,
+        details: { caseId: c.id, recovery: true },
+      });
+      expect(JSON.stringify(recoveryAudit?.details)).not.toMatch(FORBIDDEN);
     });
 
     it('omits a lost staged image explicitly: the tenant is created without it and nothing else changes', async () => {
@@ -1682,6 +2097,21 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       expect(removed.status).toBe(200);
       expect(removed.body.data).toMatchObject({ status: 'FAILED' });
       expect(removed.body.data.branding.cover.present).toBe(false);
+      const restaurant = await prisma.restaurant.findUniqueOrThrow({
+        where: { id: mid.restaurantId! },
+      });
+      const removalAudit = await prisma.platformAuditLog.findFirstOrThrow({
+        where: {
+          action: 'onboarding.branding_removed',
+          details: { path: ['caseId'], equals: c.id },
+        },
+      });
+      expect(removalAudit).toMatchObject({
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        details: { caseId: c.id, recovery: true },
+      });
+      expect(JSON.stringify(removalAudit.details)).not.toMatch(FORBIDDEN);
       expect(await caseSnapshot(c.id)).toEqual(before);
       // Replay with the superseded revision: refused, nothing happens twice.
       const replay = await send(

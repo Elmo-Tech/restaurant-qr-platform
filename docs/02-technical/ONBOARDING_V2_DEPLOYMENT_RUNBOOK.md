@@ -18,7 +18,7 @@ against a real database or a production data change. Read it with `COOLIFY_DEPLO
 ## 2. Shared volume requirements (hard requirements)
 
 1. **One filesystem for staging and `/media`.** `.onboarding-staging` lives *inside* the upload directory. Menu images are
-   published with a hard link and branding with a temp-file + `rename` between the two directories; both fail with `EXDEV`
+   published with a hard link; branding also uses a temporary file and a no-overwrite hard link. Hard links fail with `EXDEV`
    across filesystems or separate volume mounts. Mount **one** volume at `UPLOAD_LOCAL_DIR`
    (`/var/lib/restaurant-qr/uploads`), never a separate mount for the staging sub-directory.
 2. **Every API instance mounts the same volume** (including a blue/green overlap and any one-shot job that runs the API
@@ -36,6 +36,12 @@ against a real database or a production data change. Read it with `COOLIFY_DEPLO
    disposable staging files: both hourly sweeps use them to reconcile public files even after cases or rows disappear and
    after arbitrarily delayed writes. Monitor inode use, sweep duration and storage/ownership failures; mismatched fingerprints
    fail closed and require investigation. Back up the receipts with the same upload volume.
+8. Preserve private `.pending-<uuid>` upload markers with the volume. A crash or uncertain transaction response can leave
+   one indefinitely; neither sweeper removes it by age. It protects the matching staged file and can block cleanup or
+   readiness. To reconcile, first stop and drain **all** API writers and sweepers and ensure no delayed writer can resume;
+   verify ownership in both `onboarding_case_assets` and `onboarding_case_menu_images`, preserve every owned file, and
+   only then remove the marker. An unowned file may subsequently be collected by the normal sweep. Do not use this procedure
+   while any old or new writer can still access the volume.
 
 ## 3. Mixed-version writer restrictions
 
@@ -58,14 +64,16 @@ onboarding request, run the provisioning saga or run the sweeps.
 
 ## 4. Release sequence
 
-1. Preflight (read-only): `git rev-parse HEAD` equals the reviewed SHA; CI green on that SHA; the volume checks of §2; the
-   `migrate status` of a **copy** of the production database (restore the backup to a disposable database) lists exactly the
+1. Preflight (read-only): `git rev-parse HEAD` equals the reviewed SHA; CI green on that SHA; the volume checks of §2,
+   including independent verification that every API instance mounts the intended shared persistent volume (directory
+   existence alone is not proof). This volume identity verification is a mandatory production gate; do not proceed if it
+   cannot be established. The `migrate status` of a **copy** of the production database (restore the backup to a disposable database) lists exactly the
    two V2 migrations as not yet applied.
 2. Backups of the database and the uploads volume; verify a restore of both into a disposable environment.
 3. Quiesce onboarding writes and stop the old API writers (§3).
 4. `prisma migrate deploy` through the existing one-shot `migrate` service (never `db push`). It applies both migrations in
    sorted order.
-5. Start the new API (single instance first). Boot logs must show no sweep error; `GET /api/v1/health` ready.
+5. Confirm the migration service exited successfully and `prisma migrate status` reports the expected schema; resolve any failure before starting writers. Start the new API (single instance first). Boot logs must show no sweep error; `GET /health` returns `200 {"status":"ok"}` and `GET /ready` returns `200 {"status":"ready"}`. Both routes are unprefixed. `/ready` checks only current PostgreSQL connectivity (`SELECT 1`), not migration completion or schema compatibility; a successful readiness probe cannot replace the migration gate.
 6. Smoke on a **test** case only (no customer data): create a REAL case, upload a logo, stage a menu image, review,
    provision to READY, open the Guest menu, check the logo / image URLs under `/media/`, check that
    `/media/.onboarding-staging/` answers 404. The committed browser journey
@@ -102,11 +110,15 @@ SELECT count(*) FROM onboarding_case_assets WHERE status = 'ATTACHED' AND files_
 **Optional schema rollback** (only after the application rollback, with verified backups, and when the tables hold nothing
 you need; the old build ignores them otherwise):
 
+Run the entire block in **one session** with errors stopping execution (for example, `psql -X -v ON_ERROR_STOP=1`); do not execute individual statements separately. All V2 writers and migration jobs must remain stopped. On any error or interrupted connection, do not continue or start writers: verify the transaction rolled back and inspect both schema and migration history before choosing recovery.
+
 ```sql
+BEGIN;
 DROP TABLE "onboarding_case_assets"; DROP TYPE "onboarding_asset_status"; DROP TYPE "onboarding_asset_kind";
 DROP TABLE "onboarding_case_menu_images";
 DELETE FROM _prisma_migrations
  WHERE migration_name IN ('20261203100000_onboarding_branding_assets','20261203130000_onboarding_menu_workspace');
+COMMIT;
 ```
 
 The `DELETE` is **required**: with the rows left, `migrate deploy` and `migrate status` report "up to date" while the tables
@@ -115,6 +127,8 @@ the statements above, all pre-existing data and the schema signature equal main'
 both migrations. Staged files and permanent publication receipts stay under `<UPLOAD_LOCAL_DIR>/.onboarding-staging`. Do not remove
 receipts: an old build does not run their V2 sweeper, so application rollback requires a separately reviewed reconciliation
 plan and monitoring until V2 is restored.
+
+**Accepted operational debt:** Some validation and cleanup paths still perform filesystem I/O while database transactions or row locks are held; a slow or unavailable volume can prolong locks or cause transaction timeouts. Publication itself uses the separate publish-then-confirm protocol, not an I/O-under-lock guarantee for all paths. Monitor lock waits, transaction timeouts and storage latency; investigate persistent failures before reopening writes. Receipt sweeps read the staging directory and revisit every retained receipt, rather than using bounded batches or a cursor; work and inode use grow with lifetime publications, and multiple API instances can repeat the work. Monitor receipt count, inode use, sweep duration and database/storage load. Batching or indexing requires a separately reviewed design that preserves indefinite receipts, fingerprint checks and reference-guarded reconciliation; do not delete receipts to reduce load.
 
 ## 6. Operator recovery (no redeploy, no database access)
 

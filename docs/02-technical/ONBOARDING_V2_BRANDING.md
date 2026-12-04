@@ -94,9 +94,16 @@ The console repeats type / size / dimension checks as hints only (`lib/onboardin
   client, and the attach step only reads the rows of the case being provisioned and writes only that case's restaurant.
 - Concurrency: every action locks the case row (`SELECT … FOR UPDATE`), checks the revision and editability, bumps the
   revision and audits in the same transaction (same rules as menu import). The case lock is always taken before an asset
-  row. Staged files are written before the transaction (new unique name; removed again if the transaction refuses).
-  Publication performs **no file I/O inside a transaction or lock** (publish-then-confirm, §5 step 4), so a stalled disk
-  or a transaction timeout cannot outlive the lock that was meant to protect it.
+  row. Before writing a uniquely named staged branding or menu image, the uploader creates a private `.pending-<uuid>`
+  marker on the shared staging volume. Both orphan sweepers check it before checking database ownership and unlinking;
+  row cleanup also respects it. The marker is removed only after file I/O and a definite transaction result settle.
+  An error, uncertain commit or crash can leave it permanently: no timeout or sweep removes it automatically. With all API
+  writers and sweepers stopped, an operator must verify the corresponding rows in both `onboarding_case_assets` and
+  `onboarding_case_menu_images`, preserve any owned file, and remove the marker only after confirming no writer can resume.
+  Unowned files can then be collected by the normal sweep. All instances must share the same persistent staging volume;
+  a marker lookup error fails closed. Do not mix builds unaware of markers with this version.
+  Publication uses publish-then-confirm (§5 step 4), but some validation and cleanup paths still perform file I/O while
+  database locks are held; see the accepted operational debt in `ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md`.
 
 ---
 
@@ -190,7 +197,7 @@ after the case update; the terminal-case sweep is its recovery path. None touche
 `20261203100000_onboarding_branding_assets`: forward-only and additive (two enums + one table; no existing table, column or row
 changed). RLS and `REVOKE` follow `20261128090000_onboarding_cases`.
 
-Rollback (nothing else references the table):
+The following is the branding DDL only, **not a complete or standalone rollback**. Use the transactional procedure and migration-history cleanup in `ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md` §5; nothing else references this table:
 
 ```sql
 DROP TABLE "onboarding_case_assets"; DROP TYPE "onboarding_asset_status"; DROP TYPE "onboarding_asset_kind";

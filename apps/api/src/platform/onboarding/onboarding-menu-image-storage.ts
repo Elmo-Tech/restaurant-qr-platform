@@ -13,6 +13,11 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  beginStagedWrite,
+  finishStagedWrite,
+  isStagedWritePending,
+} from './onboarding-staging-pending';
+import {
   ensurePublicationReceipt,
   inspectPublicationFile,
   sweepPublicationReceipts,
@@ -51,6 +56,18 @@ export class OnboardingMenuImageStorage {
 
   private directory() {
     return join(this.images.getUploadDir(), STAGING_DIRECTORY);
+  }
+
+  beginWrite(id: string, createDirectory: boolean) {
+    return beginStagedWrite(this.directory(), id, createDirectory);
+  }
+
+  finishWrite(id: string) {
+    return finishStagedWrite(this.directory(), id);
+  }
+
+  isWritePending(id: string) {
+    return isStagedWritePending(this.directory(), id);
   }
 
   fileName(id: string, mimeType: string): string | null {
@@ -131,6 +148,7 @@ export class OnboardingMenuImageStorage {
   }
 
   async remove(id: string, mimeType: string): Promise<void> {
+    if (await this.isWritePending(id)) return;
     const name = this.fileName(id, mimeType);
     if (name) await this.removeFile(name);
   }

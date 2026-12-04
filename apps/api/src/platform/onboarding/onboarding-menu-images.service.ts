@@ -297,7 +297,6 @@ export class OnboardingMenuImagesService
     }
     const id = randomUUID();
     const sha256 = createHash('sha256').update(file.buffer).digest('hex');
-    let written = false;
     try {
       const row = await this.prisma.$transaction(async (tx) => {
         const owner = await this.lockEditableCase(tx, caseId);
@@ -336,13 +335,13 @@ export class OnboardingMenuImagesService
             'This case has reached its staged image limit. Remove unused images first.',
           );
         }
+        await this.storage.beginWrite(id, createDirectory);
         await this.storage.write(
           id,
           file.mimetype,
           file.buffer,
           createDirectory,
         );
-        written = true;
         const created = await tx.onboardingCaseMenuImage.create({
           data: {
             id,
@@ -367,10 +366,13 @@ export class OnboardingMenuImagesService
         );
         return created;
       });
+      await this.storage.finishWrite(id);
       return toView(row);
     } catch (error) {
-      if (written)
-        await this.storage.remove(id, file.mimetype).catch(() => undefined);
+      // The response may be uncertain; retain the marker and bytes for manual reconciliation.
+      this.logger.warn(
+        'Menu image upload outcome uncertain; staging marker retained.',
+      );
       throw error;
     }
   }
@@ -656,6 +658,7 @@ export class OnboardingMenuImagesService
             mode: true,
             revision: true,
             restaurantId: true,
+            restaurant: { select: { id: true, name: true } },
             restaurantProvisionedAt: true,
             menuPublishedAt: true,
             archivedAt: true,
@@ -718,6 +721,7 @@ export class OnboardingMenuImagesService
           {
             admin,
             action: 'onboarding.menu_image_recovered',
+            restaurant: row.restaurant,
             details: {
               caseId,
               imageId: image.id,
@@ -1167,8 +1171,12 @@ export class OnboardingMenuImagesService
         );
         // Recovery can attach a replacement after the plan was read. Never remove a newly referenced row before
         // this run has actually promoted it; leave it for the next retry/sweep.
+        const writes = await Promise.all(
+          rows.map((row) => this.storage.isWritePending(row.id)),
+        );
         const removable = rows.filter(
-          (row) =>
+          (row, index) =>
+            !writes[index] &&
             known.has(row.id) &&
             (!referenced.has(row.id) || plan.referenced.has(row.id)),
         );
@@ -1180,7 +1188,9 @@ export class OnboardingMenuImagesService
           removed: removable,
           unreferenced: removable.filter((row) => !referenced.has(row.id)),
           pending: rows.some(
-            (row) => referenced.has(row.id) && !plan.referenced.has(row.id),
+            (row, index) =>
+              writes[index] ||
+              (referenced.has(row.id) && !plan.referenced.has(row.id)),
           ),
         };
       },
@@ -1279,8 +1289,12 @@ export class OnboardingMenuImagesService
         const candidates = await tx.onboardingCaseMenuImage.findMany({
           where: { caseId, id: { in: candidateIds } },
         });
+        const pending = await Promise.all(
+          candidates.map((image) => this.storage.isWritePending(image.id)),
+        );
         const deletable = candidates.filter(
-          (image) =>
+          (image, index) =>
+            !pending[index] &&
             !current.menuPublishedAt &&
             (image.expiresAt <= now ||
               current.status === 'CANCELLED' ||
@@ -1317,6 +1331,7 @@ export class OnboardingMenuImagesService
         now.getTime() - file.modifiedMs < ORPHAN_FILE_GRACE_MS
       )
         continue;
+      if (await this.storage.isWritePending(id)) continue;
       // Re-check right before unlinking: an upload may have committed its row meanwhile.
       const [menuOwner, brandingOwner] = await Promise.all([
         this.prisma.onboardingCaseMenuImage.count({ where: { id } }),

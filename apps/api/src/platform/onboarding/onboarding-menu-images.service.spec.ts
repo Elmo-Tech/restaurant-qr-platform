@@ -78,6 +78,7 @@ describe('OnboardingMenuImagesService transaction boundaries', () => {
     };
     const storage = {
       sweepPublicationReceipts: jest.fn().mockResolvedValue(undefined),
+      isWritePending: jest.fn().mockResolvedValue(false),
       listFiles: jest.fn().mockResolvedValue([]),
       remove: jest.fn(),
     };
@@ -90,6 +91,57 @@ describe('OnboardingMenuImagesService transaction boundaries', () => {
     );
     expect(await service.sweep(now)).toEqual({ rows: 0, files: 0 });
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.onboardingCaseMenuImage.deleteMany).not.toHaveBeenCalled();
+    expect(storage.remove).not.toHaveBeenCalled();
+  });
+
+  it('does not delete an expired image while its upload is pending', async () => {
+    const now = new Date('2026-12-03T12:00:00Z');
+    const expired = {
+      ...image,
+      expiresAt: new Date(0),
+      createdAt: new Date(0),
+    };
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: caseId }]),
+      onboardingCase: {
+        findUnique: jest.fn().mockResolvedValue({
+          status: 'DRAFT',
+          menuPublishedAt: null,
+          menuDraft: null,
+        }),
+      },
+      onboardingCaseMenuImage: {
+        findMany: jest.fn().mockResolvedValue([expired]),
+        deleteMany: jest.fn(),
+      },
+    };
+    const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn(
+        async (run: (client: typeof tx) => Promise<unknown>) => run(tx),
+      ),
+      onboardingCaseMenuImage: {
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([expired])
+          .mockResolvedValueOnce([{ id }]),
+      },
+    };
+    const storage = {
+      isWritePending: jest.fn().mockResolvedValue(true),
+      sweepPublicationReceipts: jest.fn().mockResolvedValue(undefined),
+      listFiles: jest.fn().mockResolvedValue([]),
+      remove: jest.fn(),
+    };
+    const service = new OnboardingMenuImagesService(
+      prisma as never,
+      {} as never,
+      storage as never,
+      {} as never,
+      {} as never,
+    );
+    expect(await service.sweep(now)).toEqual({ rows: 0, files: 0 });
     expect(tx.onboardingCaseMenuImage.deleteMany).not.toHaveBeenCalled();
     expect(storage.remove).not.toHaveBeenCalled();
   });

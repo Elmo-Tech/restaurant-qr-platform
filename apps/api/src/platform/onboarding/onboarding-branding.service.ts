@@ -50,6 +50,7 @@ async function lockCase(tx: Prisma.TransactionClient, id: string) {
       mode: true,
       revision: true,
       restaurantId: true,
+      restaurant: { select: { id: true, name: true } },
       restaurantProvisionedAt: true,
       provisioningKey: true,
       archivedAt: true,
@@ -127,12 +128,18 @@ export class OnboardingBrandingService
     const attachedCheck = await this.attachedAvailability(id, kind);
 
     const assetId = randomUUID();
-    await this.storage.writeStaged(
-      assetId,
-      meta.mimeType,
-      buffer,
-      createDirectory,
-    );
+    await this.storage.beginWrite(assetId, createDirectory);
+    try {
+      await this.storage.writeStaged(
+        assetId,
+        meta.mimeType,
+        buffer,
+        createDirectory,
+      );
+    } catch (error) {
+      await this.storage.finishWrite(assetId).catch(() => undefined);
+      throw error;
+    }
     let replaced: Asset | null = null;
     let outcome: CaseOutcome<null>;
     try {
@@ -211,6 +218,7 @@ export class OnboardingBrandingService
             {
               admin,
               action: 'onboarding.branding_staged',
+              restaurant: row!.restaurant,
               details: {
                 caseId: id,
                 kind,
@@ -231,17 +239,20 @@ export class OnboardingBrandingService
         result.outcome === 'ok' ? { outcome: 'ok', data: null } : result;
       if (result.outcome === 'ok') replaced = result.data;
     } catch (error) {
-      await this.storage
-        .removeStaged(assetId, meta.mimeType)
-        .catch(() => undefined);
+      // The response may be uncertain; retain the marker and bytes for manual reconciliation.
+      this.logger.warn(
+        'Branding upload outcome uncertain; staging marker retained.',
+      );
       throw error;
     }
     if (outcome.outcome !== 'ok') {
       await this.storage
         .removeStaged(assetId, meta.mimeType)
         .catch(() => undefined);
+      await this.storage.finishWrite(assetId);
       return outcome;
     }
+    await this.storage.finishWrite(assetId);
     if (replaced) await this.cleanupRow(replaced);
     return this.cases.get(id);
   }
@@ -319,6 +330,7 @@ export class OnboardingBrandingService
           {
             admin,
             action: 'onboarding.branding_removed',
+            restaurant: row!.restaurant,
             details: {
               caseId: id,
               kind,
@@ -564,6 +576,7 @@ export class OnboardingBrandingService
           {
             admin,
             action: 'onboarding.branding_attached',
+            restaurant: current.restaurant,
             details: { caseId: id, outcome: reason },
           },
           tx,
@@ -753,6 +766,7 @@ export class OnboardingBrandingService
   /** Removes the files of one asset row and stamps the row. Best-effort: the sweep repeats it. */
   private async cleanupRow(asset: Asset) {
     try {
+      if (await this.storage.isWritePending(asset.id)) return;
       let stamp = true;
       if (asset.status === 'ATTACHED') {
         const state = await this.finishAttached(asset);
@@ -825,10 +839,14 @@ export class OnboardingBrandingService
           row.status === 'PROVISIONING'
         )
           return;
-        const expired = await tx.onboardingCaseAsset.findMany({
+        const candidates = await tx.onboardingCaseAsset.findMany({
           where: { caseId, status: 'STAGED', expiresAt: { lte: now } },
           select: { id: true, kind: true },
         });
+        const pending = await Promise.all(
+          candidates.map((asset) => this.storage.isWritePending(asset.id)),
+        );
+        const expired = candidates.filter((_, index) => !pending[index]);
         if (!expired.length) return;
         await tx.onboardingCaseAsset.updateMany({
           where: { id: { in: expired.map((asset) => asset.id) } },
@@ -921,7 +939,12 @@ export class OnboardingBrandingService
       (file) => file.modifiedAt.getTime() < cutoff,
     );
     const temp = old.filter((file) => isStagingTempFile(file.name));
-    for (const file of temp) await this.storage.removeStagingFile(file.name);
+    for (const file of temp) {
+      const identity = parseStagingFileName(`${file.name.slice(5)}.png`);
+      if (identity && (await this.storage.isWritePending(identity.id)))
+        continue;
+      await this.storage.removeStagingFile(file.name);
+    }
     const named = old
       .map((file) => ({ file, parsed: parseStagingFileName(file.name) }))
       .filter((entry) => entry.parsed);
@@ -943,6 +966,7 @@ export class OnboardingBrandingService
     ]);
     for (const { file, parsed } of named) {
       if (live.has(parsed!.id)) continue;
+      if (await this.storage.isWritePending(parsed!.id)) continue;
       // An upload may have committed its ownership since the scan.
       const [branding, menu] = await Promise.all([
         this.prisma.onboardingCaseAsset.count({

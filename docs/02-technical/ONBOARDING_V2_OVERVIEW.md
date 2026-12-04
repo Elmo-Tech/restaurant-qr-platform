@@ -61,7 +61,7 @@ settings (`PATCH` stays refused) or overwrites a value Staff changed (compare-an
 ## Publication ordering for images (security)
 
 Staged images are never reachable under the public `/media` route before the transaction that stores the final reference
-commits. Publication of the bytes is then **publish-then-confirm with no file I/O inside any transaction or lock**:
+commits. Publication of the bytes is then **publish-then-confirm**, with the publication write / link outside database transactions and locks:
 decide under a short transaction, write / link the verified private bytes outside any lock, then confirm under a second short
 transaction that the restaurant still references the file and retire it if not. A durable receipt keeps a late or
 interrupted publication discoverable for subsequent guarded cleanup, even after its case row disappears. A healthy sweep

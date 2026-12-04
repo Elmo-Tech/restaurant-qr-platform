@@ -68,6 +68,14 @@ const BRANDING_DOC = join(
   '02-technical',
   'ONBOARDING_V2_BRANDING.md',
 );
+const RUNBOOK = join(
+  API_ROOT,
+  '..',
+  '..',
+  'docs',
+  '02-technical',
+  'ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md',
+);
 const PRISMA_CLI = require.resolve('prisma/build/index.js');
 
 /** The two migrations this PR adds on top of main (hard-coded exclusion list; everything else IS main). */
@@ -1743,6 +1751,32 @@ describeSandbox(
         expect((await statusBranch()).out).toContain(
           'Database schema is up to date!',
         );
+      }, 300_000);
+
+      it('(e6) executes the runbook transaction verbatim and rolls back a mid-block failure', async () => {
+        const doc = readFileSync(RUNBOOK, 'utf8');
+        const section = doc.split('**Optional schema rollback**')[1];
+        const sql = /```sql\n([\s\S]*?)```/.exec(section)?.[1].trim();
+        expect(sql).toBeDefined();
+        expect(sql).toMatch(/^BEGIN;[\s\S]*COMMIT;$/);
+        const history = await migrationRows();
+        // Inject a failing statement immediately before COMMIT; PostgreSQL must undo both DDL and history deletion.
+        const interrupted = sql!.replace(/COMMIT;$/, 'SELECT 1 / 0; COMMIT;');
+        await expect(db.query(interrupted)).rejects.toThrow();
+        await db.query('ROLLBACK');
+        for (const table of NEW_TABLES)
+          expect(await regclass(table)).toBe(table);
+        expect(await migrationRows()).toEqual(history);
+        await db.query(sql!);
+        for (const table of NEW_TABLES)
+          expect(await regclass(table)).toBeNull();
+        expect(await migrationRows()).toEqual(mainMigrationRows);
+        expect(await signature()).toEqual(mainSignature);
+        expect((await snapshot(mainTables)).tables).toEqual(preRollback.tables);
+        const forward = await deployBranch();
+        expect(forward.code).toBe(0);
+        for (const table of NEW_TABLES)
+          expect(await regclass(table)).toBe(table);
       }, 300_000);
     });
   },

@@ -158,7 +158,7 @@ The writer validates inside the menu transaction and before writing:
 Otherwise publication is refused (nothing written) with code **`ONBOARDING_MENU_IMAGE_UNAVAILABLE`** and
 `problems: ["menus[0].categories[1].products[2].image", …]` (entity paths). Nothing is dropped or substituted.
 The committed menu stores deterministic `/media/<stagedImageId>.<ext>` paths without exposing staged bytes before commit.
-After commit, `finalizePublished` is **publish-then-confirm with no file I/O inside any transaction or lock**:
+After commit, `finalizePublished` uses **publish-then-confirm**, with the publication write / link outside database transactions and locks (other validation and cleanup paths still perform file I/O under locks; see the deployment runbook):
 
 1. a short transaction decides which staged rows the restaurant's products / categories still reference;
 2. outside any lock, each such file is promoted (atomic hard link into the media volume, then fingerprint check; this
@@ -237,12 +237,12 @@ CHECKs, FK `ON DELETE CASCADE`, and a one-use `recovery_only` flag for fresh rep
 other onboarding table (found missing by the upgrade rehearsal and fixed in this still-unmerged migration). No enum, no
 existing object touched. Rehearsed by `onboarding-v2-migration.e2e-spec.ts` (see the deployment runbook).
 
-Rollback (only the table; staged files stay under `.onboarding-staging`):
+The following is the menu DDL only, **not a complete or standalone rollback**. Use the single transactional procedure in the deployment runbook §5 (staged files stay under `.onboarding-staging`):
 
 ```sql
 DROP TABLE "onboarding_case_menu_images";
 ```
 
-then delete the migration's `_prisma_migrations` row (runbook §5; `migrate resolve --rolled-back` refuses with `P3012`).
+The runbook includes the required `_prisma_migrations` deletion in the same transaction (`migrate resolve --rolled-back` refuses with `P3012`).
 Dropping the table discards unpublished staged-image rows; never do it while a case has `menu_published_at` set and rows
 left (committed `/media/<id>` references would stay unpromoted).

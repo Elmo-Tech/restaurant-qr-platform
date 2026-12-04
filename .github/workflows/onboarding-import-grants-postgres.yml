@@ -77,6 +77,7 @@ jobs:
           src/platform/onboarding/onboarding-import-grant.spec.ts
           src/platform/onboarding/onboarding-menu-import.spec.ts
           src/platform/onboarding/onboarding-menu.spec.ts
+          src/platform/onboarding/onboarding-menu-writer.service.spec.ts
           src/platform/onboarding/onboarding-menu-locales.spec.ts
           src/platform/onboarding/onboarding-operations.spec.ts
           src/platform/onboarding/onboarding-branding.spec.ts
