@@ -2,9 +2,17 @@ import { Module } from '@nestjs/common';
 import { MenuImportModule } from '../menu-import/menu-import.module';
 import { PublicModule } from '../public/public.module';
 import { OnboardingMenuImportService } from './onboarding/onboarding-menu-import.service';
+import { OnboardingMenuImagesController } from './onboarding/onboarding-menu-images.controller';
+import { OnboardingMenuImagesService } from './onboarding/onboarding-menu-images.service';
+import { OnboardingMenuImageStorage } from './onboarding/onboarding-menu-image-storage';
+import { FoodImageMatchingModule } from '../menu/food-image-matching.module';
 import { OnboardingMenuWriterService } from './onboarding/onboarding-menu-writer.service';
 import { OnboardingHandoffLinksService } from './onboarding/onboarding-handoff-links.service';
 import { OnboardingProvisioningService } from './onboarding/onboarding-provisioning.service';
+import { OnboardingOperationsService } from './onboarding/onboarding-operations.service';
+import { OnboardingBrandingController } from './onboarding/onboarding-branding.controller';
+import { OnboardingBrandingService } from './onboarding/onboarding-branding.service';
+import { OnboardingBrandingStorage } from './onboarding/onboarding-branding-storage';
 import { AuthModule } from '../auth/auth.module';
 import { DatabaseModule } from '../database/database.module';
 import { StorageModule } from '../storage/storage.module';
@@ -56,6 +64,7 @@ import { PlatformController } from './platform.controller';
     StorageModule,
     MenuImportModule,
     PublicModule,
+    FoodImageMatchingModule,
   ],
   controllers: [
     PlatformController,
@@ -67,6 +76,8 @@ import { PlatformController } from './platform.controller';
     PlatformRequestsController,
     PlatformLeadsController,
     OnboardingCasesController,
+    OnboardingMenuImagesController,
+    OnboardingBrandingController,
   ],
   providers: [
     PlatformAuthService,
@@ -92,8 +103,13 @@ import { PlatformController } from './platform.controller';
     OnboardingCasesService,
     OnboardingMenuImportService,
     OnboardingMenuWriterService,
+    OnboardingMenuImagesService,
+    OnboardingMenuImageStorage,
     OnboardingProvisioningService,
+    OnboardingOperationsService,
     OnboardingHandoffLinksService,
+    OnboardingBrandingStorage,
+    OnboardingBrandingService,
   ],
   // the restaurant-facing "My subscription" module records its requests in the same audit log
   exports: [PlatformAuditService],

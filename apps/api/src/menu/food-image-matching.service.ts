@@ -38,7 +38,8 @@ interface CatalogImage extends MatchableFoodImage {
   mimeType: string;
 }
 
-const eligible = {
+/** The ONE definition of an assignable library image (also used by the Platform onboarding workspace). */
+export const eligible = {
   status: 'PUBLISHED',
   taxonomyManaged: true,
   categoryId: { not: null },

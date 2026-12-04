@@ -183,6 +183,14 @@ class PatchBody extends RevisionBody {
   @IsOptional()
   @IsIn(ONBOARDING_MODES)
   mode?: OnboardingModeKey | null;
+
+  // Draft-local keys whose existing menu image the operator explicitly confirmed to replace.
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(40, { each: true })
+  confirmImageReplacements?: string[];
 }
 
 const NOT_FOUND = {
@@ -193,7 +201,7 @@ const NOT_FOUND = {
 };
 
 /** Maps a service refusal to the platform error envelope; returns the data otherwise. */
-function unwrap<T>(result: CaseOutcome<T>): { data: T } {
+export function unwrap<T>(result: CaseOutcome<T>): { data: T } {
   switch (result.outcome) {
     case 'ok':
       return { data: result.data };
@@ -295,6 +303,7 @@ function unwrap<T>(result: CaseOutcome<T>): { data: T } {
               ...result.problems.customer,
               ...result.problems.mode,
               ...(result.problems.menu ?? []),
+              ...(result.problems.operations ?? []).map((p) => p.code),
             ],
             details: result.problems,
           },
@@ -397,6 +406,7 @@ export class OnboardingCasesController {
         details: body.details,
         modeConfig: body.modeConfig,
         menuDraft: body.menuDraft,
+        confirmImageReplacements: body.confirmImageReplacements,
         mode: body.mode,
       }),
     );

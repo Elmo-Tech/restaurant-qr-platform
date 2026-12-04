@@ -4,11 +4,14 @@
  * `apps/api/src/platform/onboarding/onboarding-details.ts`, which stays authoritative for completion.
  *
  * - The operator first chooses REAL / TRIAL / DEMO.
- * - REAL / TRIAL (and a case with no mode yet): mode → customer → menu → review → handoff.
+ * - REAL / TRIAL (and a case with no mode yet): mode → customer → branding → branches → menu → review → handoff.
+ *   Branding and branches / operations are optional preparation steps (Onboarding V2): they never gate review.
  * - DEMO: mode (label, kind, duration, optional package) → review → handoff. No customer or menu step.
  */
-export const ONBOARDING_STEPS = ["mode", "customer", "menu", "review", "handoff"] as const;
+export const ONBOARDING_STEPS = ["mode", "customer", "branding", "branches", "menu", "review", "handoff"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
+/** Mirrors `OPTIONAL_STEPS` in the API: skipped by progress and by "first open step". */
+export const OPTIONAL_STEPS: readonly OnboardingStep[] = ["branding", "branches"];
 export type StepMode = "REAL" | "TRIAL" | "DEMO";
 
 export function stepsForMode(mode: StepMode | null): OnboardingStep[] {
@@ -43,7 +46,7 @@ export function visibleStep(mode: StepMode | null, step: OnboardingStep): Onboar
 
 /** Progress counts only the steps of the case's own path (a stored "customer" never counts for a DEMO). */
 export function stepProgress(mode: StepMode | null, completedSteps: readonly string[]): { done: number; total: number } {
-  const path = stepsForMode(mode);
+  const path = stepsForMode(mode).filter((step) => !OPTIONAL_STEPS.includes(step));
   return { done: path.filter((step) => completedSteps.includes(step)).length, total: path.length };
 }
 
@@ -61,6 +64,7 @@ export function firstOpenStep(state: FirstOpenState): OnboardingStep {
   if (state.status !== "DRAFT") return "review";
   for (const step of stepsForMode(state.mode)) {
     if (step === "review" || step === "handoff") break;
+    if (OPTIONAL_STEPS.includes(step)) continue;
     if (step === "mode" && state.mode === null) return "mode";
     if (!state.completedSteps.includes(step)) return step;
   }

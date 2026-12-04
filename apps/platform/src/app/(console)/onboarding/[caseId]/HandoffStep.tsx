@@ -94,6 +94,9 @@ export function HandoffStep({ data, demoLink, busy, disabled, onDeliver, onReloa
             </Card>
             <GenericQr key={links.guestMenuUrl} guestMenuUrl={links.guestMenuUrl} disabled={disabled} />
           </div>
+          {data.details.operations && data.details.operations.branches.length > 0 ? (
+            <Alert tone="warning">{t("onboarding.branches.handoff.inactive", { count: fmt.number(data.details.operations.branches.length) })}</Alert>
+          ) : null}
           <ShareMessages details={links} disabled={disabled} />
         </>
       ) : null}

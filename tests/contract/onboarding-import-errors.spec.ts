@@ -109,18 +109,36 @@ describe('onboarding import: wizard and menu step wiring (A1)', () => {
   const root = path.resolve(__dirname, '../../apps/platform/src/app/(console)/onboarding/[caseId]');
   const wizard = readFileSync(path.join(root, 'OnboardingWizard.tsx'), 'utf8');
   const menuStep = readFileSync(path.join(root, 'MenuStep.tsx'), 'utf8');
+  const importReviewPanel = readFileSync(path.join(root, 'menu/ImportReviewPanel.tsx'), 'utf8');
 
   it('wires explicit legacy recovery with a reason and preserves pending menu edits', () => {
     const api = readFileSync(path.resolve(__dirname, '../../apps/platform/src/lib/api/onboarding.ts'), 'utf8');
     expect(api).toContain('/menu-import/recover-legacy');
     expect(api).toContain('body: { revision, reason }');
-    expect(menuStep).toContain('data.menuProvenance === "LEGACY" && expired');
-    expect(menuStep).toContain('grantStatus !== "ACTIVE" || !recoveryReason.trim()');
-    expect(menuStep).toContain('onRecover(recoveryReason.trim())');
+    expect(importReviewPanel).toContain('data.menuProvenance === "LEGACY" && expired');
+    expect(importReviewPanel).toContain('grantStatus !== "ACTIVE" || !recoveryReason.trim()');
+    expect(importReviewPanel).toContain('onRecover(recoveryReason.trim())');
     expect(wizard).toContain('recoverLegacyOnboardingMenu(caseId, revision, reason), "recover", "preserve"');
     expect(wizard).toContain('if (pendingMenu === "preserve") restoreHeldMenu()');
     expect(wizard).toContain('kind === "recover" && pendingRef.current.menuDraft !== undefined');
     expect(wizard).toContain('onboarding.menu.recoverUnavailable');
+  });
+
+  it('passes the import state and actions to the extracted panel and the draft to the workspace', () => {
+    expect(menuStep).toContain('import { ImportReviewPanel } from "./menu/ImportReviewPanel"');
+    const panel = menuStep.match(/<ImportReviewPanel\b[\s\S]*?\/>/)?.[0];
+    expect(panel).toBeDefined();
+    for (const prop of [
+      'data', 'draft', 'disabled', 'grantDisabled', 'busy', 'saving', 'dirty', 'expired',
+      'onImport', 'onReview', 'onDiscard', 'onGrant', 'onRevoke', 'onRecover', 'onOpenModeStep',
+    ]) {
+      expect(panel).toContain(`${prop}={${prop}}`);
+    }
+    expect(menuStep).toContain('import { MenuWorkspace } from "./menu/MenuWorkspace"');
+    const workspace = menuStep.match(/<MenuWorkspace\b[\s\S]*?\/>/)?.[0];
+    expect(workspace).toContain('draft={draft ?? EMPTY_DRAFT}');
+    expect(workspace).toContain('onChange={onChange}');
+    expect(workspace).toContain('disabled={!editable}');
   });
 
   it('never maps a status code straight to the case-access message', () => {
@@ -131,16 +149,18 @@ describe('onboarding import: wizard and menu step wiring (A1)', () => {
   });
 
   it('offers grant controls and keeps legacy discard and the manual editor available', () => {
-    expect(menuStep).toContain('hasStagedImport(data)');
-    expect(menuStep).toContain('onboarding.menu.legacyRetention');
-    expect(menuStep).toContain('onboarding.grant.grant');
-    expect(menuStep).toContain('onboarding.grant.revoke');
+    expect(importReviewPanel).toContain('hasStagedImport(data)');
+    expect(importReviewPanel).toContain('onboarding.menu.legacyRetention');
+    expect(importReviewPanel).toContain('onboarding.grant.grant');
+    expect(importReviewPanel).toContain('onboarding.grant.revoke');
+    expect(importReviewPanel).not.toContain('menuImportAvailability');
     expect(menuStep).not.toContain('menuImportAvailability');
-    expect(menuStep).toMatch(/disabled=\{actionsDisabled \|\| !canReview \|\| grantStatus !== "ACTIVE"\}/);
+    expect(importReviewPanel).toMatch(/disabled=\{actionsDisabled \|\| !canReview \|\| grantStatus !== "ACTIVE"\}/);
     // Discard never depends on the package or grant: a staged draft can always be dropped for a manual menu.
-    expect(menuStep).toContain('<Button type="button" disabled={actionsDisabled} onClick={() => setConfirm("discard")}>');
-    expect(menuStep).toContain('onOpenModeStep');
-    expect(menuStep).toMatch(/<MenuEditor [^>]*disabled=\{disabled \|\| busy \|\| expired\}/);
+    expect(importReviewPanel).toContain('<Button type="button" disabled={actionsDisabled} onClick={() => setConfirm("discard")}>');
+    expect(importReviewPanel).toContain('onOpenModeStep');
+    expect(menuStep).toContain('const editable = !disabled && !busy && !expired');
+    expect(menuStep).toMatch(/<MenuWorkspace [\s\S]*?disabled=\{!editable\}/);
     expect(wizard).toContain('onOpenModeStep={() => goTo("mode")}');
   });
 });

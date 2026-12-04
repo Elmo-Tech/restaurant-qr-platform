@@ -35,8 +35,14 @@ import {
   onboardingLocales,
 } from './onboarding-menu-state';
 import { OnboardingMenuWriterService } from './onboarding-menu-writer.service';
+import {
+  OnboardingOperationsService,
+  assessWith,
+} from './onboarding-operations.service';
 import { canTransition } from './onboarding-transitions';
 import { OnboardingHandoffLinksService } from './onboarding-handoff-links.service';
+import { BRANDING_ERROR } from './onboarding-branding';
+import { OnboardingBrandingService } from './onboarding-branding.service';
 
 interface ProvisionRequest {
   revision: number;
@@ -95,6 +101,8 @@ export class OnboardingProvisioningService {
     private readonly guestMenu: PublicMenuService,
     private readonly demos: DemoService,
     private readonly links: OnboardingHandoffLinksService,
+    private readonly operations: OnboardingOperationsService,
+    private readonly branding: OnboardingBrandingService,
   ) {}
 
   async run(
@@ -123,12 +131,18 @@ export class OnboardingProvisioningService {
       );
       if (!restaurant) return this.cases.get(id);
       expectedRevision = restaurant.revision;
+      // Idempotent: attaches the staged logo / cover to the new restaurant (no-op without assets or on a retry).
+      stepError = BRANDING_ERROR.attachFailed;
+      await this.branding.attach(id, key, admin);
       stepError = 'ONBOARDING_MENU_PUBLISH_FAILED';
       const menu = await this.writer.publish(admin, {
         caseId: id,
         provisioningKey: key,
       });
-      if (menu.outcome === 'refused') throw new StepFailure(menu.code);
+      if (menu.outcome === 'refused') {
+        expectedRevision = menu.checkpointRevision ?? expectedRevision;
+        throw new StepFailure(menu.code);
+      }
       const checkpoint = await this.prisma.onboardingCase.findUnique({
         where: { id },
       });
@@ -339,8 +353,24 @@ export class OnboardingProvisioningService {
           details,
         );
         const menu = menuProblemsForCase(row, details);
-        if (customer.length || mode.length || menu.length)
-          return { outcome: 'incomplete', problems: { customer, mode, menu } };
+        // Onboarding V2: the prepared branches / ordering choices are re-checked against the package as it is NOW.
+        // Once the restaurant exists they are already applied (and never re-applied), so nothing is checked again.
+        const operations =
+          row.mode === 'DEMO' || row.restaurantProvisionedAt || row.restaurantId
+            ? []
+            : assessWith(
+                row.mode,
+                config,
+                details,
+                pkg
+                  ? await this.operations.featuresOfActivePackage(pkg.id, tx)
+                  : null,
+              ).problems;
+        if (customer.length || mode.length || menu.length || operations.length)
+          return {
+            outcome: 'incomplete',
+            problems: { customer, mode, menu, operations },
+          };
         this.requirePassword(row, input.ownerPassword);
         const status =
           row.restaurantProvisionedAt || row.restaurantId || row.demoHistory
@@ -497,6 +527,20 @@ export class OnboardingProvisioningService {
         where: { restaurantId: target.id },
         data: { address: restaurant.address },
       });
+      // Same transaction as the checkpoint below: the extra branches, their hours and the ordering switches commit
+      // (or roll back) together with the tenant, so a retry can never re-apply them over later owner / Staff edits.
+      const features = await this.operations.featuresOfActivePackage(
+        pkg.id,
+        tx,
+      );
+      if (!features) throw new StepFailure('PACKAGE_NOT_AVAILABLE');
+      const prepared = await this.operations.apply(tx, {
+        restaurantId: target.id,
+        restaurantTimezone: restaurant.timezone ?? '',
+        details,
+        features,
+      });
+      if (!prepared.ok) throw new StepFailure(prepared.code);
       const updated = await tx.onboardingCase.update({
         where: { id },
         data: {
@@ -511,7 +555,12 @@ export class OnboardingProvisioningService {
           admin,
           action: 'onboarding.restaurant_provisioned',
           restaurant: target,
-          details: { caseId: id, packageId: pkg.id },
+          details: {
+            caseId: id,
+            packageId: pkg.id,
+            additionalBranches: prepared.additionalBranches,
+            whatsappOrderingEnabled: prepared.whatsappOrderingEnabled,
+          },
         },
         tx,
       );

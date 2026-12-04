@@ -132,6 +132,11 @@ function cellText(value: unknown): string {
   return '';
 }
 
+const PLACEHOLDER_CATEGORY: Record<string, { name: string }> = {
+  ar: { name: 'المنيو' },
+  en: { name: 'Menu' },
+};
+
 export interface SheetExtractionProduct {
   translations: Record<string, { name: string; description: string | null }>;
   price: string | null;
@@ -232,10 +237,9 @@ export function rowsToExtraction(
         );
     }
 
-    const names = currentNames ?? {
-      ar: { name: 'المنيو' },
-      en: { name: 'Menu' },
-    };
+    // A sheet with no category column still needs one category. Its placeholder name is written only in the
+    // languages the sheet itself uses (decided after the loop), never in a language the file does not contain.
+    const names = currentNames ?? PLACEHOLDER_CATEGORY;
     const key = (names.ar?.name ?? names.en?.name ?? '').toLowerCase();
     let category = categoryByKey.get(key);
     if (!category) {
@@ -251,6 +255,17 @@ export function rowsToExtraction(
     });
     for (const language of LANGUAGES)
       if (translations[language]) used.add(language);
+  }
+
+  for (const category of categories) {
+    if (category.translations !== PLACEHOLDER_CATEGORY) continue;
+    const languages = LANGUAGES.filter((language) => used.has(language));
+    category.translations = Object.fromEntries(
+      (languages.length > 0 ? languages : LANGUAGES).map((language) => [
+        language,
+        PLACEHOLDER_CATEGORY[language],
+      ]),
+    );
   }
 
   return {

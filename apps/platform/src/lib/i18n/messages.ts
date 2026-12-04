@@ -3,7 +3,14 @@
  * table must define exactly the same keys (the compiler enforces it), so no screen can ship half-translated.
  * `{name}` placeholders are filled by `t(key, { name })`.
  */
+import { brandingAr, brandingEn } from "./onboarding-v2-branding";
+import { branchesAr, branchesEn } from "./onboarding-v2-branches";
+import { menuWorkspaceAr, menuWorkspaceEn } from "./onboarding-v2-menuWorkspace";
+
 const en = {
+  ...brandingEn,
+  ...branchesEn,
+  ...menuWorkspaceEn,
   "app.name": "Platform Console",
   "nav.foodLibrary": "Food library",
   "food.title": "Food image library",
@@ -1098,6 +1105,9 @@ const en = {
   "onboarding.step.menu": "Menu",
   "onboarding.step.review": "Review",
   "onboarding.step.handoff": "Handoff",
+  "onboarding.step.branding": "Branding",
+  "onboarding.step.branches": "Branches & operations",
+  "onboarding.stepState.optional": "Optional",
   "onboarding.stepState.complete": "Complete",
   "onboarding.stepState.incomplete": "Incomplete",
   "onboarding.stepState.locked": "Not ready",
@@ -1247,7 +1257,13 @@ const en = {
   "onboarding.menu.problem.menus": "Add at least one menu.",
   "onboarding.menu.problem.categories": "Add at least one category.",
   "onboarding.menu.problem.products": "Add at least one product.",
-  "onboarding.menu.problem.translations": "Enter a name in the restaurant’s default language and complete any translation you add.",
+  "onboarding.menu.problem.translations": "Enter a name in the restaurant’s default language, or explicitly copy the name you want to use.",
+  "onboarding.menu.problem.defaultLocale": "Choose the restaurant’s default language (and any other language it uses) in Customer & restaurant before reviewing the menu.",
+  "onboarding.menu.language.ar": "Arabic",
+  "onboarding.menu.language.en": "English",
+  "onboarding.menu.language.separator": " and ",
+  "onboarding.menu.language.ignored": "Some of this menu is also written in {languages}, which this restaurant does not use. That text stays in the draft but is not published, and no language was enabled. To publish it, enable the language in Customer & restaurant.",
+  "onboarding.menu.language.missingDefault": "{count} item(s) need a name in the restaurant’s default language. Enter it or explicitly copy the text you want to use; no text is copied automatically.",
   "onboarding.menu.problem.locale": "Use an enabled language only once per item.",
   "onboarding.menu.problem.description": "Check the description and its length.",
   "onboarding.menu.problem.price": "Enter a valid price with up to two decimal places.",
@@ -1274,6 +1290,8 @@ const en = {
   "onboarding.menu.working": "Updating menu draft…",
   "onboarding.menu.error.running": "An import is already in progress for this case. Try again shortly.",
   "onboarding.final.menuPublishFailed": "The prepared menu could not be published.",
+  "onboarding.final.brandingAttachFailed": "A prepared logo or cover image could not be added. Open the Branding step to replace or remove it, then retry.",
+  "onboarding.final.menuImageUnavailable": "A prepared menu image could not be made available. Open the Menu step to replace it or continue without it, then retry.",
   "onboarding.final.menuTargetNotEmpty": "The target restaurant already has menu data. Check the restaurant before retrying.",
   "onboarding.final.title": "Final provisioning",
   "onboarding.final.hint": "Create the restaurant and publish its prepared menu.",
@@ -1471,6 +1489,9 @@ const en = {
 export type MessageKey = keyof typeof en;
 
 const ar: Record<MessageKey, string> = {
+  ...brandingAr,
+  ...branchesAr,
+  ...menuWorkspaceAr,
   "app.name": "لوحة المنصة",
   "nav.foodLibrary": "مكتبة الصور",
   "food.title": "مكتبة صور المنتجات",
@@ -2565,6 +2586,9 @@ const ar: Record<MessageKey, string> = {
   "onboarding.step.menu": "المنيو",
   "onboarding.step.review": "المراجعة",
   "onboarding.step.handoff": "التسليم",
+  "onboarding.step.branding": "الهوية البصرية",
+  "onboarding.step.branches": "الفروع والتشغيل",
+  "onboarding.stepState.optional": "اختياري",
   "onboarding.stepState.complete": "مكتملة",
   "onboarding.stepState.incomplete": "غير مكتملة",
   "onboarding.stepState.locked": "غير جاهزة",
@@ -2714,7 +2738,13 @@ const ar: Record<MessageKey, string> = {
   "onboarding.menu.problem.menus": "أضف قائمة واحدة على الأقل.",
   "onboarding.menu.problem.categories": "أضف قسمًا واحدًا على الأقل.",
   "onboarding.menu.problem.products": "أضف منتجًا واحدًا على الأقل.",
-  "onboarding.menu.problem.translations": "أدخل اسمًا بلغة المطعم الأساسية وأكمل أي ترجمة تضيفها.",
+  "onboarding.menu.problem.translations": "أدخل اسمًا باللغة الأساسية للمطعم، أو انسخ صراحةً الاسم الذي تريد استخدامه.",
+  "onboarding.menu.problem.defaultLocale": "اختر اللغة الأساسية للمطعم (وأي لغة أخرى يستخدمها) في «العميل والمطعم» قبل مراجعة المنيو.",
+  "onboarding.menu.language.ar": "العربية",
+  "onboarding.menu.language.en": "الإنجليزية",
+  "onboarding.menu.language.separator": " و",
+  "onboarding.menu.language.ignored": "جزء من المنيو مكتوب أيضًا بلغة {languages}، وهي لغة لا يستخدمها هذا المطعم. النص يبقى في المسودة ولا يُنشر، ولم نُفعّل أي لغة. لنشره فعّل اللغة من «العميل والمطعم».",
+  "onboarding.menu.language.missingDefault": "يحتاج {count} من العناصر إلى اسم باللغة الأساسية للمطعم. أدخل الاسم أو انسخ النص الذي تريده صراحةً؛ لا يُنسخ أي نص تلقائيًا.",
   "onboarding.menu.problem.locale": "استخدم كل لغة مفعّلة مرة واحدة فقط لكل عنصر.",
   "onboarding.menu.problem.description": "تحقّق من الوصف وطوله.",
   "onboarding.menu.problem.price": "أدخل سعرًا صالحًا بمنزلتين عشريتين كحد أقصى.",
@@ -2741,6 +2771,8 @@ const ar: Record<MessageKey, string> = {
   "onboarding.menu.working": "جارٍ تحديث مسودة المنيو…",
   "onboarding.menu.error.running": "هناك استيراد جارٍ لهذا الملف. حاول مرة أخرى بعد قليل.",
   "onboarding.final.menuPublishFailed": "تعذّر نشر المنيو المُجهّز.",
+  "onboarding.final.brandingAttachFailed": "تعذّرت إضافة شعار أو صورة غلاف مُجهّزة. افتح خطوة الهوية البصرية لاستبدالها أو حذفها ثم أعد المحاولة.",
+  "onboarding.final.menuImageUnavailable": "تعذّرت إتاحة صورة منيو مُجهّزة. افتح خطوة المنيو لاستبدالها أو المتابعة بدونها ثم أعد المحاولة.",
   "onboarding.final.menuTargetNotEmpty": "يحتوي المطعم المستهدف على منيو بالفعل. تحقّق منه قبل إعادة المحاولة.",
   "onboarding.final.title": "التجهيز النهائي",
   "onboarding.final.hint": "أنشئ المطعم وانشر المنيو المُجهّز.",
