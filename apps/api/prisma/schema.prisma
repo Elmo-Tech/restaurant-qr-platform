@@ -1633,6 +1633,7 @@ model OnboardingCaseMenuImage {
   width             Int
   height            Int
   sha256            String   @db.VarChar(64)
+  recoveryOnly      Boolean  @default(false) @map("recovery_only")
   createdByAdminId  String?  @map("created_by_admin_id") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
   expiresAt         DateTime @map("expires_at") @db.Timestamptz

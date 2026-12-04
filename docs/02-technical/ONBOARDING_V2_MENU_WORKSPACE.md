@@ -158,14 +158,67 @@ The writer validates inside the menu transaction and before writing:
 Otherwise publication is refused (nothing written) with code **`ONBOARDING_MENU_IMAGE_UNAVAILABLE`** and
 `problems: ["menus[0].categories[1].products[2].image", …]` (entity paths). Nothing is dropped or substituted.
 The committed menu stores deterministic `/media/<stagedImageId>.<ext>` paths without exposing staged bytes before commit.
-After commit, the writer atomically links each still-referenced staged file into the same media volume, checks its
-fingerprint and only then removes its staging record. This requires hard-link support on the uploads filesystem.
-A failure leaves the committed menu and staging records for retry, reports `ONBOARDING_MENU_IMAGE_UNAVAILABLE`, and
-prevents the saga from marking the case READY. Retry and the hourly sweep finish interrupted promotion without a second
-menu or duplicate file. Until recovery a committed image URL can temporarily return 404; staging itself is never public.
+After commit, `finalizePublished` is **publish-then-confirm with no file I/O inside any transaction or lock**:
+
+1. a short transaction decides which staged rows the restaurant's products / categories still reference;
+2. outside any lock, each such file is promoted (atomic hard link into the media volume, then fingerprint check; this
+   requires hard-link support, i.e. staging and `/media` on the same filesystem);
+3. a short transaction re-checks the references under their row locks. A row the restaurant **no longer** references
+   (Staff replaced or removed the image while the promotion was in flight, or an earlier interrupted run had already
+   promoted it) has its public file retired after the commit (`ImageStorageService.deleteImage`, which refuses while
+   anything still references the file); every row seen by the run is then deleted.
+
+The previous design promoted inside the transaction. A link / verification that outlived the 45 s transaction timeout
+could land after Staff's replacement (whose own delete of the old file is a no-op while the file does not yet exist) and
+leave an **orphan public file that no sweep owned** (reproduced by the regression tests, which fail on that design).
+Before promotion the service atomically creates a private durable receipt containing the server-generated identity and
+fingerprint. Receipts are retained independently of staging rows and case deletion. A later hourly sweep revisits every
+receipt and retries cleanup with fingerprint verification and the all-reference ownership guard. Thus a crash after row
+deletion or an arbitrarily delayed concurrent writer remains discoverable; no grace period is used as a publication bound.
+Cleanup fails closed on fingerprint mismatch or I/O failure and needs an operationally healthy shared volume and database.
+An unreferenced staged upload is never made public. A failure leaves the committed menu and the staging rows for retry,
+reports `ONBOARDING_MENU_IMAGE_UNAVAILABLE` and prevents the saga from marking the case READY.
+Until recovery a committed image URL can temporarily return 404; staging itself is never public.
 Library images are assigned by the same authorized shared-path assignment as Staff.
 Existing menu-publication problem paths for the rest of the draft are the writer's current ones (translations/locale/
 price/…); the image problems always end in `.image`.
+
+## 4.1 Recovery of unavailable images (explicit operator decision)
+
+**Before publication** (`FAILED`, tenant exists, `menuPublishedAt` null — `menuRecoverable`): a staged image whose bytes
+are lost refuses publication with its entity path (nothing written). The operator uploads a replacement (§3.2) and
+PATCHes the slot to it (replacement key confirmed), or PATCHes the slot to `null` (omission); then the unchanged
+`/retry`. Covered by "before publication: lost staged bytes are replaced or omitted through the draft".
+
+Before any omission or replacement, verify the correct shared uploads volume is mounted (runbook §6). A missing upload
+root or staging directory returns `503 ONBOARDING_MENU_IMAGE_STORAGE_UNAVAILABLE`; directory existence cannot prove that
+the correct volume is mounted.
+
+**After publication** (`FAILED` with `ONBOARDING_MENU_IMAGE_UNAVAILABLE`, `menuPublishedAt` set — view field
+`menuImagesRecoverable`): the committed menu references an image that can no longer be made public, so retry alone can
+never reach READY. The case details and the committed menu stay uneditable (`PATCH` → `409 ONBOARDING_NOT_EDITABLE`); only
+the image routes open (upload, list, preview, delete). `GET /menu-images` adds `unavailable: true` to a staged image whose
+private **and** public copy fail verification (only after publication). The decision is one route:
+
+`POST /platform/onboarding-cases/:caseId/menu-images/:imageId/resolve` — body `{ revision, action: "OMIT" | "REPLACE",
+replacementImageId? }` (replacement = a fresh, unexpired, verified upload **of the same case**, staged while the case is
+in published-image recovery). Each replacement is one-use: the transaction consumes its `recovery_only` marker. An older
+staged identity may already have been public and under cleanup, and cannot safely be reassigned.
+
+- Refusals (nothing changes): `409 ONBOARDING_REVISION_CONFLICT`; `409 ONBOARDING_NOT_EDITABLE` (not in the recovery
+  state); `404 ONBOARDING_MENU_IMAGE_NOT_FOUND` (unknown or another case's image); `409 ONBOARDING_MENU_IMAGE_AVAILABLE`
+  (still available: just retry); `422 ONBOARDING_MENU_IMAGE_REPLACEMENT_INVALID`.
+- In one transaction under the case lock and revision fence: products / categories **of this case's restaurant** whose
+  image still equals the lost file are set to the replacement path (`REPLACE`) or `null` (`OMIT`) — compare-and-set, so an
+  image Staff set meanwhile is never overwritten; the lost row is deleted; revision +1; audit
+  `onboarding.menu_image_recovered` (`caseId, imageId, action, replacementImageId?, products, categories`; no path or name).
+  Afterwards the unreferenced leftover files are removed. Status stays `FAILED`.
+- The ordinary `/retry` (same provisioning key) then runs `finalizePublished`, which promotes the replacement and
+  deletes the rows, and the case reaches READY on the original tenant. Idempotent: a replay of the decision is a stale
+  revision, a second `/retry` is a replay.
+
+Tests: `onboarding-menu-workspace.e2e-spec.ts` (race, crash-after-link, OMIT, REPLACE, CAS with Staff change, refusals)
+and `onboarding-v2-journey.e2e-spec.ts` ("an unavailable menu image after publication is replaced …").
 
 ## 5. Security, retention and operations
 
@@ -177,4 +230,19 @@ price/…); the image problems always end in `.image`.
 - Audit entries never contain bytes, file names or paths: only case id, image id, sizes/counts.
 - Responses never contain storage paths; previews are authenticated Platform streams.
 
-_(Migration, rollback, retention details and test list are completed at the end of the workstream.)_
+## 6. Migration and rollback
+
+`20261203130000_onboarding_menu_workspace`: forward-only and additive — one table `onboarding_case_menu_images` (indexes,
+CHECKs, FK `ON DELETE CASCADE`, and a one-use `recovery_only` flag for fresh replacement uploads), **RLS enabled and `REVOKE ALL` from `PUBLIC` / `anon` / `authenticated`** like every
+other onboarding table (found missing by the upgrade rehearsal and fixed in this still-unmerged migration). No enum, no
+existing object touched. Rehearsed by `onboarding-v2-migration.e2e-spec.ts` (see the deployment runbook).
+
+Rollback (only the table; staged files stay under `.onboarding-staging`):
+
+```sql
+DROP TABLE "onboarding_case_menu_images";
+```
+
+then delete the migration's `_prisma_migrations` row (runbook §5; `migrate resolve --rolled-back` refuses with `P3012`).
+Dropping the table discards unpublished staged-image rows; never do it while a case has `menu_published_at` set and rows
+left (committed `/media/<id>` references would stay unpromoted).

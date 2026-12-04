@@ -8,6 +8,9 @@ Single PR covering six requirements. Detailed contracts live in the per-topic do
 | 3. Branding (logo / cover staging, attach, cleanup) | [ONBOARDING_V2_BRANDING.md](ONBOARDING_V2_BRANDING.md) |
 | 4. Ordering configuration and 5. branches / operational settings | [ONBOARDING_V2_OPERATIONS.md](ONBOARDING_V2_OPERATIONS.md) |
 | 6. Menu workspace and food image library | [ONBOARDING_V2_MENU_WORKSPACE.md](ONBOARDING_V2_MENU_WORKSPACE.md) |
+| Deployment, shared volume, mixed-version writers, rollback, operator recovery | [ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md](ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md) |
+| Reproducible REAL browser journey | [ONBOARDING_V2_BROWSER_JOURNEY.md](ONBOARDING_V2_BROWSER_JOURNEY.md) |
+| Final verification evidence | [ONBOARDING_V2_VERIFICATION.md](ONBOARDING_V2_VERIFICATION.md) |
 
 ## Workflow
 
@@ -42,42 +45,63 @@ A case is *menu-recoverable* only when **all** hold: `status = FAILED`, mode REA
 Tests: `onboarding-cases-http.e2e-spec.ts`, block "repairing the draft menu of a FAILED case whose tenant exists"
 (real PostgreSQL).
 
+## Recovery of unavailable images after tenant creation
+
+Three narrow, explicit operator paths, each only in a `FAILED` case whose tenant exists (REAL / TRIAL, not archived), each with
+the case lock, revision fence, Platform auth + Origin guards, audit and tenant scoping of every other onboarding action, and
+each followed by the **unchanged** `/retry` (same provisioning key, no password). None recreates the tenant, edits committed
+settings (`PATCH` stays refused) or overwrites a value Staff changed (compare-and-set / attach-only-if-empty).
+
+| State | View field | Operator decision |
+|---|---|---|
+| menu not yet published, draft or staged image lost | `menuRecoverable` | repair the draft: replace or clear the image slot (above) |
+| logo / cover lost or unpublishable (`ONBOARDING_BRANDING_ATTACH_FAILED`) | `brandingRecoverable` | `POST` (replace) / `DELETE` (omit) `/branding/:kind` — [branding §10](ONBOARDING_V2_BRANDING.md) |
+| menu committed, staged image lost (`ONBOARDING_MENU_IMAGE_UNAVAILABLE`) | `menuImagesRecoverable` | `POST /menu-images/:imageId/resolve` `OMIT` / `REPLACE` — [menu workspace §4.1](ONBOARDING_V2_MENU_WORKSPACE.md) |
+
 ## Publication ordering for images (security)
 
-Staged images are never reachable under the public `/media` route before the menu transaction commits. The transaction
-stores the final `/media/<id>` reference; after commit the staged file is hard-linked into the media directory and
-verified (fingerprint). A crash between commit and link leaves a briefly missing image (404), never an exposed staged file;
-the next retry / sweep finishes it from the private staging copy, and READY is only recorded after the images are in place.
-Branding follows the same commit-first order (see the branding document for its known limitation).
+Staged images are never reachable under the public `/media` route before the transaction that stores the final reference
+commits. Publication of the bytes is then **publish-then-confirm with no file I/O inside any transaction or lock**:
+decide under a short transaction, write / link the verified private bytes outside any lock, then confirm under a second short
+transaction that the restaurant still references the file and retire it if not. A durable receipt keeps a late or
+interrupted publication discoverable for subsequent guarded cleanup, even after its case row disappears. A healthy sweep
+removes an unreferenced matching file; a storage or database failure can delay cleanup. A crash between commit and publication leaves a
+briefly missing image (404), never an exposed staged file; the next retry / sweep finishes it from the private staging copy,
+and READY is only recorded after the files are in place. Branding and menu images share this design (branding §5, menu
+workspace §4).
 
 ## Migrations and deployment
 
 Two additive forward migrations, no data rewrite and no change to applied migrations:
 
 - `20261203100000_onboarding_branding_assets` — `onboarding_case_assets` (+ enums, partial unique index, RLS).
-- `20261203130000_onboarding_menu_workspace` — `onboarding_case_menu_images` (+ indexes, RLS).
+- `20261203130000_onboarding_menu_workspace` — `onboarding_case_menu_images` (+ indexes, RLS, revoked from `PUBLIC` / `anon` /
+  `authenticated`; the upgrade rehearsal found the RLS block missing and it was added to this unmerged migration).
 
-Requirements: run `prisma migrate deploy` before the new API starts; the staging directory `.onboarding-staging` lives under
-the existing upload directory on the **same filesystem** as `/media` (hard links); API instances must share the upload volume
-as before. The existing mixed-version rule of the import-grant rollout (drain writers before upgrade) still applies. Rolling
-the application back leaves the new tables unused; rolling back the schema is not required and must not drop in-flight
-staged assets without checking cases. No production deployment, data change or provider configuration is part of this PR.
+Both were rehearsed on a disposable database upgraded from main's schema with the real `prisma migrate deploy`, with
+pre-existing onboarding drafts of every state (`apps/api/test/onboarding-v2-migration.e2e-spec.ts`). The full release
+sequence, the **shared-volume requirements** (one filesystem, hard links, all instances, dot-directory privacy), the
+**mixed-version writer restrictions**, the rollback preconditions and the schema-rollback SQL (including the mandatory
+`_prisma_migrations` cleanup) are in [ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md](ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md). No production
+deployment, data change or provider configuration is part of this PR.
 
 ## Known limitations and risks
 
-- **Branding publication timeout window** (see branding document §9): an I/O stall longer than the Prisma transaction
-  timeout during final-file publication could leave an orphan public file after an owner replaces the logo; not guaranteed
-  collectable by the sweep.
+- **Resolved in this pass:** the branding / menu-image publication orphan race (publish-then-confirm), the missing
+  operator recovery after tenant creation, and the untested post-publication grant revision race (now covered by
+  `onboarding-v2-journey.e2e-spec.ts`: the run stays in `MENU_SETUP`, the same provisioning key resumes it to READY, the
+  grant policy is untouched).
+- **Durable cleanup:** private publication receipts persist independently of case rows and are revisited by sweeps; no
+  timeout bounds a delayed writer. Fingerprint mismatches, inaccessible storage and database failures fail closed and need
+  investigation. The extra receipt files consume inodes and must not be deleted during routine cleanup.
 - **Missing staged menu image row**: a staged row whose file vanished before expiry is not swept early; publication refuses
-  it safely and the operator re-uploads.
-- **After publication, a grant change** (`setGrant`) can bump the case revision during the final readiness check; the run
-  returns `MENU_SETUP` and the same provisioning key resumes it (found by code review of the guard; not exercised by a dedicated test).
+  it safely and the operator replaces or omits it (recovery above).
 - **Language fallback**: the system never copies text between languages. An entity with no default-language name is a
   blocker the operator fixes (enter or explicitly copy). The exact cause of the 45 production errors could not be proven
   without the original file; the reproduced mechanism is in the languages document.
 - **Branch limit** is a platform bound (20 additional branches), not a package rule; additional branches are created
   INACTIVE like Staff-created ones. Delivery zones / fees are not prepared during onboarding.
-- **Product-policy defaults to confirm** (operations document §7): WhatsApp ordering switches on automatically only when it
-  is the single entitled destination and a valid number exists; for combined packages the operator chooses (default
-  Dashboard).
-- Local verification ran on Node v24.21.0 (re-signed copy) because the host default is Node 26; CI uses Node 24.
+- **Policy defaults (adopted)**: WhatsApp ordering switches on automatically only when it is the single entitled destination
+  and a valid number exists; for combined packages the operator chooses (default Dashboard); additional branches stay
+  INACTIVE and are labelled as such in the review and the handoff.
+- Local verification ran on Node 24 because the host default is Node 26; CI uses Node 24 (`ONBOARDING_V2_VERIFICATION.md`).

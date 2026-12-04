@@ -36,6 +36,8 @@ export const BRANDING_PARSER_LIMIT_BYTES = MAX_IMAGE_BYTES * 2;
 export const BRANDING_ERROR = {
   attachFailed: 'ONBOARDING_BRANDING_ATTACH_FAILED',
   notFound: 'ONBOARDING_BRANDING_NOT_FOUND',
+  /** Recovery refused: the image is not actually unavailable. */
+  available: 'ONBOARDING_BRANDING_AVAILABLE',
 } as const;
 
 export type DiscardReason =

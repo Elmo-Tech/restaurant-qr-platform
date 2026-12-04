@@ -53,6 +53,7 @@ describe('onboarding branding client hints (UI contract)', () => {
     expect(brandingErrorKey('INVALID_IMAGE_TYPE')).toBe('onboarding.branding.error.type');
     expect(brandingErrorKey('COVER_IMAGE_INVALID_ASPECT_RATIO')).toBe('onboarding.branding.error.coverRatio');
     expect(brandingErrorKey('ONBOARDING_NOT_EDITABLE')).toBe('onboarding.branding.error.locked');
+    expect(brandingErrorKey('ONBOARDING_BRANDING_AVAILABLE')).toBe('onboarding.branding.error.available');
     expect(brandingErrorKey('SOMETHING_NEW')).toBe('onboarding.branding.error.generic');
     expect(brandingErrorKey(null)).toBe('onboarding.branding.error.generic');
   });
@@ -79,5 +80,23 @@ describe('onboarding branding messages (UI contract)', () => {
       for (const key of Object.keys(brandingEn)) expect(MESSAGES[locale]).toHaveProperty([key]);
     for (const key of BRANDING_ERROR_KEYS) expect(brandingEn).toHaveProperty([key]);
     expect(brandingEn).not.toHaveProperty(['onboarding.branding.pending']);
+  });
+});
+
+describe('onboarding image recovery messages (UI contract)', () => {
+  it('explains both recoverable failure codes in both languages, and the menu recovery keys have Arabic parity', () => {
+    for (const locale of ['en', 'ar'] as const)
+      for (const key of [
+        'onboarding.final.brandingAttachFailed',
+        'onboarding.final.menuImageUnavailable',
+        'onboarding.branding.recovery',
+        'onboarding.menuRecovery.title',
+        'onboarding.menuRecovery.omit',
+      ])
+        expect((MESSAGES[locale] as Record<string, string>)[key]).toBeTruthy();
+    const keys = (locale: 'en' | 'ar') =>
+      Object.keys(MESSAGES[locale]).filter((key) => key.startsWith('onboarding.menuRecovery.')).sort();
+    expect(keys('ar')).toEqual(keys('en'));
+    expect(keys('en').length).toBeGreaterThan(8);
   });
 });

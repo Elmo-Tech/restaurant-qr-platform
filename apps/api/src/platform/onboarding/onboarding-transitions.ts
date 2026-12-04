@@ -67,6 +67,42 @@ export function canRecoverMenu(row: {
   );
 }
 
+/**
+ * Failure codes the provisioning saga records when a prepared image is unavailable AFTER the tenant exists. They are
+ * the only states in which the image-only recovery routes open; a retry cannot succeed until the operator replaces or
+ * omits the unavailable image.
+ */
+export const BRANDING_ATTACH_FAILED = 'ONBOARDING_BRANDING_ATTACH_FAILED';
+export const MENU_IMAGE_UNAVAILABLE = 'ONBOARDING_MENU_IMAGE_UNAVAILABLE';
+
+type RecoveryFacts = {
+  status: string;
+  mode: string | null;
+  restaurantId: string | null;
+  restaurantProvisionedAt: Date | null;
+  archivedAt: Date | null;
+  lastErrorCode: string | null;
+};
+
+const tenantExists = (row: RecoveryFacts) =>
+  row.status === 'FAILED' &&
+  (row.mode === 'REAL' || row.mode === 'TRIAL') &&
+  row.restaurantId !== null &&
+  row.restaurantProvisionedAt !== null &&
+  row.archivedAt === null;
+
+/** A logo / cover could not be attached or published: only the branding images may be replaced or omitted. */
+export const canRecoverBranding = (row: RecoveryFacts): boolean =>
+  tenantExists(row) && row.lastErrorCode === BRANDING_ATTACH_FAILED;
+
+/** The menu is committed but a staged image could not be made public: only those images may be replaced or omitted. */
+export const canRecoverPublishedMenuImages = (
+  row: RecoveryFacts & { menuPublishedAt: Date | null },
+): boolean =>
+  tenantExists(row) &&
+  row.menuPublishedAt !== null &&
+  row.lastErrorCode === MENU_IMAGE_UNAVAILABLE;
+
 /** The status a case has after a successful edit: a case under review goes back to DRAFT. */
 export function statusAfterEdit(
   status: OnboardingStatusKey,

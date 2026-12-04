@@ -114,7 +114,8 @@ export const branchesEn = {
 
   "onboarding.branches.summary.title": "Branches and ordering",
   "onboarding.branches.summary.branches": "Branches",
-  "onboarding.branches.summary.branchesValue": "Main branch + {count} additional",
+  "onboarding.branches.summary.branchesValue": "Main branch + {count} additional (created INACTIVE until Staff activates them)",
+  "onboarding.branches.handoff.inactive": "{count} additional branch(es) were created INACTIVE. They take no orders until Staff activates them in the restaurant's branch settings. The main branch is active.",
   "onboarding.branches.summary.branchesNone": "Main branch only",
   "onboarding.branches.summary.routing": "Pickup / Delivery orders go to",
   "onboarding.branches.summary.routing.DASHBOARD": "The dashboard",
@@ -239,7 +240,8 @@ export const branchesAr: Record<keyof typeof branchesEn, string> = {
 
   "onboarding.branches.summary.title": "الفروع والطلبات",
   "onboarding.branches.summary.branches": "الفروع",
-  "onboarding.branches.summary.branchesValue": "الفرع الرئيسي + {count} إضافي",
+  "onboarding.branches.summary.branchesValue": "الفرع الرئيسي + {count} إضافي (يُنشأ غير مفعّل حتى يفعّله الفريق)",
+  "onboarding.branches.handoff.inactive": "أُنشئ {count} فرع إضافي بحالة غير مفعّل. لا تصله طلبات حتى يفعّله الفريق من إعدادات فروع المطعم. الفرع الرئيسي مفعّل.",
   "onboarding.branches.summary.branchesNone": "الفرع الرئيسي فقط",
   "onboarding.branches.summary.routing": "وجهة طلبات الاستلام والتوصيل",
   "onboarding.branches.summary.routing.DASHBOARD": "لوحة التحكم",

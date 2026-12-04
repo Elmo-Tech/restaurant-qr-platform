@@ -24,6 +24,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -38,7 +39,24 @@ import {
   PlatformCsrfGuard,
   type PlatformRequest,
 } from '../platform-guards';
+import { unwrap } from './onboarding-cases.controller';
+import { OnboardingCasesService } from './onboarding-cases.service';
 import { OnboardingMenuImagesService } from './onboarding-menu-images.service';
+
+/** Recovery of an unavailable staged image after the menu was published (explicit operator decision). */
+class ResolveImageBody {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  revision!: number;
+
+  @IsIn(['OMIT', 'REPLACE'])
+  action!: 'OMIT' | 'REPLACE';
+
+  @IsOptional()
+  @IsUUID()
+  replacementImageId?: string;
+}
 
 class SuggestionRowDto {
   @IsString()
@@ -107,7 +125,10 @@ class LibraryQuery {
 @Controller('platform/onboarding-cases/:caseId/menu-images')
 @UseGuards(PlatformCsrfGuard, PlatformAuthGuard)
 export class OnboardingMenuImagesController {
-  constructor(private readonly images: OnboardingMenuImagesService) {}
+  constructor(
+    private readonly images: OnboardingMenuImagesService,
+    private readonly cases: OnboardingCasesService,
+  ) {}
 
   @Get()
   async list(@Param('caseId') caseId: string) {
@@ -162,6 +183,25 @@ export class OnboardingMenuImagesController {
     response.setHeader('Cache-Control', 'private, no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.end(file.buffer);
+  }
+
+  @Post(':imageId/resolve')
+  @HttpCode(HttpStatus.OK)
+  async resolve(
+    @Param('caseId') caseId: string,
+    @Param('imageId') imageId: string,
+    @Body() body: ResolveImageBody,
+    @Req() request: PlatformRequest,
+  ) {
+    const outcome = await this.images.resolveUnavailable(
+      request.platformAdmin,
+      caseId,
+      imageId,
+      body,
+    );
+    return unwrap(
+      outcome.outcome === 'ok' ? await this.cases.get(caseId) : outcome,
+    );
   }
 
   @Delete(':imageId')

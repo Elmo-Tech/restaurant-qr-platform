@@ -25,6 +25,7 @@ import {
   type DiscardReason,
 } from './onboarding-branding';
 import { OnboardingBrandingStorage } from './onboarding-branding-storage';
+import { canInitializeOnboardingStaging } from './onboarding-staging-guard';
 import {
   OnboardingCasesService,
   type CaseOutcome,
@@ -32,7 +33,7 @@ import {
 } from './onboarding-cases.service';
 import { isUuid } from './onboarding-details';
 import { onboardingError } from './onboarding-provisioning.service';
-import { isEditable } from './onboarding-transitions';
+import { canRecoverBranding, isEditable } from './onboarding-transitions';
 
 const CLEANUP_INTERVAL_MS = 60 * 60_000;
 const CLEANUP_BATCH = 200;
@@ -51,6 +52,8 @@ async function lockCase(tx: Prisma.TransactionClient, id: string) {
       restaurantId: true,
       restaurantProvisionedAt: true,
       provisioningKey: true,
+      archivedAt: true,
+      lastErrorCode: true,
     },
   });
 }
@@ -116,11 +119,20 @@ export class OnboardingBrandingService
     if (!isUuid(id)) return { outcome: 'notFound' };
     const meta = await validateBrandingUpload(kind, file);
     const buffer = (file as UploadedImageFile).buffer;
-    const early = await this.refusal(id, revision);
+    const { refused: early, createDirectory } = await this.refusal(
+      id,
+      revision,
+    );
     if (early) return early;
+    const attachedCheck = await this.attachedAvailability(id, kind);
 
     const assetId = randomUUID();
-    await this.storage.writeStaged(assetId, meta.mimeType, buffer);
+    await this.storage.writeStaged(
+      assetId,
+      meta.mimeType,
+      buffer,
+      createDirectory,
+    );
     let replaced: Asset | null = null;
     let outcome: CaseOutcome<null>;
     try {
@@ -135,10 +147,25 @@ export class OnboardingBrandingService
           const active = await tx.onboardingCaseAsset.findFirst({
             where: { caseId: id, kind, status: { in: ['STAGED', 'ATTACHED'] } },
           });
-          // An attached asset belongs to a restaurant: it is never replaced from the case.
-          if (active?.status === 'ATTACHED')
-            return { outcome: 'invalidTransition', status: row!.status };
-          if (active)
+          const recovering = canRecoverBranding(row!);
+          // Recovery repairs an image that exists; it never adds new branding to a failed case.
+          if (recovering && !active)
+            return { outcome: 'notEditable', status: row!.status };
+          let attachedCleared = false;
+          // An attached asset belongs to a restaurant: it is only ever retired by recovery, and only when its bytes
+          // are unavailable everywhere (see retireUnavailableAttached).
+          if (active?.status === 'ATTACHED') {
+            if (!recovering)
+              return { outcome: 'invalidTransition', status: row!.status };
+            attachedCleared = await this.retireUnavailableAttached(
+              tx,
+              row!,
+              active,
+              attachedCheck,
+              'REPLACED',
+              now,
+            );
+          } else if (active)
             await tx.onboardingCaseAsset.update({
               where: { id: active.id },
               data: {
@@ -192,6 +219,7 @@ export class OnboardingBrandingService
                 width: meta.width,
                 height: meta.height,
                 replaced: !!active,
+                ...(recovering ? { recovery: true, attachedCleared } : {}),
               },
             },
             tx,
@@ -226,6 +254,9 @@ export class OnboardingBrandingService
     revision: number,
   ): Promise<CaseOutcome<OnboardingCaseView>> {
     if (!isUuid(id)) return { outcome: 'notFound' };
+    const { refused: early } = await this.refusal(id, revision);
+    if (early) return early;
+    const attachedCheck = await this.attachedAvailability(id, kind);
     const discarded: { row: Asset | null } = { row: null };
     const result = await this.prisma.$transaction(
       async (tx): Promise<CaseOutcome<null>> => {
@@ -235,8 +266,24 @@ export class OnboardingBrandingService
         const active = await tx.onboardingCaseAsset.findFirst({
           where: { caseId: id, kind, status: { in: ['STAGED', 'ATTACHED'] } },
         });
-        if (active?.status === 'ATTACHED')
-          return { outcome: 'invalidTransition', status: row!.status };
+        const recovering = canRecoverBranding(row!);
+        let attachedCleared = false;
+        if (active?.status === 'ATTACHED') {
+          if (!recovering)
+            return { outcome: 'invalidTransition', status: row!.status };
+          // Omission of an unavailable attached image: the case row and the audit record the decision.
+          attachedCleared = await this.retireUnavailableAttached(
+            tx,
+            row!,
+            active,
+            attachedCheck,
+            'REMOVED',
+            new Date(),
+          );
+          discarded.row = await tx.onboardingCaseAsset.findUniqueOrThrow({
+            where: { id: active.id },
+          });
+        }
         const marker = active
           ? null
           : await tx.onboardingCaseAsset.findFirst({
@@ -250,16 +297,17 @@ export class OnboardingBrandingService
         const target = active ?? marker;
         if (!target) return notFound();
         const now = new Date();
-        discarded.row = await tx.onboardingCaseAsset.update({
-          where: { id: target.id },
-          data: marker
-            ? { discardReason: 'REMOVED' }
-            : {
-                status: 'DISCARDED',
-                discardedAt: now,
-                discardReason: 'REMOVED',
-              },
-        });
+        if (active?.status !== 'ATTACHED')
+          discarded.row = await tx.onboardingCaseAsset.update({
+            where: { id: target.id },
+            data: marker
+              ? { discardReason: 'REMOVED' }
+              : {
+                  status: 'DISCARDED',
+                  discardedAt: now,
+                  discardReason: 'REMOVED',
+                },
+          });
         await tx.onboardingCase.update({
           where: { id },
           data: {
@@ -271,7 +319,12 @@ export class OnboardingBrandingService
           {
             admin,
             action: 'onboarding.branding_removed',
-            details: { caseId: id, kind, expiredMarker: !!marker },
+            details: {
+              caseId: id,
+              kind,
+              expiredMarker: !!marker,
+              ...(recovering ? { recovery: true, attachedCleared } : {}),
+            },
           },
           tx,
         );
@@ -520,70 +573,203 @@ export class OnboardingBrandingService
 
   // ------------------------------------------------------------------ cleanup
 
-  /** Finish a committed attach before deleting its private recovery copy. */
-  private async finishAttached(asset: Asset) {
-    await this.prisma.$transaction(async (tx) => {
-      const current = await lockCase(tx, asset.caseId);
-      if (!current) return;
+  /**
+   * Decides, under the case and restaurant row locks, whether a committed ATTACHED asset is still the file the
+   * restaurant references. The transaction contains NO file I/O: a stalled disk can therefore never outlive the lock
+   * it was meant to hold (the previous design copied the file inside the transaction, so a write finishing after the
+   * Prisma timeout could publish a file after Staff had replaced the logo, leaving an orphan nobody swept).
+   */
+  private async publicationState(assetId: string, caseId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await lockCase(tx, caseId);
+      if (!current) return null;
       const fresh = await tx.onboardingCaseAsset.findUnique({
-        where: { id: asset.id },
+        where: { id: assetId },
       });
-      if (!fresh || fresh.status !== 'ATTACHED') return;
+      if (!fresh || fresh.status !== 'ATTACHED') return null;
       const path = finalAssetPath(fresh.id, fresh.contentType);
       if (!path) throw new Error('Invalid attached asset identity.');
+      let referenced = false;
       if (fresh.attachedRestaurantId) {
         await tx.$queryRaw`SELECT id FROM restaurants WHERE id = ${fresh.attachedRestaurantId}::uuid FOR UPDATE`;
         const restaurant = await tx.restaurant.findUnique({
           where: { id: fresh.attachedRestaurantId },
           select: { logoAssetPath: true, coverAssetPath: true },
         });
-        const referenced =
-          fresh.kind === 'LOGO'
+        referenced =
+          (fresh.kind === 'LOGO'
             ? restaurant?.logoAssetPath
-            : restaurant?.coverAssetPath;
-        if (referenced === path) {
-          const final = await this.storage.readFinal(
-            fresh.id,
-            fresh.contentType,
-            fresh.sizeBytes,
-            fresh.sha256,
-          );
-          if (final.kind === 'error')
-            throw new Error('Attached branding unreadable.');
-          if (final.kind === 'missing') {
-            const staged = await this.storage.readStaged(
-              fresh.id,
-              fresh.contentType,
-              fresh.sizeBytes,
-              fresh.sha256,
-            );
-            if (staged.kind !== 'ok')
-              throw new Error('Attached branding recovery file unavailable.');
-            // The committed ATTACHED row makes these bytes public. The restaurant lock serializes
-            // publication with Staff replacement while the transaction remains open. A stalled I/O
-            // exceeding the transaction timeout is a documented orphan-cleanup limitation.
-            await this.storage.copyToFinal(
-              fresh.id,
-              fresh.contentType,
-              staged.buffer,
-            );
-          }
-        }
+            : restaurant?.coverAssetPath) === path;
       }
+      return { row: fresh, referenced };
     });
+  }
+
+  /**
+   * Finish a committed attach: make the public file exist, verified, exactly while the restaurant references it,
+   * and remove it again when it does not. Publish-then-confirm:
+   *
+   *  1. short transaction: still referenced?  no -> retire the file (nothing is published);
+   *  2. outside any transaction or lock: record a durable receipt, then publish verified bytes via an atomic hard link;
+   *  3. short transaction again: still referenced?  no -> the owner replaced / removed it meanwhile; unlink our file.
+   *
+   * The receipt remains even after a crash, row deletion or another publisher's cleanup. A later receipt sweep retries
+   * fingerprint-verified, reference-guarded cleanup, without assuming any upper bound on I/O delay.
+   */
+  private async finishAttached(
+    asset: Asset,
+  ): Promise<'PUBLISHED' | 'UNREFERENCED' | 'GONE'> {
+    const first = await this.publicationState(asset.id, asset.caseId);
+    if (!first) {
+      await this.retireFinal(asset);
+      return 'GONE';
+    }
+    if (!first.referenced) {
+      await this.retireFinal(first.row);
+      return 'UNREFERENCED';
+    }
+    const { row } = first;
+    await this.storage.ensurePublicationReceipt(
+      row.id,
+      row.contentType,
+      row.sizeBytes,
+      row.sha256,
+    );
+    const final = await this.storage.readFinal(
+      row.id,
+      row.contentType,
+      row.sizeBytes,
+      row.sha256,
+    );
+    if (final.kind === 'error')
+      throw new Error('Attached branding unreadable.');
+    if (final.kind === 'missing') {
+      const staged = await this.storage.readStaged(
+        row.id,
+        row.contentType,
+        row.sizeBytes,
+        row.sha256,
+      );
+      if (staged.kind !== 'ok')
+        throw new Error('Attached branding recovery file unavailable.');
+      await this.storage.copyToFinal(row.id, row.contentType, staged.buffer);
+    }
+    const confirmed = await this.publicationState(asset.id, asset.caseId);
+    if (!confirmed?.referenced) {
+      await this.retireFinal(row);
+      return confirmed ? 'UNREFERENCED' : 'GONE';
+    }
+    return 'PUBLISHED';
+  }
+
+  /** Unlinks a public file nothing references. `deleteImage` refuses (silently) while any tenant row still does. */
+  private async retireFinal(asset: Pick<Asset, 'id' | 'contentType'>) {
+    await this.storage.removeUnreferencedFinal(asset.id, asset.contentType);
+  }
+
+  /** Both private and public copies verified missing (a transient error is not "unavailable"). */
+  private async attachedAvailability(caseId: string, kind: BrandingKind) {
+    const asset = await this.prisma.onboardingCaseAsset.findFirst({
+      where: { caseId, kind, status: 'ATTACHED' },
+    });
+    if (!asset) return null;
+    const [final, staged] = await Promise.all([
+      this.storage.readFinal(
+        asset.id,
+        asset.contentType,
+        asset.sizeBytes,
+        asset.sha256,
+      ),
+      this.storage.readStaged(
+        asset.id,
+        asset.contentType,
+        asset.sizeBytes,
+        asset.sha256,
+      ),
+    ]);
+    return {
+      id: asset.id,
+      unavailable: final.kind === 'missing' && staged.kind === 'missing',
+    };
+  }
+
+  /**
+   * Recovery only (FAILED case, tenant exists, `ONBOARDING_BRANDING_ATTACH_FAILED`): retires an ATTACHED asset whose
+   * bytes are gone from both the private and the public location. The restaurant's reference is cleared only if it
+   * STILL names that file (compare-and-set under the restaurant lock), so a logo / cover Staff set meanwhile is never
+   * overwritten. Refuses (409, nothing changed) while the image is actually available: retry provisioning instead.
+   */
+  private async retireUnavailableAttached(
+    tx: Prisma.TransactionClient,
+    owner: { restaurantId: string | null },
+    active: Asset,
+    checked: { id: string; unavailable: boolean } | null,
+    reason: Extract<DiscardReason, 'REPLACED' | 'REMOVED'>,
+    now: Date,
+  ): Promise<boolean> {
+    if (
+      !checked ||
+      checked.id !== active.id ||
+      !checked.unavailable ||
+      !owner.restaurantId ||
+      active.attachedRestaurantId !== owner.restaurantId
+    )
+      return onboardingError(
+        HttpStatus.CONFLICT,
+        BRANDING_ERROR.available,
+        'This branding image is still available. Retry provisioning instead.',
+      );
+    await tx.$queryRaw`SELECT id FROM onboarding_case_assets WHERE id = ${active.id}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM restaurants WHERE id = ${owner.restaurantId}::uuid FOR UPDATE`;
+    const path = finalAssetPath(active.id, active.contentType);
+    const cleared = path
+      ? await tx.restaurant.updateMany({
+          where: {
+            id: owner.restaurantId,
+            ...(active.kind === 'LOGO'
+              ? { logoAssetPath: path }
+              : { coverAssetPath: path }),
+          },
+          data:
+            active.kind === 'LOGO'
+              ? { logoAssetPath: null }
+              : { coverAssetPath: null },
+        })
+      : { count: 0 };
+    await tx.onboardingCaseAsset.update({
+      where: { id: active.id },
+      // The lifecycle CHECK: a DISCARDED row has no attach timestamp.
+      data: {
+        status: 'DISCARDED',
+        discardedAt: now,
+        discardReason: reason,
+        attachedAt: null,
+        attachedRestaurantId: null,
+      },
+    });
+    return cleared.count === 1;
   }
 
   /** Removes the files of one asset row and stamps the row. Best-effort: the sweep repeats it. */
   private async cleanupRow(asset: Asset) {
     try {
-      if (asset.status === 'ATTACHED') await this.finishAttached(asset);
+      let stamp = true;
+      if (asset.status === 'ATTACHED') {
+        const state = await this.finishAttached(asset);
+        // Delay private-row cleanup briefly; durable public receipts, not this grace period, protect late publishers.
+        if (state === 'UNREFERENCED')
+          stamp =
+            !!asset.attachedAt &&
+            asset.attachedAt.getTime() < Date.now() - BRANDING_ORPHAN_GRACE_MS;
+      }
       await this.storage.removeStaged(asset.id, asset.contentType);
       if (asset.status !== 'ATTACHED')
         await this.storage.removeUnreferencedFinal(asset.id, asset.contentType);
-      await this.prisma.onboardingCaseAsset.updateMany({
-        where: { id: asset.id, filesCleanedAt: null },
-        data: { filesCleanedAt: new Date() },
-      });
+      if (stamp)
+        await this.prisma.onboardingCaseAsset.updateMany({
+          where: { id: asset.id, filesCleanedAt: null },
+          data: { filesCleanedAt: new Date() },
+        });
     } catch {
       this.logger.warn('Could not remove a branding file; the sweep retries.');
     }
@@ -608,6 +794,7 @@ export class OnboardingBrandingService
     await this.expireStaged(now);
     await this.discardForTerminalCases();
     await this.cleanRows();
+    await this.storage.sweepPublicationReceipts();
     await this.deleteSettledRows(now);
     await this.removeOrphans(now);
   }
@@ -743,12 +930,30 @@ export class OnboardingBrandingService
       where: { id: { in: named.map((entry) => entry.parsed!.id) } },
       select: { id: true, filesCleanedAt: true },
     });
-    const live = new Set(
-      owners.filter((owner) => !owner.filesCleanedAt).map((owner) => owner.id),
-    );
-    for (const { file, parsed } of named)
-      if (!live.has(parsed!.id))
-        await this.storage.removeStagingFile(file.name);
+    // Branding and menu uploads use the same private directory: neither sweeper may remove the other's live file.
+    const menuOwners = await this.prisma.onboardingCaseMenuImage.findMany({
+      where: { id: { in: named.map((entry) => entry.parsed!.id) } },
+      select: { id: true },
+    });
+    const live = new Set([
+      ...owners
+        .filter((owner) => !owner.filesCleanedAt)
+        .map((owner) => owner.id),
+      ...menuOwners.map((owner) => owner.id),
+    ]);
+    for (const { file, parsed } of named) {
+      if (live.has(parsed!.id)) continue;
+      // An upload may have committed its ownership since the scan.
+      const [branding, menu] = await Promise.all([
+        this.prisma.onboardingCaseAsset.count({
+          where: { id: parsed!.id, filesCleanedAt: null },
+        }),
+        this.prisma.onboardingCaseMenuImage.count({
+          where: { id: parsed!.id },
+        }),
+      ]);
+      if (!branding && !menu) await this.storage.removeStagingFile(file.name);
+    }
   }
 
   // ------------------------------------------------------------------ internals
@@ -759,13 +964,21 @@ export class OnboardingBrandingService
       status: Parameters<typeof isEditable>[0];
       mode: string | null;
       revision: number;
+      restaurantId: string | null;
+      restaurantProvisionedAt: Date | null;
+      archivedAt: Date | null;
+      lastErrorCode: string | null;
     } | null,
     revision: number,
   ): CaseOutcome<never> | null {
     if (!row) return { outcome: 'notFound' };
     if (row.revision !== revision)
       return { outcome: 'revisionConflict', currentRevision: row.revision };
-    if (!isEditable(row.status) || !isBranded(row.mode))
+    // A FAILED case whose logo / cover could not be attached stays editable for the branding images ONLY.
+    if (
+      (!isEditable(row.status) && !canRecoverBranding(row)) ||
+      !isBranded(row.mode)
+    )
       return { outcome: 'notEditable', status: row.status };
     return null;
   }
@@ -774,8 +987,29 @@ export class OnboardingBrandingService
   private async refusal(id: string, revision: number) {
     const row = await this.prisma.onboardingCase.findUnique({
       where: { id },
-      select: { status: true, mode: true, revision: true },
+      select: {
+        status: true,
+        mode: true,
+        revision: true,
+        restaurantId: true,
+        restaurantProvisionedAt: true,
+        archivedAt: true,
+        lastErrorCode: true,
+      },
     });
-    return this.refused(row, revision);
+    const refused = this.refused(row, revision);
+    if (refused) return { refused, createDirectory: false };
+    const available = await this.storage.storageAvailable();
+    if (
+      !available &&
+      ((row && canRecoverBranding(row)) ||
+        !(await canInitializeOnboardingStaging(this.prisma)))
+    )
+      onboardingError(
+        HttpStatus.SERVICE_UNAVAILABLE,
+        'ONBOARDING_BRANDING_STORAGE_UNAVAILABLE',
+        'Branding storage is unavailable. Verify the shared volume and try again.',
+      );
+    return { refused: null, createDirectory: !available };
   }
 }

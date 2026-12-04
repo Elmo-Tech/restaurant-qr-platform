@@ -49,6 +49,8 @@ const SERVER_ERROR = new Map<string, MessageKey>([
   ["COVER_IMAGE_INVALID_ASPECT_RATIO", "onboarding.branding.error.coverRatio"],
   ["ONBOARDING_NOT_EDITABLE", "onboarding.branding.error.locked"],
   ["ONBOARDING_BRANDING_NOT_FOUND", "onboarding.branding.error.gone"],
+  ["ONBOARDING_BRANDING_AVAILABLE", "onboarding.branding.error.available"],
+  ["ONBOARDING_BRANDING_STORAGE_UNAVAILABLE", "onboarding.branding.error.storage"],
 ]);
 
 /** The message for a stable server error code; anything unknown (or a network failure) is a generic retry message. */

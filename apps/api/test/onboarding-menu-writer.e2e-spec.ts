@@ -273,7 +273,7 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
     expect(await readFile(path)).toEqual(target.bytes);
   });
 
-  it('serializes concurrent Staff image removal with post-commit promotion', async () => {
+  it('never holds a lock during promotion: Staff removing the image meanwhile leaves no orphan public file', async () => {
     const target = await stagedFixture();
     let entered!: () => void;
     let release!: () => void;
@@ -300,24 +300,18 @@ describeSandbox('Onboarding Platform menu writer (real PostgreSQL)', () => {
       const product = await prisma.product.findFirstOrThrow({
         where: { restaurantId: target.restaurantId },
       });
-      await expect(
-        prisma.$transaction(async (tx) => {
-          await tx.$executeRaw`SET LOCAL lock_timeout = '200ms'`;
-          await tx.product.update({
-            where: { id: product.id },
-            data: { primaryImageAssetPath: null },
-          });
-        }),
-      ).rejects.toThrow();
+      // The stalled promotion holds no row lock (the old design did, and a stall past the transaction timeout then
+      // published an orphan): Staff's removal is not blocked.
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL lock_timeout = '200ms'`;
+        await tx.product.update({
+          where: { id: product.id },
+          data: { primaryImageAssetPath: null },
+        });
+      });
       release();
       expect(await publishing).toEqual({ outcome: 'published' });
-      await prisma.product.update({
-        where: { id: product.id },
-        data: { primaryImageAssetPath: null },
-      });
-      if (!product.primaryImageAssetPath)
-        throw new Error('Expected published image path');
-      await imageHarness.files.deleteImage(product.primaryImageAssetPath);
+      // The promotion landed after Staff removed the image: the confirmation step retired the unreferenced file.
       await expect(
         access(join(imageHarness.uploadDir, `${target.id}.png`)),
       ).rejects.toMatchObject({ code: 'ENOENT' });

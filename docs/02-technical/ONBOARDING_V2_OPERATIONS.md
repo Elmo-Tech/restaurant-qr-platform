@@ -145,9 +145,10 @@ never read), and a restaurant provisioned with extra branches simply keeps them 
 
 ## 7. Decisions and limitations to review
 
-- Product-policy defaults flagged for the reviewer: (a) WhatsApp-only + valid number switches WhatsApp ordering on
+- Product-policy defaults (recommended defaults adopted for the stabilization pass, 2026-12-03; maximum 20 additional branches, delivery zones out of scope, import grant policy unchanged): (a) WhatsApp-only + valid number switches WhatsApp ordering on
   automatically; (b) combined packages default to Dashboard and need an explicit operator choice; (c) additional
-  branches are created INACTIVE, matching Staff `POST /branches`, and require explicit activation; (d) invalid
+  branches are created INACTIVE, matching Staff `POST /branches`, and require explicit activation — the review row says
+  "created INACTIVE" and the handoff step shows a warning with the count; (d) invalid
   operations data blocks review / provisioning (an empty draft never does), avoiding silent loss of operator input.
 - Not included (needs business rules that do not exist or money inputs): delivery zones, fees and minimums; a
   per-branch pickup / delivery / table switch (these switches are Restaurant-level); `temporarilyClosed` at

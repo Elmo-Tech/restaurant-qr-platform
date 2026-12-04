@@ -32,7 +32,9 @@ import {
 import {
   EDITABLE_STATUSES,
   TERMINAL_STATUSES,
+  canRecoverBranding,
   canRecoverMenu,
+  canRecoverPublishedMenuImages,
   canTransition,
   decideRemoval,
   decideSubmit,
@@ -135,6 +137,10 @@ export interface OnboardingCaseView {
    * repaired, then provisioning retried. Nothing else about the case is editable.
    */
   menuRecoverable: boolean;
+  /** FAILED after the tenant exists because a logo / cover could not be attached: only those images are repairable. */
+  brandingRecoverable: boolean;
+  /** FAILED after the menu was committed because a staged image could not be made public: replace or omit it. */
+  menuImagesRecoverable: boolean;
   menuProvenance: 'MANUAL' | 'IMPORTED' | 'LEGACY';
   importExpiresAt: string | null;
   importReviewed: boolean;
@@ -1423,6 +1429,8 @@ export class OnboardingCasesService {
       })(),
       menuLanguageNotes: this.languageNotes(row, details),
       menuRecoverable: canRecoverMenu(row),
+      brandingRecoverable: canRecoverBranding(row),
+      menuImagesRecoverable: canRecoverPublishedMenuImages(row),
       menuProvenance:
         row.menuProvenance === 'IMPORTED'
           ? 'IMPORTED'

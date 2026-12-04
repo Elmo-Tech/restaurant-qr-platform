@@ -94,4 +94,4 @@ jobs:
           test/onboarding-operations.e2e-spec.ts test/onboarding-branding.e2e-spec.ts
           test/onboarding-menu-workspace.e2e-spec.ts test/onboarding-v2-journey.e2e-spec.ts
           test/onboarding-import-grants.e2e-spec.ts test/onboarding-import-grants-http.e2e-spec.ts
-          test/onboarding-import-grants-migration.e2e-spec.ts
+          test/onboarding-import-grants-migration.e2e-spec.ts test/onboarding-v2-migration.e2e-spec.ts

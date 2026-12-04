@@ -77,6 +77,7 @@ describe('OnboardingMenuImagesService transaction boundaries', () => {
       },
     };
     const storage = {
+      sweepPublicationReceipts: jest.fn().mockResolvedValue(undefined),
       listFiles: jest.fn().mockResolvedValue([]),
       remove: jest.fn(),
     };

@@ -1,7 +1,7 @@
 import { PLATFORM_API } from "./config";
 import { platformFetch } from "./client";
 import { ApiError } from "./errors";
-import type { MenuImageRef } from "./onboarding";
+import type { MenuImageRef, OnboardingCase } from "./onboarding";
 import type { MenuImageLimits } from "../onboarding-menu-images";
 import { menuImagePreviewPath } from "../onboarding-menu-images";
 
@@ -20,6 +20,8 @@ export interface StagedMenuImage {
 export interface StagedMenuImageStatus extends StagedMenuImage {
   /** Entities of the SAVED draft that reference the image; empty = unused. */
   paths: string[];
+  /** Present only after the menu was committed: the bytes are gone everywhere (replace or omit it). */
+  unavailable?: boolean;
 }
 
 export type LibraryRefStatus = "AVAILABLE" | "REVISION_CHANGED" | "UNAVAILABLE";
@@ -67,6 +69,18 @@ export function uploadMenuImage(caseId: string, file: File): Promise<StagedMenuI
 
 export const deleteMenuImage = (caseId: string, imageId: string) =>
   platformFetch<{ data: { removed: boolean } }>(`${base(caseId)}/${encodeURIComponent(imageId)}`, { method: "DELETE" });
+
+/** Explicit operator decision for an unavailable image of a published menu (recovery only). */
+export const resolveUnavailableMenuImage = (
+  caseId: string,
+  imageId: string,
+  revision: number,
+  decision: { action: "OMIT" } | { action: "REPLACE"; replacementImageId: string },
+) =>
+  platformFetch<{ data: OnboardingCase }>(`${base(caseId)}/${encodeURIComponent(imageId)}/resolve`, {
+    method: "POST",
+    body: { revision, ...decision },
+  }).then((r) => r.data);
 
 export const suggestMenuImages = (caseId: string, rows: SuggestionRowInput[]) =>
   platformFetch<{ data: { rows: { rowId: string; candidates: FoodImageCandidate[] }[] } }>(`${base(caseId)}/suggestions`, {

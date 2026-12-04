@@ -19,6 +19,8 @@ import { ImageStorageService } from './../src/storage/image-storage.service';
 import { OnboardingMenuWriterService } from './../src/platform/onboarding/onboarding-menu-writer.service';
 import { SubscriptionSyncService } from './../src/platform/billing/subscription-sync.service';
 import { OnboardingBrandingStorage } from './../src/platform/onboarding/onboarding-branding-storage';
+import { OnboardingMenuImageStorage } from './../src/platform/onboarding/onboarding-menu-image-storage';
+import { PublicMenuService } from './../src/public/public-menu.service';
 
 /**
  * Onboarding V2 complete REAL and TRIAL journeys through the real Nest app on PostgreSQL: customer details, branding,
@@ -581,5 +583,210 @@ describeSandbox('Onboarding V2 journeys (real PostgreSQL)', () => {
       `/api/v1/public/qr/${slug.slug}/menu`,
     );
     expect(publicMenu.status).toBe(200);
+  });
+
+  // ---------------------------------------------------- post-publication races and recovery (release readiness)
+
+  async function readyForReview(c: Ctx, productName = 'Coffee') {
+    const imageId = await stageMenuImage(c, png2);
+    await patch(c, { menuDraft: draftWith(imageId, productName) });
+    const reviewed = await send(
+      'post',
+      `${c.path}/submit-for-review`,
+      c.cookie,
+      {
+        revision: c.revision,
+      },
+    );
+    expect(reviewed.status).toBe(200);
+    c.revision = reviewed.body.data.revision as number;
+    return imageId;
+  }
+
+  it('a grant change after the menu was published fences the readiness check: the run stays in MENU_SETUP and the same provisioning key resumes it to READY', async () => {
+    const c = await start('REAL', ['WHATSAPP_ORDERING']);
+    await readyForReview(c);
+    const guest = app.get(PublicMenuService);
+    const original = guest.getPublicMenu.bind(guest);
+    let grantedRevision = 0;
+    const spy = jest
+      .spyOn(guest, 'getPublicMenu')
+      .mockImplementationOnce(async (...args) => {
+        // markReady has read the case revision; the operator now changes the import grant (setGrant bumps it).
+        const row = await prisma.onboardingCase.findUniqueOrThrow({
+          where: { id: c.id },
+        });
+        expect([row.status, !!row.menuPublishedAt]).toEqual([
+          'MENU_SETUP',
+          true,
+        ]);
+        const granted = await send(
+          'post',
+          `${c.path}/menu-import/grant`,
+          c.cookie,
+          {
+            revision: row.revision,
+            reason: 'Post-publication grant change',
+          },
+        );
+        expect(granted.status).toBe(200);
+        grantedRevision = granted.body.data.revision as number;
+        return original(...args);
+      });
+    let first;
+    try {
+      first = await send('post', `${c.path}/provision`, c.cookie, {
+        revision: c.revision,
+        provisioningKey: c.key,
+        ownerPassword: SECRET,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(first.status).toBe(200);
+    // Neither READY (the stale check must not publish its decision) nor FAILED (the stale failure write is fenced).
+    expect(first.body.data.status).toBe('MENU_SETUP');
+    expect(first.body.data.revision).toBe(grantedRevision);
+    const mid = await remember(c);
+    expect(mid.menuPublishedAt).not.toBeNull();
+    expect(mid.lastErrorCode).toBeNull();
+    // Resume with the SAME key and no password (the tenant exists): exactly one tenant, owner and menu.
+    const resumed = await send('post', `${c.path}/provision`, c.cookie, {
+      revision: grantedRevision,
+      provisioningKey: c.key,
+    });
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.data.status).toBe('READY');
+    const row = await remember(c);
+    expect(row.restaurantId).toBe(mid.restaurantId);
+    // The grant policy is untouched by the resume.
+    expect(row.importGrantId).toBe(mid.importGrantId);
+    expect(
+      await prisma.menu.count({ where: { restaurantId: mid.restaurantId! } }),
+    ).toBe(1);
+    expect(
+      await prisma.user.count({ where: { emailNormalized: c.ownerEmail } }),
+    ).toBe(1);
+    expect(await prisma.restaurant.count({ where: { name: c.name } })).toBe(1);
+    await trackFiles(mid.restaurantId!);
+  });
+
+  it('REAL journey: an unavailable menu image after publication is replaced by the operator, then the retry reaches READY on the same tenant', async () => {
+    const c = await start('REAL', ['WHATSAPP_ORDERING']);
+    const imageId = await readyForReview(c);
+    const storage = app.get(OnboardingMenuImageStorage);
+    const failure = jest
+      .spyOn(storage, 'promote')
+      .mockRejectedValueOnce(new Error('simulated interruption'));
+    const failed = await send('post', `${c.path}/provision`, c.cookie, {
+      revision: c.revision,
+      provisioningKey: c.key,
+      ownerPassword: SECRET,
+    });
+    failure.mockRestore();
+    expect(failed.body.data).toMatchObject({
+      status: 'FAILED',
+      lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+      menuImagesRecoverable: true,
+      menuRecoverable: false,
+    });
+    const mid = await remember(c);
+    expect(mid.menuPublishedAt).not.toBeNull();
+    // The private bytes are lost for good; the committed menu still references the image.
+    await rm(join(stagingDir, `${imageId}.png`));
+    // A retry alone cannot succeed...
+    const stuck = await send('post', `${c.path}/retry`, c.cookie, {
+      revision: mid.revision,
+      provisioningKey: c.key,
+    });
+    expect(stuck.body.data).toMatchObject({
+      status: 'FAILED',
+      lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+    });
+    // ...so the operator uploads a replacement and resolves explicitly. Case details stay uneditable.
+    const replacement = await stageMenuImage(
+      { ...c, revision: (await remember(c)).revision },
+      await solid(40, 40, 99),
+    );
+    const current = await remember(c);
+    const refusedPatch = await send('patch', c.path, c.cookie, {
+      revision: current.revision,
+      details: { restaurant: { name: 'Renamed' } },
+    });
+    expect(refusedPatch.status).toBe(409);
+    const resolved = await send(
+      'post',
+      `${c.path}/menu-images/${imageId}/resolve`,
+      c.cookie,
+      {
+        revision: current.revision,
+        action: 'REPLACE',
+        replacementImageId: replacement,
+      },
+    );
+    expect(resolved.status).toBe(200);
+    const retried = await send('post', `${c.path}/retry`, c.cookie, {
+      revision: resolved.body.data.revision,
+      provisioningKey: c.key,
+    });
+    expect(retried.body.data.status).toBe('READY');
+    const row = await remember(c);
+    expect(row.restaurantId).toBe(mid.restaurantId);
+    const after = await trackFiles(mid.restaurantId!);
+    expect(after.products).toHaveLength(1);
+    expect(after.products[0].primaryImageAssetPath).toBe(
+      `/media/${replacement}.png`,
+    );
+    expect(existsSync(join(uploadDir, `${replacement}.png`))).toBe(true);
+    expect(existsSync(join(uploadDir, `${imageId}.png`))).toBe(false);
+    expect(
+      await prisma.menu.count({ where: { restaurantId: mid.restaurantId! } }),
+    ).toBe(1);
+  });
+
+  it('REAL journey: omitting an unavailable branding image after tenant creation completes without recreating the tenant', async () => {
+    const c = await start('REAL', ['WHATSAPP_ORDERING']);
+    const res = await request(app.getHttpServer())
+      .post(`/api/v1/platform${c.path}/branding/logo`)
+      .set('Cookie', c.cookie)
+      .set('Origin', platformOrigin)
+      .field('revision', String(c.revision))
+      .attach('image', png, {
+        filename: 'brand.png',
+        contentType: 'image/png',
+      });
+    expect(res.status).toBe(200);
+    c.revision = res.body.data.revision as number;
+    await readyForReview(c);
+    const asset = await prisma.onboardingCaseAsset.findFirstOrThrow({
+      where: { caseId: c.id },
+    });
+    await rm(join(stagingDir, `${asset.id}.png`));
+    const failed = await send('post', `${c.path}/provision`, c.cookie, {
+      revision: c.revision,
+      provisioningKey: c.key,
+      ownerPassword: SECRET,
+    });
+    expect(failed.body.data).toMatchObject({
+      status: 'FAILED',
+      lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED',
+      brandingRecoverable: true,
+    });
+    const mid = await remember(c);
+    const omitted = await send('delete', `${c.path}/branding/logo`, c.cookie, {
+      revision: mid.revision,
+    });
+    expect(omitted.status).toBe(200);
+    const retried = await send('post', `${c.path}/retry`, c.cookie, {
+      revision: omitted.body.data.revision,
+      provisioningKey: c.key,
+    });
+    expect(retried.body.data.status).toBe('READY');
+    const row = await remember(c);
+    expect(row.restaurantId).toBe(mid.restaurantId);
+    expect((await trackFiles(mid.restaurantId!)).r.logoAssetPath).toBeNull();
+    expect(
+      await prisma.user.count({ where: { emailNormalized: c.ownerEmail } }),
+    ).toBe(1);
   });
 });

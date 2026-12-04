@@ -308,6 +308,10 @@ export interface OnboardingCase {
   menuLanguageNotes: { ignoredLocales: string[]; missingDefaultCount: number } | null;
   /** FAILED after the tenant exists but before the menu was published: only the draft menu may be repaired. */
   menuRecoverable: boolean;
+  /** FAILED after the tenant exists because a logo / cover is unavailable: only those images may be replaced / omitted. */
+  brandingRecoverable: boolean;
+  /** FAILED after the menu was committed because a staged image is unavailable: replace or omit it, then retry. */
+  menuImagesRecoverable: boolean;
   menuProvenance: "MANUAL" | "IMPORTED" | "LEGACY";
   importExpiresAt: string | null;
   importReviewed: boolean;

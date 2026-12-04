@@ -39,6 +39,7 @@ function readDimensions(file: File): Promise<{ width: number; height: number } |
  */
 export function BrandingStep({ data, disabled, busy, onUpload, onRemove }: {
   data: OnboardingCase;
+  /** Locked unless the case is editable or in branding recovery (see `brandingRecoverable`). */
   disabled: boolean;
   busy: boolean;
   onUpload: (kind: BrandingKind, file: File, onError: OnError) => Promise<boolean>;
@@ -51,10 +52,11 @@ export function BrandingStep({ data, disabled, busy, onUpload, onRemove }: {
       <div className="space-y-4 p-4 sm:p-5">
         <Alert tone="info">{t("onboarding.branding.optional")}</Alert>
         {disabled ? <Alert tone="warning">{t("onboarding.branding.locked")}</Alert> : null}
+        {data.brandingRecoverable && !disabled ? <Alert tone="warning">{t("onboarding.branding.recovery")}</Alert> : null}
         <div className="grid gap-4 md:grid-cols-2">
           {BRANDING_KINDS.map((kind) => (
             <BrandingCard key={kind} caseId={data.id} kind={kind} asset={data.branding[kind]}
-              disabled={disabled || data.branding[kind].attached} busy={busy} onUpload={onUpload} onRemove={onRemove} />
+              disabled={disabled || (data.branding[kind].attached && !data.brandingRecoverable) || (data.brandingRecoverable && !data.branding[kind].present)} busy={busy} onUpload={onUpload} onRemove={onRemove} />
           ))}
         </div>
       </div>

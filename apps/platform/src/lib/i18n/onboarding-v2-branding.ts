@@ -4,6 +4,7 @@ export const brandingEn = {
   "onboarding.branding.intro": "Prepare the restaurant's logo and cover image. They appear on the Guest Menu once the restaurant is created.",
   "onboarding.branding.optional": "This step is optional. You can skip it and add branding later from the restaurant's own settings.",
   "onboarding.branding.locked": "Branding can no longer be changed for this case.",
+  "onboarding.branding.recovery": "An image could not be added. Before replacing or removing it, ask an administrator to verify that the correct shared media volume is mounted; a missing volume can look like a missing image. Then replace or remove it and retry from the last step. Existing restaurant settings are not overwritten.",
   "onboarding.branding.logo.title": "Logo",
   "onboarding.branding.logo.hint": "A square or compact image on a clear background works best. PNG, JPEG or WebP, up to 5 MB.",
   "onboarding.branding.cover.title": "Cover image",
@@ -38,6 +39,8 @@ export const brandingEn = {
   "onboarding.branding.error.coverRatio": "The cover image must be a landscape banner between 1.3:1 and 3.2:1, for example 1600×900.",
   "onboarding.branding.error.locked": "Branding can no longer be changed for this case.",
   "onboarding.branding.error.gone": "This image no longer exists. Reload the case.",
+  "onboarding.branding.error.available": "This image is still available. Go to the last step and retry instead.",
+  "onboarding.branding.error.storage": "Image storage is unavailable. Ask an administrator to verify the shared volume, then try again.",
   "onboarding.branding.error.generic": "The change could not be saved. Try again.",
 } as const;
 
@@ -46,6 +49,7 @@ export const brandingAr: Record<keyof typeof brandingEn, string> = {
   "onboarding.branding.intro": "جهّز شعار المطعم وصورة الغلاف. يظهران في قائمة الضيوف بعد إنشاء المطعم.",
   "onboarding.branding.optional": "هذه الخطوة اختيارية. يمكنك تخطيها وإضافة الهوية البصرية لاحقًا من إعدادات المطعم نفسه.",
   "onboarding.branding.locked": "لم يعد من الممكن تعديل الهوية البصرية لهذه الحالة.",
+  "onboarding.branding.recovery": "تعذّرت إضافة صورة. قبل استبدالها أو حذفها، اطلب من المسؤول التحقق من توصيل وحدة تخزين الوسائط المشتركة الصحيحة؛ فقد يبدو غياب وحدة التخزين كأنه فقدان للصورة. بعدها استبدل الصورة أو احذفها وأعد المحاولة من الخطوة الأخيرة. لا تُستبدل إعدادات المطعم الحالية.",
   "onboarding.branding.logo.title": "الشعار",
   "onboarding.branding.logo.hint": "الأفضل صورة مربعة أو مدمجة بخلفية واضحة. PNG أو JPEG أو WebP بحجم حتى 5 ميجابايت.",
   "onboarding.branding.cover.title": "صورة الغلاف",
@@ -80,5 +84,7 @@ export const brandingAr: Record<keyof typeof brandingEn, string> = {
   "onboarding.branding.error.coverRatio": "يجب أن تكون صورة الغلاف لافتة أفقية بنسبة بين 1.3:1 و3.2:1، مثل 1600×900.",
   "onboarding.branding.error.locked": "لم يعد من الممكن تعديل الهوية البصرية لهذه الحالة.",
   "onboarding.branding.error.gone": "هذه الصورة لم تعد موجودة. أعد تحميل الحالة.",
+  "onboarding.branding.error.available": "هذه الصورة ما زالت متاحة. انتقل إلى الخطوة الأخيرة وأعد المحاولة بدلًا من ذلك.",
+  "onboarding.branding.error.storage": "تخزين الصور غير متاح. اطلب من المسؤول التحقق من وحدة التخزين المشتركة ثم أعد المحاولة.",
   "onboarding.branding.error.generic": "تعذّر حفظ التغيير. حاول مرة أخرى.",
 };

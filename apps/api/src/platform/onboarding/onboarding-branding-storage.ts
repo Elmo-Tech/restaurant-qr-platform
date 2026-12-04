@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
+  link,
   mkdir,
   open,
   readdir,
@@ -12,6 +13,10 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ImageStorageService } from '../../storage/image-storage.service';
+import {
+  ensurePublicationReceipt,
+  sweepPublicationReceipts,
+} from './onboarding-publication-receipts';
 import {
   finalAssetPath,
   isStagingTempFile,
@@ -51,8 +56,27 @@ export class OnboardingBrandingStorage {
     return join(this.root, STAGING_DIR_NAME);
   }
 
-  private async atomicWrite(target: string, buffer: Buffer, mode: number) {
-    await mkdir(this.stagingDir, { recursive: true, mode: 0o700 });
+  /** Recovery must not mistake a missing upload or staging directory for a deliberately missing asset. */
+  async storageAvailable(): Promise<boolean> {
+    try {
+      const [root, staging] = await Promise.all([
+        stat(this.root),
+        stat(this.stagingDir),
+      ]);
+      return root.isDirectory() && staging.isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
+  private async atomicWrite(
+    target: string,
+    buffer: Buffer,
+    mode: number,
+    createDirectory = true,
+  ) {
+    if (createDirectory)
+      await mkdir(this.stagingDir, { recursive: true, mode: 0o700 });
     const temp = join(this.stagingDir, `.tmp-${randomUUID()}`);
     try {
       await writeFile(temp, buffer, { mode, flag: 'wx' });
@@ -63,11 +87,21 @@ export class OnboardingBrandingStorage {
     }
   }
 
-  async writeStaged(id: string, mime: string, buffer: Buffer): Promise<void> {
+  async writeStaged(
+    id: string,
+    mime: string,
+    buffer: Buffer,
+    createDirectory = true,
+  ): Promise<void> {
     const name = stagingFileName(id, mime);
     if (!name) throw new Error('Invalid staged asset identity.');
-    // Staged files are private to the API process.
-    await this.atomicWrite(join(this.stagingDir, name), buffer, 0o600);
+    // Recovery must not recreate staging if it disappears after the initial health check.
+    await this.atomicWrite(
+      join(this.stagingDir, name),
+      buffer,
+      0o600,
+      createDirectory,
+    );
   }
 
   private async readVerified(
@@ -137,16 +171,53 @@ export class OnboardingBrandingStorage {
   }
 
   /**
-   * Copies the staged bytes to the tenant media location (`/media/<id>.<ext>`) with a temp file + atomic rename.
-   * The name is deterministic, so a retry after a crash overwrites the very same file instead of leaving a copy.
+   * Publishes verified bytes to the tenant media location (`/media/<id>.<ext>`) with an atomic no-overwrite hard link.
+   * The deterministic name and fingerprint make a retry idempotent without replacing an unrelated file.
    */
   async copyToFinal(id: string, mime: string, buffer: Buffer): Promise<string> {
     const name = stagingFileName(id, mime);
     const assetPath = finalAssetPath(id, mime);
     if (!name || !assetPath) throw new Error('Invalid staged asset identity.');
-    // Same mode as the Staff upload: the final file is public tenant media.
-    await this.atomicWrite(join(this.root, name), buffer, 0o644);
-    return assetPath;
+    const sha256 = createHash('sha256').update(buffer).digest('hex');
+    await ensurePublicationReceipt(this.images, {
+      id,
+      mimeType: mime,
+      sizeBytes: buffer.length,
+      sha256,
+    });
+    // Never overwrite a different file or recreate a missing staging directory during publication.
+    const temporary = join(this.stagingDir, `.tmp-${randomUUID()}`);
+    try {
+      await writeFile(temporary, buffer, { mode: 0o644, flag: 'wx' });
+      try {
+        await link(temporary, join(this.root, name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+      if ((await this.readFinal(id, mime, buffer.length, sha256)).kind !== 'ok')
+        throw new Error('Published branding identity changed.');
+      return assetPath;
+    } finally {
+      await unlink(temporary).catch(() => undefined);
+    }
+  }
+
+  ensurePublicationReceipt(
+    id: string,
+    mimeType: string,
+    sizeBytes: number,
+    sha256: string,
+  ): Promise<void> {
+    return ensurePublicationReceipt(this.images, {
+      id,
+      mimeType,
+      sizeBytes,
+      sha256,
+    });
+  }
+
+  sweepPublicationReceipts(): Promise<void> {
+    return sweepPublicationReceipts(this.images);
   }
 
   async removeStaged(id: string, mime: string): Promise<void> {

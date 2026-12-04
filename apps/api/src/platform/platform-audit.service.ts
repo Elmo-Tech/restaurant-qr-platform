@@ -74,6 +74,7 @@ export type PlatformAction =
   | 'onboarding.menu_published'
   | 'onboarding.menu_image_staged'
   | 'onboarding.menu_image_removed'
+  | 'onboarding.menu_image_recovered'
   | 'onboarding.import_granted'
   | 'onboarding.import_grant_revoked'
   | 'onboarding.import_staged'

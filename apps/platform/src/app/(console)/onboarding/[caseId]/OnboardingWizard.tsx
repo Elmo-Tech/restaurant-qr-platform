@@ -55,8 +55,10 @@ import { DuplicatesPanel } from "./DuplicatesPanel";
 import { FinalProvisioning } from "./FinalProvisioning";
 import { HandoffStep } from "./HandoffStep";
 import { BrandingStep } from "./BrandingStep";
+import { MenuImageRecovery } from "./MenuImageRecovery";
 import { BranchesStep } from "./BranchesStep";
 import { menuSaveErrorKey, menuSaveProblems } from "@/lib/onboarding-menu-images";
+import { resolveUnavailableMenuImage } from "@/lib/api/onboarding-menu-images";
 import { MenuProblems, MenuStep } from "./MenuStep";
 import { ModeStep } from "./ModeStep";
 import { ReviewSummary } from "./ReviewSummary";
@@ -607,6 +609,8 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
     Boolean(data.demoHistory.removedAt) && data.deliveredAt === null;
   const canCancel = (editable || data.status === "FAILED" || purgedUndeliveredDemo) && !conflict;
   const locked = !editable || conflict || actionBusy;
+  // Branding stays open for a FAILED case whose logo / cover could not be attached (replace or omit, then retry).
+  const brandingLocked = (!editable && !data.brandingRecoverable) || conflict || actionBusy;
   const unsaved = saveState === "dirty" || saveState === "saving" || saveState === "error";
   const importExpired = Boolean(expiresAt && expiredAt === expiresAt) ||
     data.problems.menu.includes("ONBOARDING_IMPORT_EXPIRED") || saveError === "onboarding.menu.error.expired";
@@ -798,7 +802,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
             />
           ) : null}
           {current === "branding" ? (
-            <BrandingStep data={data} disabled={locked} busy={actionBusy}
+            <BrandingStep data={data} disabled={brandingLocked} busy={actionBusy}
               onUpload={(kind, file, onError) => runAction((revision) => uploadOnboardingBranding(caseId, revision, kind, file).catch((caught: unknown) => { onError(caught); throw caught; }), "branding")}
               onRemove={(kind, onError) => runAction((revision) => removeOnboardingBranding(caseId, revision, kind).catch((caught: unknown) => { onError(caught); throw caught; }), "branding")} />
           ) : null}
@@ -807,6 +811,11 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
               restaurant={form.details.restaurant} problems={pendingFields.has("operations") ? [] : (data.problems.operations ?? [])}
               pending={pendingFields.has("operations") || saveState === "saving"} onOperations={onOperations}
               onOpenCustomerStep={() => goTo("customer")} onOpenModeStep={() => goTo("mode")} />
+          ) : null}
+          {current === "menu" && data.menuRecoverable ? <Alert tone="warning">{t("onboarding.menuRecovery.verifyVolume")}</Alert> : null}
+          {current === "menu" && data.menuImagesRecoverable ? (
+            <MenuImageRecovery data={data} busy={actionBusy || conflict}
+              onResolve={(imageId, decision, onError) => runAction((revision) => resolveUnavailableMenuImage(caseId, imageId, revision, decision).catch((caught: unknown) => { onError(caught); throw caught; }), "menu")} />
           ) : null}
           {current === "menu" ? (
             <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={(!editable && !data.menuRecoverable) || conflict}

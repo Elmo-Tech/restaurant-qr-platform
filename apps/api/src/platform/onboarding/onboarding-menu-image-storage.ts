@@ -13,6 +13,11 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  ensurePublicationReceipt,
+  inspectPublicationFile,
+  sweepPublicationReceipts,
+} from './onboarding-publication-receipts';
+import {
   ImageStorageService,
   MAX_IMAGE_BYTES,
   MEDIA_PUBLIC_PATH_PREFIX,
@@ -54,10 +59,16 @@ export class OnboardingMenuImageStorage {
     return STAGED_FILE.test(name) ? name : null;
   }
 
-  async write(id: string, mimeType: string, buffer: Buffer): Promise<void> {
+  async write(
+    id: string,
+    mimeType: string,
+    buffer: Buffer,
+    createDirectory = true,
+  ): Promise<void> {
     const name = this.fileName(id, mimeType);
     if (!name) throw new Error('Unsupported staged image identity.');
-    await mkdir(this.directory(), { recursive: true });
+    if (createDirectory)
+      await mkdir(this.directory(), { recursive: true, mode: 0o700 });
     await writeFile(join(this.directory(), name), buffer, { flag: 'wx' });
   }
 
@@ -83,6 +94,31 @@ export class OnboardingMenuImageStorage {
     } catch {
       return null;
     }
+  }
+
+  async storageAvailable(): Promise<boolean> {
+    try {
+      const [root, staging] = await Promise.all([
+        stat(this.images.getUploadDir()),
+        stat(this.directory()),
+      ]);
+      return root.isDirectory() && staging.isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
+  async availability(
+    image: StagedFileIdentity,
+  ): Promise<'available' | 'missing' | 'error'> {
+    const name = this.fileName(image.id, image.mimeType);
+    if (!name || !(await this.storageAvailable())) return 'error';
+    const [staged, published] = await Promise.all([
+      inspectPublicationFile(join(this.directory(), name), image),
+      inspectPublicationFile(join(this.images.getUploadDir(), name), image),
+    ]);
+    if (staged === 'ok' || published === 'ok') return 'available';
+    return staged === 'error' || published === 'error' ? 'error' : 'missing';
   }
 
   async verify(image: StagedFileIdentity): Promise<boolean> {
@@ -119,6 +155,7 @@ export class OnboardingMenuImageStorage {
     const path = this.publicPath(image.id, image.mimeType);
     const name = this.fileName(image.id, image.mimeType)!;
     const fingerprint = { ...image, assetPath: path };
+    await ensurePublicationReceipt(this.images, image);
     if (await this.images.verifyImageIntegrity(fingerprint)) return path;
     if (!(await this.verify(image)))
       throw new Error('Staged image unavailable.');
@@ -134,6 +171,10 @@ export class OnboardingMenuImageStorage {
       throw new Error('Published image identity changed.');
     }
     return path;
+  }
+
+  sweepPublicationReceipts(): Promise<void> {
+    return sweepPublicationReceipts(this.images);
   }
 
   async listFiles(): Promise<{ name: string; modifiedMs: number }[]> {

@@ -4,7 +4,7 @@
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -1407,6 +1407,503 @@ describeSandbox('Onboarding branding (real PostgreSQL)', () => {
       });
       expect(existsSync(join(uploadDir, `${row.id}.png`))).toBe(false);
       expect(existsSync(join(stagingDir, `${row.id}.png`))).toBe(false);
+    });
+
+    // ------------------------------------------------------------------ publication race (release blocker)
+
+    /** The application's open transactions (idle in transaction) - none may exist while a file write stalls. */
+    async function openTransactions() {
+      const [{ n }] = await prisma.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*)::bigint AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND state LIKE 'idle in transaction%' AND pid <> pg_backend_pid()`;
+      return Number(n);
+    }
+
+    it('a publication stalled past the transaction timeout holds no lock, and Staff replacing the logo meanwhile leaves no orphan file', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      const [asset] = await activeRows(c.id);
+      const storage = app.get(OnboardingBrandingStorage);
+      const write = storage.copyToFinal.bind(storage);
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      const spy = jest
+        .spyOn(storage, 'copyToFinal')
+        .mockImplementation(async (...args) => {
+          entered();
+          await gate;
+          return write(...args);
+        });
+      const first = Promise.resolve(final(c));
+      try {
+        await started;
+        // The write is "in flight" and the attach is already committed. Nothing holds a transaction or a lock.
+        expect(await openTransactions()).toBe(0);
+        const mid = await remember(c);
+        const staffLogo = `/media/${randomUUID()}.png`;
+        await prisma.restaurant.update({
+          where: { id: mid.restaurantId! },
+          data: { logoAssetPath: staffLogo },
+        });
+        // Staff's own replacement deletes the previous file, which does not exist yet: a no-op, as in production.
+        await app
+          .get(ImageStorageService)
+          .deleteImageBestEffort(`/media/${asset.id}.png`);
+        // Longer than the default Prisma interactive-transaction timeout (5 s): under the old design the locks
+        // were released here while the write was still pending.
+        await new Promise((resolve) => setTimeout(resolve, 5_500));
+        expect(await openTransactions()).toBe(0);
+        release();
+        const done = await first;
+        expect(done.body.data.status).toBe('READY');
+        const after = await prisma.restaurant.findUniqueOrThrow({
+          where: { id: mid.restaurantId! },
+        });
+        expect(after.logoAssetPath).toBe(staffLogo);
+        // The late write landed, was confirmed against the restaurant, found obsolete and removed.
+        expect(existsSync(join(uploadDir, `${asset.id}.png`))).toBe(false);
+        expect(existsSync(join(stagingDir, `${asset.id}.png`))).toBe(false);
+        fixtures.files.push(join(uploadDir, `${asset.id}.png`));
+      } finally {
+        release();
+        spy.mockRestore();
+      }
+    }, 60_000);
+
+    it('a writer that never confirms (crash after the file landed) is reconciled by the sweep, which keeps checking for a grace period', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      const [asset] = await activeRows(c.id);
+      const storage = app.get(OnboardingBrandingStorage);
+      const failure = jest
+        .spyOn(storage, 'copyToFinal')
+        .mockRejectedValueOnce(new Error('simulated interruption'));
+      expect((await final(c)).body.data.status).toBe('FAILED');
+      failure.mockRestore();
+      const mid = await remember(c);
+      // Staff replaced the logo; then the stalled writer's file lands and the writer is gone.
+      await prisma.restaurant.update({
+        where: { id: mid.restaurantId! },
+        data: { logoAssetPath: `/media/${randomUUID()}.png` },
+      });
+      const orphan = join(uploadDir, `${asset.id}.png`);
+      fixtures.files.push(orphan);
+      writeFileSync(orphan, png);
+      const sweep = app.get(OnboardingBrandingService);
+      await sweep.cleanup();
+      expect(existsSync(orphan)).toBe(false);
+      // Not stamped yet: a writer stalled while the sweep ran would still be reconciled by the next sweep.
+      writeFileSync(orphan, png);
+      await sweep.cleanup();
+      expect(existsSync(orphan)).toBe(false);
+      let row = await prisma.onboardingCaseAsset.findUniqueOrThrow({
+        where: { id: asset.id },
+      });
+      expect(row.filesCleanedAt).toBeNull();
+      await prisma.$executeRaw`UPDATE onboarding_case_assets SET attached_at = now() - interval '2 hours' WHERE id = ${asset.id}::uuid`;
+      await sweep.cleanup();
+      row = await prisma.onboardingCaseAsset.findUniqueOrThrow({
+        where: { id: asset.id },
+      });
+      expect(row.filesCleanedAt).not.toBeNull();
+      expect(existsSync(orphan)).toBe(false);
+    });
+
+    it('reconciles a late public write even after branding was cleaned and the case row was deleted', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      expect((await final(c)).body.data.status).toBe('READY');
+      const saved = await remember(c);
+      const [asset] = await activeRows(c.id);
+      const path = join(uploadDir, `${asset.id}.png`);
+      fixtures.files.push(path);
+      expect(
+        (
+          await prisma.onboardingCaseAsset.findUniqueOrThrow({
+            where: { id: asset.id },
+          })
+        ).filesCleanedAt,
+      ).not.toBeNull();
+      await prisma.restaurant.update({
+        where: { id: saved.restaurantId! },
+        data: { logoAssetPath: null },
+      });
+      await rm(path);
+      await prisma.onboardingCase.delete({ where: { id: c.id } });
+      // Simulates a publisher delayed longer than any grace, which lands and crashes before its confirmation.
+      writeFileSync(path, png);
+      await app.get(OnboardingBrandingService).cleanup();
+      expect(existsSync(path)).toBe(false);
+    });
+
+    it('never removes a public file the restaurant still references', async () => {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      expect((await final(c)).body.data.status).toBe('READY');
+      const saved = await remember(c);
+      const restaurant = await trackFinalFiles(saved.restaurantId!);
+      const [row] = await prisma.onboardingCaseAsset.findMany({
+        where: { caseId: c.id },
+      });
+      await app.get(OnboardingBrandingService).cleanup();
+      await prisma.$executeRaw`UPDATE onboarding_case_assets SET attached_at = now() - interval '2 hours', files_cleaned_at = NULL WHERE id = ${row.id}::uuid`;
+      await app.get(OnboardingBrandingService).cleanup();
+      expect(restaurant.logoAssetPath).toBe(`/media/${row.id}.png`);
+      expect(await readFile(join(uploadDir, `${row.id}.png`))).toEqual(png);
+    });
+  });
+
+  // -------------------------------------------------------------------- recovery after tenant creation
+
+  describe('recovery of unavailable branding after the tenant exists', () => {
+    /** FAILED(ATTACH_FAILED): the staged cover file is lost before the attach commits. */
+    async function failedStagedLost() {
+      const c = await start();
+      await put(c, 'logo', png);
+      await put(c, 'cover', cover);
+      await review(c);
+      const cov = (await activeRows(c.id)).find((r) => r.kind === 'COVER')!;
+      await rm(join(stagingDir, `${cov.id}.png`));
+      const failed = await final(c);
+      expect(failed.body.data).toMatchObject({
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED',
+        brandingRecoverable: true,
+      });
+      const mid = await remember(c);
+      c.revision = mid.revision;
+      return { c, cov, mid };
+    }
+
+    /** FAILED(ATTACH_FAILED): the attach committed, publication failed and the private recovery copy is lost. */
+    async function failedAttachedLost() {
+      const c = await start();
+      await put(c, 'logo', png);
+      await review(c);
+      const [logo] = await activeRows(c.id);
+      const storage = app.get(OnboardingBrandingStorage);
+      const failure = jest
+        .spyOn(storage, 'copyToFinal')
+        .mockRejectedValueOnce(new Error('simulated interruption'));
+      const failed = await final(c);
+      failure.mockRestore();
+      expect(failed.body.data).toMatchObject({
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED',
+        brandingRecoverable: true,
+      });
+      const mid = await remember(c);
+      c.revision = mid.revision;
+      return { c, logo, mid };
+    }
+
+    const caseSnapshot = async (id: string) => {
+      const row = await prisma.onboardingCase.findUniqueOrThrow({
+        where: { id },
+      });
+      return {
+        details: JSON.stringify(row.details),
+        modeConfig: JSON.stringify(row.modeConfig),
+        menuDraft: JSON.stringify(row.menuDraft),
+        restaurantId: row.restaurantId,
+        packageId: row.packageId,
+        provisioningKey: row.provisioningKey,
+        status: row.status,
+      };
+    };
+
+    it('replaces a lost staged image and retries on the same tenant without touching committed settings', async () => {
+      const { c, cov, mid } = await failedStagedLost();
+      const before = await caseSnapshot(c.id);
+      const restaurantBefore = await prisma.restaurant.findUniqueOrThrow({
+        where: { id: mid.restaurantId! },
+      });
+      const replaced = await upload(
+        c,
+        'cover',
+        await solid(1700, 900, 33),
+        c.revision,
+      );
+      expect(replaced.status).toBe(200);
+      expect(replaced.body.data).toMatchObject({
+        status: 'FAILED',
+        revision: c.revision + 1,
+        brandingRecoverable: true,
+      });
+      expect(JSON.stringify(replaced.body)).not.toMatch(FORBIDDEN);
+      expect(await caseSnapshot(c.id)).toEqual(before);
+      const old = await prisma.onboardingCaseAsset.findUnique({
+        where: { id: cov.id },
+      });
+      expect(old === null || old.status === 'DISCARDED').toBe(true);
+      c.revision = replaced.body.data.revision as number;
+      const retried = await final(c, true, null);
+      expect(retried.body.data.status).toBe('READY');
+      const after = await trackFinalFiles(mid.restaurantId!);
+      expect(after.coverAssetPath).toEqual(expect.stringMatching(/^\/media\//));
+      expect(after.coverAssetPath).not.toBe(`/media/${cov.id}.png`);
+      expect(after.logoAssetPath).toEqual(expect.stringMatching(/^\/media\//));
+      expect(
+        (
+          await prisma.restaurant.findUniqueOrThrow({
+            where: { id: mid.restaurantId! },
+          })
+        ).name,
+      ).toBe(restaurantBefore.name);
+      expect(retried.body.data.restaurantId).toBe(mid.restaurantId);
+      const audit = await prisma.platformAuditLog.findMany({
+        where: {
+          action: 'onboarding.branding_staged',
+          details: { path: ['caseId'], equals: c.id },
+        },
+      });
+      expect(
+        audit.some(
+          (a) => (a.details as { recovery?: boolean }).recovery === true,
+        ),
+      ).toBe(true);
+    });
+
+    it('omits a lost staged image explicitly: the tenant is created without it and nothing else changes', async () => {
+      const { c, mid } = await failedStagedLost();
+      const before = await caseSnapshot(c.id);
+      const removed = await send(
+        'delete',
+        `${c.path}/branding/cover`,
+        c.cookie,
+        { revision: c.revision },
+      );
+      expect(removed.status).toBe(200);
+      expect(removed.body.data).toMatchObject({ status: 'FAILED' });
+      expect(removed.body.data.branding.cover.present).toBe(false);
+      expect(await caseSnapshot(c.id)).toEqual(before);
+      // Replay with the superseded revision: refused, nothing happens twice.
+      const replay = await send(
+        'delete',
+        `${c.path}/branding/cover`,
+        c.cookie,
+        { revision: c.revision },
+      );
+      expect(replay.status).toBe(409);
+      expect(replay.body.error.code).toBe('ONBOARDING_REVISION_CONFLICT');
+      c.revision = removed.body.data.revision as number;
+      const retried = await final(c, true, null);
+      expect(retried.body.data.status).toBe('READY');
+      const after = await trackFinalFiles(mid.restaurantId!);
+      expect(after.coverAssetPath).toBeNull();
+      expect(after.logoAssetPath).toEqual(expect.stringMatching(/^\/media\//));
+      // A second retry of the finished case is an idempotent replay.
+      const again = await final(c, true, null);
+      expect(again.body.data.status).toBe('READY');
+    });
+
+    it('never overwrites an image Staff set on the tenant in the meantime', async () => {
+      const { c, mid } = await failedStagedLost();
+      const staffCover = `/media/${randomUUID()}.png`;
+      await prisma.restaurant.update({
+        where: { id: mid.restaurantId! },
+        data: { coverAssetPath: staffCover },
+      });
+      const replaced = await upload(
+        c,
+        'cover',
+        await solid(1700, 900, 44),
+        c.revision,
+      );
+      expect(replaced.status).toBe(200);
+      c.revision = replaced.body.data.revision as number;
+      expect((await final(c, true, null)).body.data.status).toBe('READY');
+      const after = await trackFinalFiles(mid.restaurantId!);
+      expect(after.coverAssetPath).toBe(staffCover);
+    });
+
+    it('replaces or omits an ATTACHED image whose bytes are gone everywhere, and a Staff change is never overwritten', async () => {
+      // Replace.
+      const a = await failedAttachedLost();
+      await rm(join(stagingDir, `${a.logo.id}.png`));
+      const replaced = await upload(a.c, 'logo', png2, a.c.revision);
+      expect(replaced.status).toBe(200);
+      expect(replaced.body.data).toMatchObject({ status: 'FAILED' });
+      expect(
+        (
+          await prisma.restaurant.findUniqueOrThrow({
+            where: { id: a.mid.restaurantId! },
+          })
+        ).logoAssetPath,
+      ).toBeNull();
+      const retired = await prisma.onboardingCaseAsset.findUnique({
+        where: { id: a.logo.id },
+      });
+      expect(retired === null || retired.status === 'DISCARDED').toBe(true);
+      a.c.revision = replaced.body.data.revision as number;
+      expect((await final(a.c, true, null)).body.data.status).toBe('READY');
+      const readyA = await trackFinalFiles(a.mid.restaurantId!);
+      expect(readyA.logoAssetPath).toEqual(expect.stringMatching(/^\/media\//));
+      expect(readyA.logoAssetPath).not.toBe(`/media/${a.logo.id}.png`);
+      const newLogo = await prisma.onboardingCaseAsset.findFirstOrThrow({
+        where: { caseId: a.c.id, status: 'ATTACHED' },
+      });
+      expect(await readFile(join(uploadDir, `${newLogo.id}.png`))).toEqual(
+        png2,
+      );
+
+      // Omit.
+      const b = await failedAttachedLost();
+      await rm(join(stagingDir, `${b.logo.id}.png`));
+      const omitted = await send(
+        'delete',
+        `${b.c.path}/branding/logo`,
+        b.c.cookie,
+        {
+          revision: b.c.revision,
+        },
+      );
+      expect(omitted.status).toBe(200);
+      b.c.revision = omitted.body.data.revision as number;
+      expect((await final(b.c, true, null)).body.data.status).toBe('READY');
+      expect(
+        (await trackFinalFiles(b.mid.restaurantId!)).logoAssetPath,
+      ).toBeNull();
+
+      // Staff set their own logo before the operator acted: the reference is NOT cleared and not replaced.
+      const d = await failedAttachedLost();
+      await rm(join(stagingDir, `${d.logo.id}.png`));
+      const staffLogo = `/media/${randomUUID()}.png`;
+      await prisma.restaurant.update({
+        where: { id: d.mid.restaurantId! },
+        data: { logoAssetPath: staffLogo },
+      });
+      const replacedD = await upload(d.c, 'logo', png2, d.c.revision);
+      expect(replacedD.status).toBe(200);
+      d.c.revision = replacedD.body.data.revision as number;
+      expect((await final(d.c, true, null)).body.data.status).toBe('READY');
+      expect((await trackFinalFiles(d.mid.restaurantId!)).logoAssetPath).toBe(
+        staffLogo,
+      );
+      const audits = await prisma.platformAuditLog.findMany({
+        where: {
+          action: 'onboarding.branding_staged',
+          details: { path: ['caseId'], equals: d.c.id },
+        },
+      });
+      expect(
+        audits.some(
+          (x) =>
+            (x.details as { recovery?: boolean; attachedCleared?: boolean })
+              .recovery === true &&
+            (x.details as { attachedCleared?: boolean }).attachedCleared ===
+              false,
+        ),
+      ).toBe(true);
+    });
+
+    it('refuses recovery if the private staging directory disappears', async () => {
+      const { c } = await failedStagedLost();
+      const displaced = join(uploadDir, `.staging-test-${randomUUID()}`);
+      await rename(stagingDir, displaced);
+      try {
+        const omit = await send(
+          'delete',
+          `${c.path}/branding/cover`,
+          c.cookie,
+          { revision: c.revision },
+        );
+        expect([omit.status, omit.body.error.code]).toEqual([
+          503,
+          'ONBOARDING_BRANDING_STORAGE_UNAVAILABLE',
+        ]);
+        const replacement = await upload(c, 'cover', cover, c.revision);
+        expect([replacement.status, replacement.body.error.code]).toEqual([
+          503,
+          'ONBOARDING_BRANDING_STORAGE_UNAVAILABLE',
+        ]);
+        expect((await remember(c)).revision).toBe(c.revision);
+      } finally {
+        await rename(displaced, stagingDir);
+      }
+    });
+
+    it('refuses recovery while the image is still available (retry instead), and outside the recovery state', async () => {
+      // ATTACHED with its private recovery copy intact: nothing to repair.
+      const a = await failedAttachedLost();
+      const before = (await remember(a.c)).revision;
+      const refused = await send(
+        'delete',
+        `${a.c.path}/branding/logo`,
+        a.c.cookie,
+        {
+          revision: a.c.revision,
+        },
+      );
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe('ONBOARDING_BRANDING_AVAILABLE');
+      expect((await remember(a.c)).revision).toBe(before);
+      expect((await final(a.c, true, null)).body.data.status).toBe('READY');
+      await trackFinalFiles(a.mid.restaurantId!);
+
+      // FAILED for another reason: the branding routes stay closed, and so do the case details.
+      const other = await failedStagedLost();
+      await prisma.onboardingCase.update({
+        where: { id: other.c.id },
+        data: { lastErrorCode: 'ONBOARDING_MENU_PUBLISH_FAILED' },
+      });
+      const closed = await upload(other.c, 'cover', cover, other.c.revision);
+      expect(closed.status).toBe(409);
+      expect(closed.body.error.code).toBe('ONBOARDING_NOT_EDITABLE');
+      // Back in the recovery state, committed settings are still not editable through PATCH.
+      await prisma.onboardingCase.update({
+        where: { id: other.c.id },
+        data: { lastErrorCode: 'ONBOARDING_BRANDING_ATTACH_FAILED' },
+      });
+      const patch = await send('patch', other.c.path, other.c.cookie, {
+        revision: other.c.revision,
+        details: { restaurant: { name: 'Renamed during recovery' } },
+      });
+      expect(patch.status).toBe(409);
+      // A stale revision never changes anything.
+      const stale = await upload(other.c, 'cover', cover, other.c.revision - 1);
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe('ONBOARDING_REVISION_CONFLICT');
+      // Recovery only repairs an image that exists: no new branding for a kind that has none.
+      const none = await failedAttachedLost();
+      const added = await upload(none.c, 'cover', cover, none.c.revision);
+      expect(added.status).toBe(409);
+      expect(added.body.error.code).toBe('ONBOARDING_NOT_EDITABLE');
+    });
+
+    it('keeps tenants apart: recovering one case never touches another case or restaurant', async () => {
+      const one = await failedStagedLost();
+      const two = await failedStagedLost();
+      const twoBefore = await caseSnapshot(two.c.id);
+      const twoAssets = await prisma.onboardingCaseAsset.count({
+        where: { caseId: two.c.id },
+      });
+      const done = await send(
+        'delete',
+        `${one.c.path}/branding/cover`,
+        one.c.cookie,
+        {
+          revision: one.c.revision,
+        },
+      );
+      expect(done.status).toBe(200);
+      expect(await caseSnapshot(two.c.id)).toEqual(twoBefore);
+      expect(
+        await prisma.onboardingCaseAsset.count({ where: { caseId: two.c.id } }),
+      ).toBe(twoAssets);
+      // Case two's cover id is not reachable through case one's route (assets are scoped by case).
+      const cross = await send(
+        'get',
+        `${one.c.path}/branding/cover/preview`,
+        one.c.cookie,
+      );
+      expect(cross.status).toBe(404);
     });
   });
 });

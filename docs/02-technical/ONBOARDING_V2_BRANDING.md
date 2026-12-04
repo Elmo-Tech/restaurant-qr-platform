@@ -95,8 +95,8 @@ The console repeats type / size / dimension checks as hints only (`lib/onboardin
 - Concurrency: every action locks the case row (`SELECT … FOR UPDATE`), checks the revision and editability, bumps the
   revision and audits in the same transaction (same rules as menu import). The case lock is always taken before an asset
   row. Staged files are written before the transaction (new unique name; removed again if the transaction refuses).
-  Publication is a bounded local-file operation under case and restaurant locks after the attach commit, to serialize
-  against cancellation and owner replacement.
+  Publication performs **no file I/O inside a transaction or lock** (publish-then-confirm, §5 step 4), so a stalled disk
+  or a transaction timeout cannot outlive the lock that was meant to protect it.
 
 ---
 
@@ -139,10 +139,18 @@ Editing is allowed only while the case is `DRAFT` / `READY_FOR_REVIEW` and REAL 
 3. **One transaction** (case lock → asset row lock → restaurant row lock): if the restaurant has no value for that kind, set
    `logoAssetPath` / `coverAssetPath` and mark the row `ATTACHED`; if it already has one, **never overwrite it** — mark
    `DISCARDED / OWNER_VALUE_EXISTS`. The audit row is written in the same transaction. No public copy exists before commit.
-4. After commit, under the case and restaurant locks, verify the restaurant still references the attached path and publish the
-   verified private bytes using a temp file and atomic rename. A concurrent owner replacement cannot publish an obsolete copy.
-   Only after the public file is verified or published is the private recovery copy cleaned. A retry or sweep finishes any
+4. After commit, **publish-then-confirm** (`finishAttached`): (a) a short transaction (case + restaurant locks) checks the
+   restaurant still references the attached path — if not, nothing is published and any file is retired; (b) **outside any
+   transaction or lock**, a durable private publication receipt is created and verified, then the verified bytes are written
+   with a temp file and an atomic no-overwrite hard link; (c) a second short
+   transaction re-checks the reference — if the owner replaced or removed the logo meanwhile, the file just written is
+   unlinked (`ImageStorageService.deleteImage`, which refuses while anything references it). Step (c) always runs after the
+   write completed, so delayed I/O, a transaction timeout or a concurrent Staff replacement cannot leave an obsolete public
+   file. Only after the public file is verified is the private recovery copy cleaned. A retry or sweep finishes any
    interrupted publication. `READY` waits for this step; a crash may temporarily leave a committed path without a file.
+   The receipt remains even if the case or asset row is removed. Every sweep revisits it and retries guarded deletion of an
+   unreferenced file with the exact fingerprint. No timeout or grace period is assumed to bound a delayed publisher. A missing
+   or altered receipt fails publication closed; an inaccessible or altered public file is retained for investigation.
 
 The database row is the source of truth; every interruption point is safe:
 
@@ -152,6 +160,7 @@ The database row is the source of truth; every interruption point is safe:
 | after commit, before publication | `ATTACHED`, staged file; restaurant path exists but file is absent | retry or sweep publishes before deleting the private copy |
 | after publication, before cleanup | `ATTACHED`, both copies exist | retry or sweep verifies the final copy, then removes the private copy |
 | attach lost a race with a discard | no public copy has been written | cleanup removes the private copy |
+| after the file landed, before the confirmation, owner replaced the logo | public file nobody references, durable receipt (even if the case was deleted) | receipt sweep retries fingerprint-verified, reference-guarded cleanup |
 
 ---
 
@@ -166,9 +175,10 @@ All steps are idempotent and safe across several API instances:
 3. remove the files of every `DISCARDED` row (staged file + **unreferenced** final copy). For each `ATTACHED` row, finish
    interrupted publication if the restaurant still references it, then remove the staged copy and stamp `files_cleaned_at`;
 4. delete cleaned history rows (EXPIRED markers stay until acknowledged, replaced, the case is terminal, or 30 days);
-5. delete staging files that no live row owns (crash between file write and row commit, cascaded case) once older than 1 hour
-   (grace period for an upload in flight), plus stale temp files. Files that are not named `<uuid>.<png|jpg|webp>` or
-   `.tmp-<uuid>` are never touched.
+5. delete staging files that neither a live branding row nor a menu-image row owns once older than 1 hour, plus stale temp files;
+6. reconcile permanent private `.published-<uuid>.<ext>` receipts against public files, checking the recorded SHA-256 and
+   all database references before unlinking. Receipts remain indefinitely, including after case deletion, so arbitrarily late
+   writes can be found. They add one small file per publication; monitor inode consumption and sweep duration.
 
 List removal and delivery discard staged rows in the same transaction as the case change. Ordinary cancellation discards them
 after the case update; the terminal-case sweep is its recovery path. None touches an `ATTACHED` asset.
@@ -186,7 +196,8 @@ Rollback (nothing else references the table):
 DROP TABLE "onboarding_case_assets"; DROP TYPE "onboarding_asset_status"; DROP TYPE "onboarding_asset_kind";
 ```
 
-Then remove `<UPLOAD_LOCAL_DIR>/.onboarding-staging` if desired. Files already attached to restaurants are ordinary
+Do not remove `<UPLOAD_LOCAL_DIR>/.onboarding-staging`: it holds private staged assets and durable publication receipts.
+Application rollback and receipt handling are described in `ONBOARDING_V2_DEPLOYMENT_RUNBOOK.md`. Files already attached to restaurants are ordinary
 `/media/<uuid>.<ext>` files referenced by `restaurants.logo_asset_path` / `cover_asset_path` and stay valid. An older API build
 ignores the table (the new routes simply do not exist). Take the usual database + uploads backups before deploying.
 
@@ -202,7 +213,10 @@ ignores the table (the new routes simply do not exist). Take the usual database 
   non-editable refusal, tenant isolation, expiry (view, sweep marker, re-upload, acknowledge), no expiry once provisioning
   started, cancel cleanup + safety-net sweep, orphan sweep, provisioning attach (logo + cover on the new restaurant, replay),
   failure before attach commit (no public file), failure after commit + retry, sweep recovery, a delayed attach racing
-  cancellation and cleanup, missing file fails closed, owner replacement before publication, and expiry before provisioning.
+  cancellation and cleanup, missing file fails closed, owner replacement before publication, expiry before provisioning,
+  **a publication stalled past the transaction timeout with a concurrent Staff replacement (asserts no open transaction while
+  stalled and no orphan afterwards; fails on the previous design)**, the sweep reconciling a writer that never confirmed, and
+  the recovery routes (§10).
 - UI contract `tests/contract/onboarding-branding.spec.ts` — client hints mirror the server limits, error-code mapping, Arabic /
   English key parity.
 - Regression: `onboarding-cases-http`, `onboarding-menu-writer`, `onboarding-import-grants*` e2e suites.
@@ -210,11 +224,41 @@ ignores the table (the new routes simply do not exist). Take the usual database 
 ## 9. Limitations
 
 - Staged bytes are not re-encoded (EXIF metadata is kept, as with the Staff upload).
-- A final file orphaned by a crash **and** a later hard deletion of the case row (never done by the application) is not
-  discoverable by the sweep; the staged file is.
 - Local-disk storage has the same single-volume limits as the rest of V1 media (`ImageStorageService`).
-- Publication holds an interactive transaction lock during local I/O. A stalled write that outlives the Prisma transaction
-  timeout can finish after its locks are released; concurrent owner replacement could then leave an obsolete public file.
-  This edge is not yet covered by the orphan sweep and remains a release blocker for the strong cleanup guarantee.
-- A lost or altered staged file prevents READY. Recovery requires restoring the exact validated bytes; there is no operator
-  re-upload flow once provisioning has created the restaurant.
+- A lost or altered staged file prevents READY until the operator replaces or omits the image (§10); restoring the exact
+  validated bytes also works.
+- Cleanup requires an accessible shared volume and database. Fingerprint mismatches and I/O failures fail closed and require
+  operational investigation; the receipt is retained for a later sweep.
+
+## 10. Recovery of unavailable branding after tenant creation
+
+Code: `canRecoverBranding` (`onboarding-transitions.ts`), `OnboardingBrandingService.stage / remove`, view field
+`brandingRecoverable`. The state: `FAILED`, REAL / TRIAL, tenant exists, not archived and `lastErrorCode =
+ONBOARDING_BRANDING_ATTACH_FAILED` (the staged bytes are lost or altered before the attach, or the committed file cannot be
+published and the private recovery copy is gone). A retry alone can never succeed. **No new route**: the existing
+`POST` (replace) and `DELETE` (omit) of `/branding/:kind` open in exactly this state, with the same revision fence, case lock,
+Origin / auth guards and audit (`recovery: true, attachedCleared` added to `onboarding.branding_staged` / `_removed`).
+
+- Before deciding an image is missing, verify the correct shared uploads volume is mounted (runbook §6). Missing root or
+  staging directories are refused with `503 ONBOARDING_BRANDING_STORAGE_UNAVAILABLE`; directory existence alone cannot prove
+  that the correct volume is mounted.
+- Only the branding images are editable. `PATCH` of details, mode, package or menu is still `409 ONBOARDING_NOT_EDITABLE`;
+  no new image can be added for a kind that has none (recovery repairs what exists).
+- **STAGED asset** (lost before the attach): replace = the new upload atomically supersedes the old row; omit = the row is
+  removed. The retry attaches the replacement (or nothing).
+- **ATTACHED asset** (committed, public file unpublishable): allowed only when the private **and** public bytes both verify
+  as missing, else `409 ONBOARDING_BRANDING_AVAILABLE` (retry instead). The row is retired (`DISCARDED`); the restaurant's
+  `logoAssetPath` / `coverAssetPath` is cleared **only if it still equals that file** (compare-and-set under the restaurant
+  lock). A logo / cover Staff set meanwhile is never overwritten, and a replacement is later attached only if the
+  restaurant has no value (`OWNER_VALUE_EXISTS` otherwise).
+- Tenant, owner, package, branches, operations, settings and the committed menu are never touched. Tenant isolation:
+  every query is scoped by the case id and the asset's `attached_restaurant_id` must equal the case's restaurant.
+- Idempotency: a repeated decision carries a superseded revision (`409 ONBOARDING_REVISION_CONFLICT`); the unchanged `/retry`
+  with the same provisioning key finishes the case and a second `/retry` is a replay.
+- Console: the Branding step stays open in this state with an explanation; the last step explains
+  `ONBOARDING_BRANDING_ATTACH_FAILED` in both languages.
+
+Tests (`onboarding-branding.e2e-spec.ts`, "recovery of unavailable branding after the tenant exists"; saga-level in
+`onboarding-v2-journey.e2e-spec.ts`): replace / omit a lost staged image, replace / omit an ATTACHED image, Staff change not
+overwritten, refusals (available, other failure reason, details PATCH, stale revision, no image to repair), tenant isolation.
+Equivalent recovery for menu images: `ONBOARDING_V2_MENU_WORKSPACE.md` §4.1.

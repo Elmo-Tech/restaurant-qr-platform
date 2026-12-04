@@ -12,6 +12,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   unlink,
   utimes,
@@ -32,6 +33,8 @@ import type { EnvConfig } from '../src/config/env.schema';
 import { PrismaService } from '../src/database/prisma.service';
 import { Prisma } from '../src/generated/prisma/client';
 import { OnboardingMenuImagesService } from '../src/platform/onboarding/onboarding-menu-images.service';
+import { OnboardingMenuImageStorage } from '../src/platform/onboarding/onboarding-menu-image-storage';
+import { OnboardingBrandingService } from '../src/platform/onboarding/onboarding-branding.service';
 import { OnboardingMenuWriterService } from '../src/platform/onboarding/onboarding-menu-writer.service';
 import { PlatformAuditService } from '../src/platform/platform-audit.service';
 import type { PlatformAdminPrincipal } from '../src/platform/platform-auth.service';
@@ -1650,5 +1653,771 @@ describeSandbox('Onboarding menu workspace (real PostgreSQL)', () => {
       row.menuProvenance,
       row.importReviewed,
     ]).toEqual([null, null, 'MANUAL', false]);
+  });
+
+  // ------------------------------------------------- publication race and recovery (release readiness)
+
+  /** The application's open transactions (idle in transaction): none may exist while a file operation stalls. */
+  async function openTransactions() {
+    const [{ n }] = await prisma.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*)::bigint AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND state LIKE 'idle in transaction%' AND pid <> pg_backend_pid()`;
+    return Number(n);
+  }
+
+  const KEYS = { product: 'prod-1', category: 'cat-1', menu: 'menu-1' };
+
+  /**
+   * Published menu, FAILED with ONBOARDING_MENU_IMAGE_UNAVAILABLE: the promotion of the staged product image was
+   * interrupted and the private bytes are then lost, exactly what the saga records.
+   */
+  async function publishedButImageLost() {
+    const target = await provisionedWithStaged(1, ([id]) =>
+      draft(staged(id), undefined, KEYS),
+    );
+    const storage = app.get(OnboardingMenuImageStorage);
+    const failure = jest
+      .spyOn(storage, 'promote')
+      .mockRejectedValueOnce(new Error('simulated interruption'));
+    expect(await publish(target)).toMatchObject({
+      outcome: 'refused',
+      code: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+    });
+    failure.mockRestore();
+    const [imageId] = target.stagedIds;
+    await unlink(join(uploadDir, STAGING, `${imageId}.png`));
+    await prisma.onboardingCase.update({
+      where: { id: target.caseId },
+      data: {
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+      },
+    });
+    return { ...target, imageId };
+  }
+
+  it('a promotion stalled while Staff replaces the image holds no transaction and leaves no orphan public file', async () => {
+    const target = await provisionedWithStaged(1, ([id]) =>
+      draft(staged(id), undefined, KEYS),
+    );
+    const [imageId] = target.stagedIds;
+    const storage = app.get(OnboardingMenuImageStorage);
+    const promote = storage.promote.bind(storage);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    const spy = jest
+      .spyOn(storage, 'promote')
+      .mockImplementation(async (...args) => {
+        entered();
+        await gate;
+        return promote(...args);
+      });
+    const first = publish(target);
+    try {
+      await started;
+      // The menu is committed; the stalled link / verification holds neither a transaction nor a row lock.
+      expect(await openTransactions()).toBe(0);
+      await prisma.product.updateMany({
+        where: { restaurantId: target.restaurantId },
+        data: { primaryImageAssetPath: `/media/${randomUUID()}.png` },
+      });
+      // Staff's replacement deletes the previous file, which does not exist yet: a no-op.
+      await app
+        .get(ImageStorageService)
+        .deleteImageBestEffort(`/media/${imageId}.png`);
+      release();
+      expect(await first).toEqual({ outcome: 'published' });
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    expect(await mediaFiles()).not.toContain(`${imageId}.png`);
+    expect(await stagingFiles()).not.toContain(`${imageId}.png`);
+    expect(
+      await prisma.onboardingCaseMenuImage.count({
+        where: { caseId: target.caseId },
+      }),
+    ).toBe(0);
+  }, 60_000);
+
+  it('a promotion that landed before a crash is retired by the next run once Staff replaced the image', async () => {
+    const target = await provisionedWithStaged(1, ([id]) =>
+      draft(staged(id), undefined, KEYS),
+    );
+    const [imageId] = target.stagedIds;
+    const storage = app.get(OnboardingMenuImageStorage);
+    const promote = storage.promote.bind(storage);
+    const spy = jest
+      .spyOn(storage, 'promote')
+      .mockImplementationOnce(async (...args) => {
+        await promote(...args); // the public file lands...
+        throw new Error('crash after the link'); // ...and the run never confirms
+      });
+    expect(await publish(target)).toMatchObject({ outcome: 'refused' });
+    spy.mockRestore();
+    expect(await mediaFiles()).toContain(`${imageId}.png`);
+    await prisma.product.updateMany({
+      where: { restaurantId: target.restaurantId },
+      data: { primaryImageAssetPath: `/media/${randomUUID()}.png` },
+    });
+    // The retry (or the sweep) finds the rows, sees no reference and retires the orphan.
+    expect(await publish(target)).toEqual({ outcome: 'alreadyPublished' });
+    expect(await mediaFiles()).not.toContain(`${imageId}.png`);
+    expect(await stagingFiles()).not.toContain(`${imageId}.png`);
+    expect(
+      await prisma.onboardingCaseMenuImage.count({
+        where: { caseId: target.caseId },
+      }),
+    ).toBe(0);
+  });
+
+  it('never retires a public image the restaurant still references', async () => {
+    const target = await provisionedWithStaged(1, ([id]) =>
+      draft(staged(id), undefined, KEYS),
+    );
+    const [imageId] = target.stagedIds;
+    expect(await publish(target)).toEqual({ outcome: 'published' });
+    expect(await mediaFiles()).toContain(`${imageId}.png`);
+    expect(await images.sweep()).toBeDefined();
+    expect(await publish(target)).toEqual({ outcome: 'alreadyPublished' });
+    expect(await mediaFiles()).toContain(`${imageId}.png`);
+  });
+
+  it('after publication: the operator omits an unavailable image explicitly, then the retry completes', async () => {
+    const t = await publishedButImageLost();
+    const listed = (
+      await call('get', `/onboarding-cases/${t.caseId}/menu-images`)
+    ).body.data.staged as { id: string; unavailable?: boolean }[];
+    expect(listed.find((entry) => entry.id === t.imageId)?.unavailable).toBe(
+      true,
+    );
+    const view = await call('get', `/onboarding-cases/${t.caseId}`);
+    expect(view.body.data).toMatchObject({
+      status: 'FAILED',
+      menuImagesRecoverable: true,
+      menuRecoverable: false,
+    });
+    const before = await prisma.onboardingCase.findUniqueOrThrow({
+      where: { id: t.caseId },
+    });
+    const omit = await call(
+      'post',
+      `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+    ).send({ revision: before.revision, action: 'OMIT' });
+    expect(omit.status).toBe(200);
+    expect(omit.body.data).toMatchObject({
+      status: 'FAILED',
+      revision: before.revision + 1,
+    });
+    const after = await prisma.onboardingCase.findUniqueOrThrow({
+      where: { id: t.caseId },
+    });
+    // Only the revision moved: the committed menu draft, details and tenant are untouched.
+    expect(JSON.stringify(after.menuDraft)).toBe(
+      JSON.stringify(before.menuDraft),
+    );
+    expect(after.restaurantId).toBe(before.restaurantId);
+    const product = await prisma.product.findFirstOrThrow({
+      where: { restaurantId: t.restaurantId },
+    });
+    expect(product.primaryImageAssetPath).toBeNull();
+    expect(
+      await prisma.onboardingCaseMenuImage.count({ where: { id: t.imageId } }),
+    ).toBe(0);
+    const entry = await prisma.platformAuditLog.findFirstOrThrow({
+      where: {
+        action: 'onboarding.menu_image_recovered',
+        details: { path: ['caseId'], equals: t.caseId },
+      },
+    });
+    expect(entry.details).toMatchObject({ action: 'OMIT', products: 1 });
+    expect(JSON.stringify(entry.details)).not.toMatch(/media|\.png/);
+    // Replaying the decision is refused (superseded revision), never applied twice.
+    const replay = await call(
+      'post',
+      `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+    ).send({ revision: before.revision, action: 'OMIT' });
+    expect(replay.status).toBe(409);
+    expect(replay.body.error.code).toBe('ONBOARDING_REVISION_CONFLICT');
+    // The ordinary retry finalization (what /retry runs) now completes.
+    expect(await publish(t)).toEqual({ outcome: 'alreadyPublished' });
+  });
+
+  it('after publication: the operator replaces an unavailable image, Staff changes are never overwritten', async () => {
+    const t = await publishedButImageLost();
+    const replacement = await stage(t.caseId, await png(12, 12));
+    const revision = await revisionOf(t.caseId);
+    const resolve = (imageId: string, body: Record<string, unknown>) =>
+      call(
+        'post',
+        `/onboarding-cases/${t.caseId}/menu-images/${imageId}/resolve`,
+      ).send(body);
+    // Refusals first: unknown / foreign / self / missing replacement, none of which changes anything.
+    expect(
+      (await resolve(t.imageId, { revision, action: 'REPLACE' })).body.error
+        .code,
+    ).toBe('ONBOARDING_MENU_IMAGE_REPLACEMENT_INVALID');
+    expect(
+      (
+        await resolve(t.imageId, {
+          revision,
+          action: 'REPLACE',
+          replacementImageId: t.imageId,
+        })
+      ).body.error.code,
+    ).toBe('ONBOARDING_MENU_IMAGE_REPLACEMENT_INVALID');
+    const other = await newCase();
+    const foreign = await stage(other.id);
+    expect(
+      (
+        await resolve(t.imageId, {
+          revision,
+          action: 'REPLACE',
+          replacementImageId: foreign.id,
+        })
+      ).body.error.code,
+    ).toBe('ONBOARDING_MENU_IMAGE_REPLACEMENT_INVALID');
+    expect(
+      (await resolve(foreign.id, { revision, action: 'OMIT' })).body.error.code,
+    ).toBe('ONBOARDING_MENU_IMAGE_NOT_FOUND');
+    expect(await revisionOf(t.caseId)).toBe(revision);
+    // Staff changed the product image meanwhile: compare-and-set leaves it alone.
+    const staffPath = `/media/${randomUUID()}.png`;
+    await prisma.product.updateMany({
+      where: { restaurantId: t.restaurantId },
+      data: { primaryImageAssetPath: staffPath },
+    });
+    const done = await resolve(t.imageId, {
+      revision,
+      action: 'REPLACE',
+      replacementImageId: replacement.id,
+    });
+    expect(done.status).toBe(200);
+    expect(
+      (
+        await prisma.product.findFirstOrThrow({
+          where: { restaurantId: t.restaurantId },
+        })
+      ).primaryImageAssetPath,
+    ).toBe(staffPath);
+    expect(
+      await prisma.platformAuditLog.count({
+        where: {
+          action: 'onboarding.menu_image_recovered',
+          details: { path: ['caseId'], equals: t.caseId },
+        },
+      }),
+    ).toBe(1);
+  });
+
+  it('after publication: a replacement is published by the retry when the entity still references the lost image', async () => {
+    const t = await publishedButImageLost();
+    const replacement = await stage(t.caseId, await png(12, 12));
+    const revision = await revisionOf(t.caseId);
+    const done = await call(
+      'post',
+      `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+    ).send({ revision, action: 'REPLACE', replacementImageId: replacement.id });
+    expect(done.status).toBe(200);
+    expect(
+      (
+        await prisma.product.findFirstOrThrow({
+          where: { restaurantId: t.restaurantId },
+        })
+      ).primaryImageAssetPath,
+    ).toBe(`/media/${replacement.id}.png`);
+    expect(await publish(t)).toEqual({ outcome: 'alreadyPublished' });
+    expect(
+      (await readFile(join(uploadDir, `${replacement.id}.png`))).length,
+    ).toBeGreaterThan(0);
+    expect(await mediaFiles()).not.toContain(`${t.imageId}.png`);
+    expect(
+      await prisma.onboardingCaseMenuImage.count({
+        where: { caseId: t.caseId },
+      }),
+    ).toBe(0);
+  });
+
+  it('after publication: resolve refuses an image that is still available, another failure reason and a stale revision', async () => {
+    const target = await provisionedWithStaged(1, ([id]) =>
+      draft(staged(id), undefined, KEYS),
+    );
+    const storage = app.get(OnboardingMenuImageStorage);
+    const failure = jest
+      .spyOn(storage, 'promote')
+      .mockRejectedValueOnce(new Error('simulated interruption'));
+    await publish(target);
+    failure.mockRestore();
+    const [imageId] = target.stagedIds;
+    await prisma.onboardingCase.update({
+      where: { id: target.caseId },
+      data: {
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+      },
+    });
+    const url = `/onboarding-cases/${target.caseId}/menu-images/${imageId}/resolve`;
+    const revision = await revisionOf(target.caseId);
+    const available = await call('post', url).send({
+      revision,
+      action: 'OMIT',
+    });
+    expect([available.status, available.body.error.code]).toEqual([
+      409,
+      'ONBOARDING_MENU_IMAGE_AVAILABLE',
+    ]);
+    await unlink(join(uploadDir, STAGING, `${imageId}.png`));
+    const stale = await call('post', url).send({
+      revision: revision - 1,
+      action: 'OMIT',
+    });
+    expect(stale.body.error.code).toBe('ONBOARDING_REVISION_CONFLICT');
+    await prisma.onboardingCase.update({
+      where: { id: target.caseId },
+      data: { lastErrorCode: 'ONBOARDING_MENU_PUBLISH_FAILED' },
+    });
+    const closed = await call('post', url).send({ revision, action: 'OMIT' });
+    expect([closed.status, closed.body.error.code]).toEqual([
+      409,
+      'ONBOARDING_NOT_EDITABLE',
+    ]);
+    expect(
+      (
+        await call(
+          'post',
+          `/onboarding-cases/${target.caseId}/menu-images`,
+        ).attach('image', await png(), {
+          filename: 'x.png',
+          contentType: 'image/png',
+        })
+      ).status,
+    ).toBe(409);
+    expect(await revisionOf(target.caseId)).toBe(revision);
+    // The recovery routes are Platform-only.
+    expect(
+      (await call('post', url, null).send({ revision, action: 'OMIT' })).status,
+    ).toBe(401);
+  });
+
+  it('retains durable publication receipts after row deletion, retries cleanup, and never deletes referenced bytes', async () => {
+    const target = await provisionedWithStaged(1, ([id]) =>
+      draft(staged(id), undefined, KEYS),
+    );
+    const id = target.stagedIds[0];
+    expect(await publish(target)).toEqual({ outcome: 'published' });
+    const path = join(uploadDir, `${id}.png`);
+    const bytes = await readFile(path);
+    expect(await prisma.onboardingCaseMenuImage.count({ where: { id } })).toBe(
+      0,
+    );
+    // A referenced image survives every receipt sweep.
+    await images.sweep();
+    expect(await readFile(path)).toEqual(bytes);
+    await prisma.product.updateMany({
+      where: { restaurantId: target.restaurantId },
+      data: { primaryImageAssetPath: null },
+    });
+    // Simulate an arbitrarily late publisher landing after its row and prior cleanup disappeared.
+    await unlink(path);
+    await images.sweep();
+    await writeFile(path, bytes);
+    const storage = app.get(ImageStorageService);
+    const original = storage.deleteStagedImage.bind(storage);
+    let failOnce = true;
+    const interrupted = jest
+      .spyOn(storage, 'deleteStagedImage')
+      .mockImplementation(async (input) => {
+        if (input.assetPath === `/media/${id}.png` && failOnce) {
+          failOnce = false;
+          throw new Error('transient unlink failure');
+        }
+        return original(input);
+      });
+    await images.sweep();
+    expect(await readFile(path)).toEqual(bytes);
+    interrupted.mockImplementation(original);
+    await images.sweep();
+    interrupted.mockRestore();
+    await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    // A second late write is also reconciled; no grace-period assumption or surviving case row is needed.
+    await prisma.onboardingCase.delete({ where: { id: target.caseId } });
+    await writeFile(path, bytes);
+    await images.sweep();
+    await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('neither staging sweeper deletes the other image type after the orphan grace period', async () => {
+    const c = await newCase();
+    const menu = await stage(c.id);
+    const logo = await call('post', `/onboarding-cases/${c.id}/branding/logo`)
+      .field('revision', String(await revisionOf(c.id)))
+      .attach('image', await png(320, 240), {
+        filename: 'logo.png',
+        contentType: 'image/png',
+      });
+    expect(logo.status).toBe(200);
+    const asset = await prisma.onboardingCaseAsset.findFirstOrThrow({
+      where: { caseId: c.id, kind: 'LOGO' },
+    });
+    const old = new Date(Date.now() - 2 * 60 * 60_000);
+    for (const id of [menu.id, asset.id])
+      await utimes(join(uploadDir, STAGING, `${id}.png`), old, old);
+    await app.get(OnboardingBrandingService).cleanup();
+    await images.sweep();
+    await expect(
+      access(join(uploadDir, STAGING, `${menu.id}.png`)),
+    ).resolves.toBeUndefined();
+    await expect(
+      access(join(uploadDir, STAGING, `${asset.id}.png`)),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each(['before', 'after'] as const)(
+    'fences readiness when a replacement staged %s the plan becomes referenced',
+    async (when) => {
+      const target = await provisionedWithStaged(
+        when === 'before' ? 2 : 1,
+        ([first]) => draft(staged(first), undefined, KEYS),
+      );
+      const first = target.stagedIds[0];
+      const extraCase = when === 'after' ? await newCase() : null;
+      const replacement = extraCase
+        ? (await stage(extraCase.id)).id
+        : target.stagedIds[1];
+      const storage = app.get(OnboardingMenuImageStorage);
+      const original = storage.promote.bind(storage);
+      let enter!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const spy = jest
+        .spyOn(storage, 'promote')
+        .mockImplementationOnce(async (row) => {
+          enter();
+          await gate;
+          return original(row);
+        });
+      const running = publish(target);
+      try {
+        await entered;
+        if (extraCase)
+          await prisma.onboardingCaseMenuImage.update({
+            where: { id: replacement },
+            data: { caseId: target.caseId },
+          });
+        await prisma.product.updateMany({
+          where: { restaurantId: target.restaurantId },
+          data: { primaryImageAssetPath: `/media/${replacement}.png` },
+        });
+        release();
+        expect(await running).toMatchObject({
+          outcome: 'refused',
+          code: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+        });
+        expect(
+          await prisma.onboardingCaseMenuImage.count({
+            where: { id: replacement },
+          }),
+        ).toBe(1);
+        expect(await stagingFiles()).toContain(`${replacement}.png`);
+        expect(await mediaFiles()).not.toContain(`${first}.png`);
+        expect(await publish(target)).toEqual({ outcome: 'alreadyPublished' });
+        expect(await mediaFiles()).toContain(`${replacement}.png`);
+      } finally {
+        release();
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('offers published recovery after expiry and rejects deletion of a referenced replacement', async () => {
+    const t = await publishedButImageLost();
+    await prisma.onboardingCaseMenuImage.update({
+      where: { id: t.imageId },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const listed = await call(
+      'get',
+      `/onboarding-cases/${t.caseId}/menu-images`,
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.body.data.staged).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: t.imageId, unavailable: true }),
+      ]),
+    );
+    const replacement = await stage(t.caseId);
+    const resolved = await call(
+      'post',
+      `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+    ).send({
+      revision: await revisionOf(t.caseId),
+      action: 'REPLACE',
+      replacementImageId: replacement.id,
+    });
+    expect(resolved.status).toBe(200);
+    const attemptedDelete = await call(
+      'delete',
+      `/onboarding-cases/${t.caseId}/menu-images/${replacement.id}`,
+    );
+    expect([attemptedDelete.status, attemptedDelete.body.error.code]).toEqual([
+      409,
+      'ONBOARDING_MENU_IMAGE_IN_USE',
+    ]);
+    expect(
+      await prisma.onboardingCaseMenuImage.count({
+        where: { id: replacement.id },
+      }),
+    ).toBe(1);
+    expect(await publish(t)).toEqual({ outcome: 'alreadyPublished' });
+    expect(await mediaFiles()).toContain(`${replacement.id}.png`);
+  });
+
+  it('reserves one bounded upload for published-image recovery when the normal quota is full', async () => {
+    const t = await publishedButImageLost();
+    await prisma.onboardingCaseMenuImage.createMany({
+      data: Array.from({ length: 59 }, () => ({
+        id: randomUUID(),
+        caseId: t.caseId,
+        mimeType: 'image/png',
+        sizeBytes: 100,
+        width: 1,
+        height: 1,
+        sha256: 'a'.repeat(64),
+        expiresAt: new Date(Date.now() + 3_600_000),
+      })),
+    });
+    const replacement = await stage(t.caseId);
+    const overflow = await upload(t.caseId, await png());
+    expect([overflow.status, overflow.body.error.code]).toEqual([
+      422,
+      'ONBOARDING_MENU_IMAGE_QUOTA',
+    ]);
+    // An unused replacement is deletable, freeing the one reserved slot.
+    expect(
+      (
+        await call(
+          'delete',
+          `/onboarding-cases/${t.caseId}/menu-images/${replacement.id}`,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await upload(t.caseId, await png())).status).toBe(201);
+  });
+
+  it('refuses an old staged identity as a published-image replacement, even if its bytes remain available', async () => {
+    const t = await publishedButImageLost();
+    const old = await stage(t.caseId);
+    // An older row may have been published by an interrupted earlier run, then unlinked by Staff. Its receipt cleanup
+    // can already be in flight, so it must not be reassigned. Only a fresh upload after this FAILED checkpoint is safe.
+    await prisma.onboardingCaseMenuImage.update({
+      where: { id: old.id },
+      data: { recoveryOnly: false },
+    });
+    const revision = await revisionOf(t.caseId);
+    const refused = await call(
+      'post',
+      `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+    ).send({ revision, action: 'REPLACE', replacementImageId: old.id });
+    expect([refused.status, refused.body.error.code]).toEqual([
+      422,
+      'ONBOARDING_MENU_IMAGE_REPLACEMENT_INVALID',
+    ]);
+    expect(await revisionOf(t.caseId)).toBe(revision);
+    const fresh = await stage(t.caseId);
+    const resolved = await call(
+      'post',
+      `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+    ).send({ revision, action: 'REPLACE', replacementImageId: fresh.id });
+    expect(resolved.status).toBe(200);
+    expect(
+      (
+        await prisma.onboardingCaseMenuImage.findUniqueOrThrow({
+          where: { id: fresh.id },
+        })
+      ).recoveryOnly,
+    ).toBe(false);
+  });
+
+  it('does not recreate a staging directory that disappears between commit and promotion', async () => {
+    const target = await provisionedWithStaged(1, ([id]) =>
+      draft(staged(id), undefined, KEYS),
+    );
+    const staging = join(uploadDir, STAGING);
+    const displaced = join(uploadDir, `.staging-test-${randomUUID()}`);
+    const storage = app.get(OnboardingMenuImageStorage);
+    const promote = storage.promote.bind(storage);
+    let moved = false;
+    const spy = jest
+      .spyOn(storage, 'promote')
+      .mockImplementationOnce(async (row) => {
+        await rename(staging, displaced);
+        moved = true;
+        return promote(row);
+      });
+    try {
+      expect(await publish(target)).toMatchObject({
+        outcome: 'refused',
+        code: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+      });
+      await expect(access(staging)).rejects.toMatchObject({ code: 'ENOENT' });
+      await prisma.onboardingCase.update({
+        where: { id: target.caseId },
+        data: {
+          status: 'FAILED',
+          lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+        },
+      });
+      const result = await call(
+        'post',
+        `/onboarding-cases/${target.caseId}/menu-images/${target.stagedIds[0]}/resolve`,
+      ).send({ revision: await revisionOf(target.caseId), action: 'OMIT' });
+      expect([result.status, result.body.error.code]).toEqual([
+        503,
+        'ONBOARDING_MENU_IMAGE_STORAGE_UNAVAILABLE',
+      ]);
+    } finally {
+      spy.mockRestore();
+      if (moved) await rename(displaced, staging);
+    }
+  });
+
+  it('refuses omission and all onboarding uploads if the private staging directory disappears', async () => {
+    const t = await publishedButImageLost();
+    const other = await newCase();
+    const staging = join(uploadDir, STAGING);
+    const displaced = join(uploadDir, `.staging-test-${randomUUID()}`);
+    await rename(staging, displaced);
+    try {
+      const revision = await revisionOf(t.caseId);
+      const omit = await call(
+        'post',
+        `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+      ).send({ revision, action: 'OMIT' });
+      expect([omit.status, omit.body.error.code]).toEqual([
+        503,
+        'ONBOARDING_MENU_IMAGE_STORAGE_UNAVAILABLE',
+      ]);
+      const replacement = await upload(t.caseId, await png());
+      expect([replacement.status, replacement.body.error.code]).toEqual([
+        503,
+        'ONBOARDING_MENU_IMAGE_STORAGE_UNAVAILABLE',
+      ]);
+      const otherMenu = await upload(other.id, await png());
+      expect([otherMenu.status, otherMenu.body.error.code]).toEqual([
+        503,
+        'ONBOARDING_MENU_IMAGE_STORAGE_UNAVAILABLE',
+      ]);
+      const otherBranding = await call(
+        'post',
+        `/onboarding-cases/${other.id}/branding/logo`,
+      )
+        .field('revision', String(other.revision))
+        .attach('image', await png(320, 240), {
+          filename: 'logo.png',
+          contentType: 'image/png',
+        });
+      expect([otherBranding.status, otherBranding.body.error.code]).toEqual([
+        503,
+        'ONBOARDING_BRANDING_STORAGE_UNAVAILABLE',
+      ]);
+      await expect(access(staging)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await revisionOf(t.caseId)).toBe(revision);
+      expect(
+        await prisma.onboardingCaseMenuImage.count({
+          where: { id: t.imageId },
+        }),
+      ).toBe(1);
+    } finally {
+      await rename(displaced, staging);
+    }
+  });
+
+  it('fails closed rather than offering omission when image storage is unavailable', async () => {
+    const t = await publishedButImageLost();
+    const spy = jest
+      .spyOn(app.get(OnboardingMenuImageStorage), 'availability')
+      .mockResolvedValue('error');
+    try {
+      const listed = await call(
+        'get',
+        `/onboarding-cases/${t.caseId}/menu-images`,
+      );
+      expect([listed.status, listed.body.error.code]).toEqual([
+        503,
+        'ONBOARDING_MENU_IMAGE_STORAGE_UNAVAILABLE',
+      ]);
+      const result = await call(
+        'post',
+        `/onboarding-cases/${t.caseId}/menu-images/${t.imageId}/resolve`,
+      ).send({ revision: await revisionOf(t.caseId), action: 'OMIT' });
+      expect([result.status, result.body.error.code]).toEqual([
+        503,
+        'ONBOARDING_MENU_IMAGE_STORAGE_UNAVAILABLE',
+      ]);
+      expect(
+        await prisma.onboardingCaseMenuImage.count({
+          where: { id: t.imageId },
+        }),
+      ).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('before publication: lost staged bytes are replaced or omitted through the draft, then the retry publishes', async () => {
+    for (const mode of ['replace', 'omit'] as const) {
+      const target = await provisionedWithStaged(1, ([id]) =>
+        draft(staged(id), undefined, KEYS),
+      );
+      const [lost] = target.stagedIds;
+      await unlink(join(uploadDir, STAGING, `${lost}.png`));
+      expect(await publish(target)).toMatchObject({
+        outcome: 'refused',
+        code: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+      });
+      await prisma.onboardingCase.update({
+        where: { id: target.caseId },
+        data: {
+          status: 'FAILED',
+          lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+        },
+      });
+      const view = await call('get', `/onboarding-cases/${target.caseId}`);
+      expect(view.body.data).toMatchObject({
+        menuRecoverable: true,
+        menuImagesRecoverable: false,
+      });
+      let next: string | null = null;
+      if (mode === 'replace')
+        next = (await stage(target.caseId, await png(10, 10))).id;
+      const saved = await savePatch(
+        target.caseId,
+        await revisionOf(target.caseId),
+        draft(next ? staged(next) : null, undefined, KEYS),
+        next ? { confirmImageReplacements: [KEYS.product] } : {},
+      );
+      expect(saved.status).toBe(200);
+      expect(saved.body.data.status).toBe('FAILED');
+      // What POST /retry does: the same provisioning key resumes MENU_SETUP on the original tenant.
+      await prisma.onboardingCase.update({
+        where: { id: target.caseId },
+        data: { status: 'MENU_SETUP', lastErrorCode: null },
+      });
+      expect(await publish(target)).toEqual({ outcome: 'published' });
+      const product = await prisma.product.findFirstOrThrow({
+        where: { restaurantId: target.restaurantId },
+      });
+      expect(product.primaryImageAssetPath).toBe(
+        next ? `/media/${next}.png` : null,
+      );
+      expect(await mediaFiles()).not.toContain(`${lost}.png`);
+    }
   });
 });
