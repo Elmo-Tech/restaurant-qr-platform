@@ -64,7 +64,7 @@ test.describe('empty states', () => {
     await h.categoryButton(page, 'Burgers').click();
     await expect(page.getByText(msg('en', 'menu.products.emptyTitle'))).toBeVisible();
     await expect(page.getByText(msg('en', 'menu.products.emptyHint'))).toBeVisible();
-    await expect(addProduct(page).first()).toHaveAttribute('href', new RegExp(`/menu/products/new\\?categoryId=${ID.catBurgers}$`));
+    await expect(addProduct(page).first()).toHaveAttribute('href', new RegExp(`/menu/products/new\\?categoryId=${ID.catBurgers}&menu=${ID.menuMain}&category=${ID.catBurgers}$`));
     // An empty list has nothing to search or filter.
     await expect(h.searchBox(page)).toHaveCount(0);
     await h.stopStub();

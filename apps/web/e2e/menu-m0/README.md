@@ -36,6 +36,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `safe-save.spec.cjs` | **Phase 6A-1**: concurrent availability is never reverted, PATCH carries only changed fields, no-op writes are not sent, the dirty indicator through every transition, failed / partial saves keep unsaved edits, duplicate submits and late responses, the unsaved-navigation guard, save-mode labels, staged Smart Image Matching in the edit save; **review fixes**: a delayed product response never overwrites a newer size-derived price or its baseline, a Save clicked while a size write (or the reload that follows a failed write / delete) runs waits for it, size edits stay immediate, and a confirmed server `null` image is never replaced by an older path. |
 | `list-states.spec.cjs` | **Phase 6A-2**: plain-language hidden / sold out / available (EN + AR, independent facts, no enum names), read-only honesty (static indicators + note, view-only and Branch-scoped), per-product availability locks (slow / failed / double-tap, confirmed state kept through the refresh) that belong to the workspace and survive category / All-products navigation (returning to the same product, independent writes, failure after navigation, a late older list response), All-products empty copy, no-match + Clear filters, why reordering is unavailable (All view, filters), long Latin / Arabic / unbroken names wrapping and 44px touch targets at 320 / 390 / 768 / 1365 px in LTR and RTL. |
 | `daily-operations.spec.cjs` | **Phase 6A-3**: the Daily Operations Strip — sold-out / hidden counts per scope (Category vs All products), overlap (a hidden, sold-out product counts under both), absent when nothing to act on, no counts while loading or after a failed refresh (and back after Retry), chips apply the existing filters (and stay in step with the selects; the category-keyed reset is unchanged), read-only members, confirmed writes reflected at once, pending / failed writes not counted, an older list response cannot revert counts, 6A-2 locks across navigation, layouts with three-digit counts and 44px chips at 320 / 390 / 768 / 1365 in LTR and RTL. |
+| `menu-context-url.spec.cjs` | **Phase 6A-4**: the Menu context in the URL (`?menu=&category=&q=&status=&availability=`, `docs/03-ui-ux/wayta-approved/evidence/menu-6a-4/CONTEXT_URL_CONTRACT.md`) — the URL mirrors menu / category / All products / search / both filters with replace semantics (no history entries, no request); reload and pasted-URL restoration; malformed, repeated, unknown, deleted and mismatched ids and unknown filter values fall back safely; editing from All products and from a category returns with the filters intact (strip chips restored as pressed), incl. the browser Back button and Arabic RTL; create / post-create landing keeps the context; direct editor links and the legacy `?menuId=&categoryId=` keep working; unsaved-change guard (6A-1) with a context; category-specific filter reset; a slow list response and a pending availability write (6A-2) across URL rewrites. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -43,7 +44,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 These assert what production does now. A later phase that changes them must update the assertion in the same PR:
 
 - A new product is created `ACTIVE` / `AVAILABLE` at `0.00` (`create.spec.cjs`) — Phase 6B-1 / 6B-4 (INACTIVE-first).
-- Returning from the editor restores the category the product belongs to (`list.spec.cjs`) — Phase 6A-4 extends this to the All view and filters.
+- ~~Returning from the editor restores the category the product belongs to~~ — **done by Phase 6A-4**: Back returns to the Menu / Category or All products, search and filters the user came from; a direct editor link without context still returns to the product's own Category (`list.spec.cjs` is unchanged and still passes).
 
 ## Changed by Phase 6A-1 (editor save), on purpose
 
@@ -61,6 +62,10 @@ Only assertions whose behaviour 6A-2 replaces were changed:
 - *hidden product*: used to look for the generic "Inactive" badge; now looks for "Hidden from guest menu" (`list.spec.cjs`, `availability.spec.cjs`). The availability wording assertions (`menu.badge.*`) now point at the list's own keys (`menu.products.state.*`).
 - `helpers.cjs` `rows` now selects `li[data-product-row]` instead of "a list item that contains a switch" (a read-only row has no switch).
 - The 6A-0 note that tap-target sizes were "deliberately not asserted" in `responsive.spec.cjs` now refers to the editor only.
+
+## Changed by Phase 6A-4 (menu context in the URL), on purpose
+
+Only two assertions changed, both pinning the exact `href` of the **Add Product** link, which now also carries the way back (`list-states.spec.cjs`: All products, `…/products/new?menu=<id>&category=all`; `states.spec.cjs`: a Category, `…/products/new?categoryId=<id>&menu=<id>&category=<id>`). The product-category target (`categoryId`, absent from All products) is asserted exactly as before. No other existing assertion changed.
 
 ## Not asserted (known gaps, owned by later PRs)
 
@@ -172,3 +177,27 @@ Each defect was reintroduced one at a time, the matching `daily-operations` test
 | a confirmed write is not reflected until the refresh returns | 1 failure |
 
 The "no counts while loading" rule holds by structure (the strip only renders for a loaded list); the test asserts it, and `daily-operations.test.mjs` covers the derivation (`null` products or a failed load -> no counts).
+
+## Mutation check for Phase 6A-4 (recorded 2026-12-03, Node 24.15.0)
+
+Each defect was reintroduced one at a time, the matching tests were run (the unit file for `U*`, the whole `menu-context-url.spec.cjs` for `B*`), and the source was restored byte for byte (checked by checksum).
+
+| Defect reintroduced | Caught by |
+| --- | --- |
+| a repeated parameter: the first value wins | unit, 1 failure |
+| a Category of another Menu is accepted | unit, 1 failure |
+| the All-products sentinel is written into the URL | unit, 3 failures |
+| an unknown `status` value is passed through | unit, 1 failure |
+| the editor's Back link ignores the carried Menu / Category | browser, 3 failures |
+| the post-create landing drops the context | browser, 3 failures |
+| the editor link drops the search and filters | browser, 6 failures |
+| a different Category keeps the previous filters | browser, 4 failures |
+| restoring the URL resets the restored filters | browser, 19 failures |
+| the mirror pushes history entries instead of replacing | browser, 1 failure (history length) |
+| an unknown Menu keeps its Category hint | browser, 1 failure |
+| the editor trusts the URL ids without checking the catalogue | browser, 1 failure |
+| the editor reads legacy `menuId` / `categoryId` as a return context | browser, 1 failure |
+| a stale list response is applied after the user moved on | browser, 1 failure (**only after the race test was strengthened**: the first version released the held requests oldest-first, so the stale response arrived first and the mutation survived; it now answers newest-first so the stale one lands last) |
+| the edit link does not flush the URL before leaving | browser, 4 failures |
+| the Category from the URL is not restored | browser, 12 failures |
+| the mirror never writes the filters | browser, 12 failures |

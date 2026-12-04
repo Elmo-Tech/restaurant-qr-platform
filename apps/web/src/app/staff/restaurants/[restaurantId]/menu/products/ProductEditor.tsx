@@ -67,6 +67,13 @@ import {
   type ProductFormState,
 } from '../../../../../../lib/menu/product-form-diff';
 import { useUnsavedChangesGuard } from '../../../../../../lib/menu/use-unsaved-changes-guard';
+import {
+  menuPageHref,
+  parseMenuContext,
+  resolveMenuContext,
+  withMenuContext,
+  type MenuContext,
+} from '../../../../../../lib/menu/menu-context-url';
 
 /** Mirrors the Backend's accepted decimal-string shape (money-decimal.ts) -- helpful client validation only, never authoritative (CLAUDE.md #27). */
 const MONEY_DECIMAL_PATTERN = /^(0|[1-9]\d{0,11})(\.\d{1,2})?$/;
@@ -140,6 +147,9 @@ export function ProductEditor({
   const imageErrorParam = searchParams.get('imageError');
   const sizeErrorParam = searchParams.get('sizeError');
   const createdParam = searchParams.get('created');
+  // Phase 6A-4: where the user came from (Menu / Category or All products / search / filters), carried in this URL by
+  // the list. Syntactically valid here; checked against the loaded catalogue below before it is used.
+  const urlContext = useMemo(() => parseMenuContext(searchParams, { legacy: false }), [searchParams]);
 
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -484,9 +494,18 @@ export function ProductEditor({
       .map((category) => category.id),
   );
   const sameMenuProducts = allProducts.filter((candidate) => menuCategoryIds.has(candidate.categoryId));
-  const backHref = selectedCategory
-    ? `/staff/restaurants/${restaurantId}/menu?menuId=${selectedCategory.menuId}&categoryId=${selectedCategory.id}`
-    : `/staff/restaurants/${restaurantId}/menu`;
+  // Phase 6A-4: Back returns to the context the URL carries -- the same Menu, Category or All products, search and
+  // filters -- once its ids are confirmed by the loaded catalogue (an unknown, deleted or mismatched id is dropped,
+  // the filters stay). A direct editor link with no context keeps the earlier behaviour: the product's own Category.
+  const carriedContext = useMemo(
+    () => resolveMenuContext(urlContext, { menus, categories }),
+    [urlContext, menus, categories],
+  );
+  const returnContext: MenuContext =
+    carriedContext.menuId === null && selectedCategory
+      ? { menuId: selectedCategory.menuId, categoryId: selectedCategory.id, filters: carriedContext.filters }
+      : carriedContext;
+  const backHref = menuPageHref(restaurantId, returnContext);
 
   // ---- unsaved state (Phase 6A-1) -------------------------------------------------------------------------------
   // What the header Save would write: field changes against the server snapshot, plus a staged image choice. In
@@ -699,8 +718,13 @@ export function ProductEditor({
         if (failureParams.size === 0) {
           failureParams.set('created', '1');
         }
+        // Phase 6A-4: the way back to the list the user started from travels with the landing URL.
         router.replace(
-          `/staff/restaurants/${restaurantId}/menu/products/${created.id}?categoryId=${created.categoryId}&${failureParams.toString()}`,
+          withMenuContext(
+            `/staff/restaurants/${restaurantId}/menu/products/${created.id}`,
+            carriedContext,
+            { categoryId: created.categoryId, ...Object.fromEntries(failureParams) },
+          ),
         );
         return;
       }
@@ -831,7 +855,7 @@ export function ProductEditor({
             {t('common.retry')}
           </Button>
           <Button asChild variant="secondary">
-            <Link href={`/staff/restaurants/${restaurantId}/menu`}>
+            <Link href={menuPageHref(restaurantId, urlContext)}>
               {t('product.backToMenu')}
             </Link>
           </Button>
