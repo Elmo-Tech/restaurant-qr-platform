@@ -140,6 +140,35 @@ function seedCatalogue() {
   return { menus, categories, products, variants: { [pid(7)]: variantRows } };
 }
 
+/**
+ * A larger catalogue for the performance measurements (Phase 6A-7): `count` Products spread evenly over
+ * `categoryCount` Categories of one Menu. The ids never collide with the default catalogue (the default uses
+ * `pid(1..8)`, the generated ones start at 1000).
+ */
+function seedLargeCatalogue({ count = 50, categoryCount = 4, menuName = 'Main Menu' } = {}) {
+  const menu = {
+    id: 'aaaaaaaa-0000-4000-8000-0000000000f1', nameInternal: 'large', status: 'ACTIVE', displayOrder: 0,
+    isPrimary: true, translation: { locale: 'en', name: menuName, description: null },
+  };
+  const categories = [];
+  for (let c = 0; c < categoryCount; c += 1) {
+    categories.push({
+      id: `bbbbbbbb-0000-4000-8000-0000000001${String(c).padStart(2, '0')}`,
+      menuId: menu.id, status: 'ACTIVE', displayOrder: c, imageAssetPath: null,
+      translation: { locale: 'en', name: `Category ${c + 1}`, description: null },
+    });
+  }
+  const products = [];
+  for (let p = 0; p < count; p += 1) {
+    const category = categories[p % categoryCount];
+    products.push(product({
+      n: 1000 + p, categoryId: category.id, name: `Product ${String(p + 1).padStart(3, '0')}`,
+      price: '10.00', order: Math.floor(p / categoryCount),
+    }));
+  }
+  return { menus: [menu], categories, products, variants: {} };
+}
+
 /* ------------------------------------------------------------------ the stub */
 
 /**
@@ -228,11 +257,14 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     const call = { method: req.method, path: url.pathname, query: url.search, body, at: Date.now() };
     state.calls.push(call);
     const send = (status, payload) => {
-      call.answer = { status, code: payload?.error?.code ?? null, at: Date.now() };
+      // The answer is recorded with its size: the performance measurements compare how much a step transfers,
+      // not only how many requests it makes.
+      const body = status === 204 ? '' : JSON.stringify(payload);
+      call.answer = { status, code: payload?.error?.code ?? null, at: Date.now(), bytes: Buffer.byteLength(body) };
       if (res.destroyed || res.headersSent) return;
       if (status === 204) { res.writeHead(204).end(); return; }
       res.writeHead(status, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(payload));
+      res.end(body);
     };
     const data = (value, status = 200) => send(status, { data: value });
     const error = (status, code, message, details) => send(status, { error: { code, message, ...(details ? { details } : {}) } });
@@ -543,4 +575,4 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
   };
 }
 
-module.exports = { createStub, seedCatalogue, makeProduct: product, pid, ID, RESTAURANT_ID, MENU_MANAGE, MENU_VIEW_ONLY, LOCALES, toMinor, fromMinor };
+module.exports = { createStub, seedCatalogue, seedLargeCatalogue, makeProduct: product, pid, ID, RESTAURANT_ID, MENU_MANAGE, MENU_VIEW_ONLY, LOCALES, toMinor, fromMinor };
