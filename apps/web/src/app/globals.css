@@ -401,6 +401,16 @@ html:has([data-guest-theme="light"]) {
   .menu-read-hint { animation: none; }
 }
 
+/* Warning colours must be a pair, independent of the restaurant's general text token.
+ * The closest Guest/renderer color-scheme wins, including exclusive SYSTEM themes.
+ * Older browsers without light-dark() keep the readable dark pair. */
+.guest-announcement-warning {
+  background-color: #2a2210;
+  color: #fff4d6;
+  background-color: light-dark(#fff4d6, #2a2210);
+  color: light-dark(#493300, #fff4d6);
+}
+
 /* Guest announcements ticker: one seamless loop; the shift and duration are set per render. */
 .announce-track {
   animation: announce-marquee var(--announce-duration, 20s) linear infinite;
