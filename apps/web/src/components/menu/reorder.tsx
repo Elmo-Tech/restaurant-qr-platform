@@ -141,12 +141,15 @@ export function MoveArrows({
   index,
   count,
   onMove,
+  disabled = false,
   className = '',
 }: {
   name: string;
   index: number;
   count: number;
   onMove: (delta: -1 | 1) => void;
+  /** Phase 6A-7: the arrows are disabled while the order is being saved. */
+  disabled?: boolean;
   className?: string;
 }) {
   const { t } = useStaffI18n();
@@ -157,7 +160,7 @@ export function MoveArrows({
       <button
         type="button"
         onClick={() => onMove(-1)}
-        disabled={index === 0}
+        disabled={disabled || index === 0}
         aria-label={t('menu.reorder.up', { name })}
         className={buttonClass}
       >
@@ -166,7 +169,7 @@ export function MoveArrows({
       <button
         type="button"
         onClick={() => onMove(1)}
-        disabled={index === count - 1}
+        disabled={disabled || index === count - 1}
         aria-label={t('menu.reorder.down', { name })}
         className={buttonClass}
       >

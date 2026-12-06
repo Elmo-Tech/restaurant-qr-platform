@@ -13,6 +13,7 @@
  *   GET   /locales                                  { defaultLocale, locales[] }
  *   GET   /menus, /categories[?menuId], /products[?categoryId]          read (needs `menu.view`)
  *   POST  /menus, /categories                        create (Phase 6A-6 first-use journey)
+ *   PUT   /categories/order                      { menuId, categoryIds }; 409 ORDER_MISMATCH when stale (Phase 6A-7)
  *   POST  /menus/start-fresh                         { expectedPrimaryMenuId, confirmation } -> { menuId, changed }
  *   POST  /products                                 create
  *   PATCH /products/:id                             update (name / description write the default translation)
@@ -30,11 +31,16 @@
  *   Writes need `menu.manage` AND `allBranches` (answered 403 PERMISSION_DENIED otherwise), like the Backend guards.
  *
  * Controls (every call is recorded in `state.calls` as {method,path,query,body,at,answer}):
- *   fail(method, pattern, { status, code, message, times, after })   answer matching requests with an error, applying NO write
+ *   fail(method, pattern, { status, code, message, times, after, query })   answer matching requests with an error, applying NO write
  *                                                              (`after`: let that many matching requests through first)
- *   hold(method, pattern)                                      park matching requests until `rule.release()`; the whole
- *                                                              request is processed at release time (like the Orders fixture)
- *   delayResponse(method, pattern)                             process the first matching request at once, answer it only on `rule.release()`
+ *   hold(method, pattern, { query })                           park matching requests until `rule.release()`; the whole
+ *                                                              request is processed at release time (like the Orders fixture).
+ *                                                              Set `rule.failOnRelease = { status, code, message }` before the
+ *                                                              release to answer the parked requests with that error instead
+ *                                                              (no write applied): a request that was in flight when it failed.
+ *   delayResponse(method, pattern, { query })                  process the first matching request at once, answer it only on `rule.release()`
+ *   (every rule matches the request PATH with `pattern`; the optional `query` regexp is also tested against the query string,
+ *    e.g. `{ query: /categoryId=/ }` selects the per-Category Product reads and leaves the whole-catalogue read alone)
  *   clearRules()                                               drop every fail / hold rule (parked requests are released)
  *   setPermissions / setAllBranches / setRestaurant           change the member's authority
  *   product(id), variants(id)                                  read the stored rows (a test's source of truth for "what was saved")
@@ -140,6 +146,35 @@ function seedCatalogue() {
   return { menus, categories, products, variants: { [pid(7)]: variantRows } };
 }
 
+/**
+ * A larger catalogue for the performance measurements (Phase 6A-7): `count` Products spread evenly over
+ * `categoryCount` Categories of one Menu. The ids never collide with the default catalogue (the default uses
+ * `pid(1..8)`, the generated ones start at 1000).
+ */
+function seedLargeCatalogue({ count = 50, categoryCount = 4, menuName = 'Main Menu' } = {}) {
+  const menu = {
+    id: 'aaaaaaaa-0000-4000-8000-0000000000f1', nameInternal: 'large', status: 'ACTIVE', displayOrder: 0,
+    isPrimary: true, translation: { locale: 'en', name: menuName, description: null },
+  };
+  const categories = [];
+  for (let c = 0; c < categoryCount; c += 1) {
+    categories.push({
+      id: `bbbbbbbb-0000-4000-8000-0000000001${String(c).padStart(2, '0')}`,
+      menuId: menu.id, status: 'ACTIVE', displayOrder: c, imageAssetPath: null,
+      translation: { locale: 'en', name: `Category ${c + 1}`, description: null },
+    });
+  }
+  const products = [];
+  for (let p = 0; p < count; p += 1) {
+    const category = categories[p % categoryCount];
+    products.push(product({
+      n: 1000 + p, categoryId: category.id, name: `Product ${String(p + 1).padStart(3, '0')}`,
+      price: '10.00', order: Math.floor(p / categoryCount),
+    }));
+  }
+  return { menus: [menu], categories, products, variants: {} };
+}
+
 /* ------------------------------------------------------------------ the stub */
 
 /**
@@ -171,13 +206,13 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     if (row.discount) row.discount = discountView({ ...row.discount }, row.basePrice);
   };
 
-  const fail = (method, pattern, { status = 503, code = 'SERVICE_UNAVAILABLE', message = 'Temporarily unavailable', times = Infinity, after = 0 } = {}) => {
-    const rule = { kind: 'fail', method, pattern, status, code, message, left: times, pass: after };
+  const fail = (method, pattern, { status = 503, code = 'SERVICE_UNAVAILABLE', message = 'Temporarily unavailable', times = Infinity, after = 0, query = null } = {}) => {
+    const rule = { kind: 'fail', method, pattern, query, status, code, message, left: times, pass: after };
     state.rules.push(rule);
     return rule;
   };
-  const hold = (method, pattern) => {
-    const rule = { kind: 'hold', method, pattern, parked: [], release() {
+  const hold = (method, pattern, { query = null } = {}) => {
+    const rule = { kind: 'hold', method, pattern, query, parked: [], failOnRelease: null, release() {
       state.rules = state.rules.filter((candidate) => candidate !== rule);
       const parked = rule.parked.splice(0);
       parked.forEach((run) => run());
@@ -186,8 +221,8 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     return rule;
   };
   /** Processes the first matching request NOW (the write and the response snapshot are taken at arrival) but parks the answer until `rule.release()`: a slow network, not a slow server. */
-  const delayResponse = (method, pattern) => {
-    const rule = { kind: 'delay', method, pattern, used: false, parked: [], release() {
+  const delayResponse = (method, pattern, { query = null } = {}) => {
+    const rule = { kind: 'delay', method, pattern, query, used: false, parked: [], release() {
       state.rules = state.rules.filter((candidate) => candidate !== rule);
       rule.parked.splice(0).forEach((run) => run());
     } };
@@ -228,18 +263,21 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     const call = { method: req.method, path: url.pathname, query: url.search, body, at: Date.now() };
     state.calls.push(call);
     const send = (status, payload) => {
-      call.answer = { status, code: payload?.error?.code ?? null, at: Date.now() };
+      // The answer is recorded with its size: the performance measurements compare how much a step transfers,
+      // not only how many requests it makes.
+      const body = status === 204 ? '' : JSON.stringify(payload);
+      call.answer = { status, code: payload?.error?.code ?? null, at: Date.now(), bytes: Buffer.byteLength(body) };
       if (res.destroyed || res.headersSent) return;
       if (status === 204) { res.writeHead(204).end(); return; }
       res.writeHead(status, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(payload));
+      res.end(body);
     };
     const data = (value, status = 200) => send(status, { data: value });
     const error = (status, code, message, details) => send(status, { error: { code, message, ...(details ? { details } : {}) } });
     const denied = () => error(403, 'PERMISSION_DENIED', 'You do not have permission to perform this action.');
 
     // Rules decide at ARRIVAL; a held request is processed (checks and write) when it is released.
-    const rule = state.rules.find((candidate) => candidate.method === req.method && candidate.pattern.test(url.pathname) && (candidate.kind === 'hold' || (candidate.kind === 'delay' ? !candidate.used : candidate.left > 0)));
+    const rule = state.rules.find((candidate) => candidate.method === req.method && candidate.pattern.test(url.pathname) && (!candidate.query || candidate.query.test(url.search)) && (candidate.kind === 'hold' || (candidate.kind === 'delay' ? !candidate.used : candidate.left > 0)));
     if (rule?.kind === 'fail' && rule.pass > 0) {
       rule.pass -= 1; // let the first `after` matching requests through
     } else if (rule?.kind === 'fail') {
@@ -247,7 +285,9 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
       return error(rule.status, rule.code, rule.message);
     }
     if (rule?.kind === 'hold') {
-      rule.parked.push(() => route(url, req, body, { send, data, error, denied }));
+      rule.parked.push(() => (rule.failOnRelease
+        ? error(rule.failOnRelease.status ?? 503, rule.failOnRelease.code ?? 'SERVICE_UNAVAILABLE', rule.failOnRelease.message ?? 'Temporarily unavailable')
+        : route(url, req, body, { send, data, error, denied })));
       return undefined;
     }
     if (rule?.kind === 'delay') {
@@ -319,7 +359,19 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     if (method === 'GET' && rest === '/categories') {
       if (!mayView) return denied();
       const menuId = url.searchParams.get('menuId');
-      return data(clone(state.categories.filter((row) => !menuId || row.menuId === menuId)));
+      return data(clone(state.categories.filter((row) => !menuId || row.menuId === menuId).sort((a, b) => a.displayOrder - b.displayOrder)));
+    }
+    if (method === 'PUT' && rest === '/categories/order') {
+      if (!mayWrite) return denied();
+      const inMenu = state.categories.filter((row) => row.menuId === body?.menuId);
+      const sent = body?.categoryIds ?? [];
+      const same = sent.length === inMenu.length && inMenu.every((row) => sent.includes(row.id));
+      if (!same) return error(409, 'ORDER_MISMATCH', 'The list changed. Reload and try again.');
+      sent.forEach((id, index) => {
+        const row = state.categories.find((candidate) => candidate.id === id);
+        if (row) row.displayOrder = index;
+      });
+      return data({ categoryIds: sent });
     }
     if (method === 'POST' && rest === '/categories') {
       if (!mayWrite) return denied();
@@ -543,4 +595,4 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
   };
 }
 
-module.exports = { createStub, seedCatalogue, makeProduct: product, pid, ID, RESTAURANT_ID, MENU_MANAGE, MENU_VIEW_ONLY, LOCALES, toMinor, fromMinor };
+module.exports = { createStub, seedCatalogue, seedLargeCatalogue, makeProduct: product, pid, ID, RESTAURANT_ID, MENU_MANAGE, MENU_VIEW_ONLY, LOCALES, toMinor, fromMinor };

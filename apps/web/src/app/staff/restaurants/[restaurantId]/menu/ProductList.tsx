@@ -19,6 +19,7 @@ import {
   IconSearch,
 } from '../../../../../components/staff/icons';
 import { DragGrip, MoveArrows, useDragReorder } from '../../../../../components/menu/reorder';
+import type { ReorderPhase } from '../../../../../lib/menu/reorder-coordinator';
 import { AvailabilityBadge, FeaturedBadge, ProductHiddenBadge } from './StatusBadges';
 import { DailyOperationsStrip } from './DailyOperationsStrip';
 import { deriveDailyOperations, isChipActive, toggleChip, type ListFilters } from '../../../../../lib/menu/daily-operations';
@@ -54,6 +55,8 @@ interface ProductListProps {
   onSetAvailability: (product: Product, available: boolean) => void;
   /** Drag-and-drop / arrow ordering: gets the full new order of this Category's products. */
   onReorder: (productIds: string[]) => void;
+  /** Phase 6A-7: what this list is doing about its order (saving it, reloading it, or unable to reload it) -- every phase locks the controls. */
+  reorderPhase?: ReorderPhase | null;
   /** Phase 6A-4: the search text and both filters, owned by the workspace so the URL can mirror them. */
   filters: ListFilters;
   onFiltersChange: (filters: ListFilters) => void;
@@ -152,6 +155,7 @@ export function ProductList({
   availabilityErrors,
   onSetAvailability,
   onReorder,
+  reorderPhase = null,
   filters,
   onFiltersChange,
   menuContext,
@@ -175,7 +179,9 @@ export function ProductList({
 
   const productIds = useMemo(() => (products ?? []).map((product) => product.id), [products]);
   const canReorder = canManage && !isAllProducts && !isFiltering && (products?.length ?? 0) > 1;
-  const reorder = useDragReorder({ ids: productIds, enabled: canReorder, onReorder });
+  // Phase 6A-7: while the order is being saved the controls stay in place but do not accept a move -- the
+  // workspace queues one move and sends it when the running write finishes.
+  const reorder = useDragReorder({ ids: productIds, enabled: canReorder && reorderPhase === null, onReorder });
 
   // The strip's counts: the loaded list of THIS scope, and only while it is current (not loading, last load not failed).
   const operations = deriveDailyOperations(products, { failed: error !== null });
@@ -369,6 +375,17 @@ export function ProductList({
                 </p>
               ) : null}
 
+              {/* Phase 6A-7: the order of this Category is being saved, or reloaded after a failed save. */}
+              {reorderPhase === 'saving' || reorderPhase === 'recovering' ? (
+                <p
+                  data-testid={reorderPhase === 'saving' ? 'reorder-saving' : 'reorder-recovering'}
+                  className="text-xs text-muted-foreground"
+                  role="status"
+                >
+                  {t(reorderPhase === 'saving' ? 'menu.reorder.saving' : 'menu.reorder.recovering')}
+                </p>
+              ) : null}
+
               {filteredProducts && filteredProducts.length === 0 ? (
                 <EmptyState
                   compact
@@ -467,6 +484,7 @@ export function ProductList({
                                   index={index}
                                   count={productIds.length}
                                   onMove={(delta) => reorder.moveBy(product.id, delta)}
+                                  disabled={reorderPhase !== null}
                                   className="xl:hidden [&_button]:h-11 [&_button]:w-11"
                                 />
                               ) : null}

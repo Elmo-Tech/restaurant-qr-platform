@@ -38,6 +38,8 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `daily-operations.spec.cjs` | **Phase 6A-3**: the Daily Operations Strip — sold-out / hidden counts per scope (Category vs All products), overlap (a hidden, sold-out product counts under both), absent when nothing to act on, no counts while loading or after a failed refresh (and back after Retry), chips apply the existing filters (and stay in step with the selects; the category-keyed reset is unchanged), read-only members, confirmed writes reflected at once, pending / failed writes not counted, an older list response cannot revert counts, 6A-2 locks across navigation, layouts with three-digit counts and 44px chips at 320 / 390 / 768 / 1365 in LTR and RTL. |
 | `menu-context-url.spec.cjs` | **Phase 6A-4**: the Menu context in the URL (`?menu=&category=&q=&status=&availability=`, `docs/03-ui-ux/wayta-approved/evidence/menu-6a-4/CONTEXT_URL_CONTRACT.md`) — the URL mirrors menu / category / All products / search / both filters with replace semantics (no history entries, no request); reload and pasted-URL restoration; malformed, repeated, unknown, deleted and mismatched ids and unknown filter values fall back safely; editing from All products and from a category returns with the filters intact (strip chips restored as pressed), incl. the browser Back button and Arabic RTL; create / post-create landing keeps the context; direct editor links and the legacy `?menuId=&categoryId=` keep working; unsaved-change guard (6A-1) with a context; category-specific filter reset; a slow list response and a pending availability write (6A-2) across URL rewrites. |
 | `first-use.spec.cjs` | **Phase 6A-6**: the complete first-use journey (no Menu → first Menu → first Category → first Product) driven only by contextual empty states; Add Product visible with actionable guidance while no Category exists and never opening the Product editor early; permission variants (view-only, Branch-scoped) with honest read-only guidance and no fake action; failure recovery for the first Menu create, the first Category create and Start Fresh (nothing created, typed values kept, exactly one row after the retry); Start Fresh as a secondary Manage-menu action with unchanged acknowledgement, request body and archival behaviour; keyboard operation of the Manage menu; EN LTR / AR RTL at 320 / 390 px. |
+| `reorder.spec.cjs` | **Phase 6A-7**: the reorder safety of the workspace -- one write per list at a time (the controls wait and say so while the order is saved), a move made during a write (queued, sent after it, never overlapping), a write whose list the User has left (never applied to the list on screen), `ORDER_MISMATCH` (its own message and an authoritative reload), a failed write (the Backend's order comes back and the controls work again), the Category rail's own order, Arabic RTL and a phone. Its second `describe` (*reorder reconciliation*) covers the stabilization: a failed reorder after navigating to All products, away-and-back before a successful write settles, an abandoned queued reorder, a second reorder refused while the reload is delayed, a failed reload followed by Retry (no repeated write), an unrelated list that stays unlocked, and a stale reconcile that never overwrites a confirmed availability. Its third `describe` (*membership and Category order*) covers the final consistency fixes: after `ORDER_MISMATCH` the recovery reflects Products added to / removed from the Category in the snapshot, the All products view and the rail counts (also while the User is on All products, and while a confirmed availability must survive a late answer), the wording says the list *changed*, and a confirmed Category reorder or a Category order answered during a recovery rebuilds a visible All products view. |
+| `performance.spec.cjs` | **Phase 6A-7**: the request pattern of the workspace and the editor with 50 and 200 Products -- prints the request count, the transferred bytes and the time of every step (`K2_MEASURE_OUT=<file>` writes the lines to a file) and asserts that a Category never reads the whole catalogue and that the workspace reads it once per visit. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -76,6 +78,19 @@ Only assertions whose behaviour 6A-6 replaces were changed:
 - *Start Fresh* (`permissions.spec.cjs`): it is no longer a button on the daily surface. The read-only matrix now also asserts there is **no Manage menu**, and the full-authority test asserts Start Fresh is absent until the Manage menu is opened, then present as a menu item.
 - No other existing assertion changed: URL context (`menu-context-url.spec.cjs`), filters, availability locks, safe saves and the 6A-5 editor behaviour are untouched.
 
+## Changed by Phase 6A-7 (reorder safety and list performance), on purpose
+
+Only assertions whose behaviour 6A-7 replaces were changed:
+
+- *a failed reorder tells the user and reloads the saved order* (`list.spec.cjs`): it stubbed a `409 ORDER_MISMATCH`
+  and expected the generic "could not save the new order" text; an `ORDER_MISMATCH` now has its own message
+  ("This list changed somewhere else — items may have been added, removed or reordered..."), and the generic text
+  is for the other failures. The reload of the
+  saved order is asserted exactly as before.
+- The "All products" view no longer reads the Restaurant's Product catalogue again: it is served from the snapshot
+  the rail's counts already read (`performance.spec.cjs` asserts one catalogue read per workspace visit). The
+  Product list of a Category is unchanged.
+
 ## Not asserted (known gaps, owned by later PRs)
 
 Asserting them would pin a defect or block its fix.
@@ -84,12 +99,19 @@ Asserting them would pin a defect or block its fix.
 - Tap-target sizes of the editor and sticky Save placement on phones — 6A-5 (the list's tap targets and the per-row availability lock are asserted since 6A-2).
 - Browser Back / Forward inside the app while work is unsaved (the App Router cannot veto a history traversal) — not intercepted; only unload and link clicks are.
 - Real concurrency control: two people editing the *same* field still last-write-wins — Phase 6B.
-- Reorder overlap and `ORDER_MISMATCH` handling beyond "reload and tell the user" — 6A-7.
+- Reorder overlap and `ORDER_MISMATCH` handling beyond "reload and tell the user" — done by Phase 6A-7
+  (`reorder.spec.cjs`). What is still not asserted: two people reordering the *same* list at the same time — the
+  Backend answers `ORDER_MISMATCH`, which is now explained and reloaded, but the Backend still has no ordering
+  version to merge two writers.
 
 ## Stub specifics worth knowing
 
 - Next's dev server runs each load effect twice; a one-shot `fail(..., { times: 1 })` is consumed by the discarded first
   request. Use a persistent rule and `clearRules()` before the retry.
+- Every rule matches the request path; the optional `{ query }` regexp also tests the query string (`{ query: /categoryId=/ }`
+  selects the per-Category Product reads and leaves the whole-catalogue read alone). `hold(...).failOnRelease = { status, code }`
+  answers the parked requests with that error on `release()` (a write that was in flight when it failed).
+- `GET /categories` answers in `displayOrder` order, like the Backend's list.
 - `fail(...)` answers an error and applies **no** write. `hold(...)` parks a request and processes it on `release()`.
 - The image-suggestion lookup is a `POST` but a read; the specs exclude it when counting persisted writes.
 - `delayResponse(...)` processes the first matching request at once and answers it only on `release()` (a slow network); `hold(...)` instead processes it at release time. A *stale answer* needs the former.
@@ -186,6 +208,24 @@ Each defect was reintroduced one at a time, the matching `daily-operations` test
 | a confirmed write is not reflected until the refresh returns | 1 failure |
 
 The "no counts while loading" rule holds by structure (the strip only renders for a loaded list); the test asserts it, and `daily-operations.test.mjs` covers the derivation (`null` products or a failed load -> no counts).
+## Mutation check for Phase 6A-7 (recorded 2026-12-06, Node 24.15.0)
+
+Each defect was reintroduced in `apps/web/src` one at a time, the matching spec was run, and the source was restored
+byte for byte (checked with `diff -q`).
+
+| Defect reintroduced | Caught by (browser) |
+| --- | --- |
+| the reorder lock is removed (`begin` always returns a write) | 1 failure (the controls wait while the order is saved) |
+| `ORDER_MISMATCH` falls back to the generic message | 2 failures (the Product list and the Category rail) |
+| a move made during a write is sent at once instead of being queued | 1 failure (the second write overlaps the first) |
+| a write whose list the User left is not marked stale | 1 failure (the failure of a left list comes back) |
+| the catalogue snapshot is gone (the whole catalogue is read on every navigation) | 3 failures (the request pattern) |
+
+Stabilization of the same PR: the seven *reorder reconciliation* tests were also run against the source of the
+previously reviewed head (`699edf32`, restored byte for byte afterwards): **7 of 7 failed** there. The five
+*membership and Category order* tests were run the same way against `d05a5bc2` (`MenuWorkspace.tsx` and the message
+file restored afterwards, checked with `cmp`): **5 of 5 failed** there.
+
 
 ## Mutation check for Phase 6A-4 (recorded 2026-12-03, Node 24.15.0)
 
