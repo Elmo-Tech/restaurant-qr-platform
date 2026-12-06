@@ -184,7 +184,10 @@
   .makkboz-experience .m-chapter-photo,.makkboz-experience .m-chapter-flower{width:76px;height:76px;border-width:3px}
   .makkboz-experience[data-m-view="list"] .m-grid{grid-template-columns:1fr;gap:0}
   .makkboz-experience[data-m-view="list"] .m-card-title,.makkboz-experience[data-m-view="list"] .m-card:not(.has-photo) .m-card-title{font-size:14px}
-  .makkboz-experience [data-offers-strip] [data-offer-card]{width:88%;max-width:88%;padding:19px 17px 16px;grid-template-columns:minmax(0,1fr) minmax(85px,38%);gap:7px 10px}
+  /* Mobile offers are a vertical list, not a peek carousel. Desktop keeps its existing rail. */
+  .makkboz-experience [data-offers-strip]>ul{flex-direction:column;align-items:stretch;margin-inline:0;padding-inline:0;overflow-x:visible;scroll-snap-type:none}
+  .makkboz-experience [data-offers-strip] .m-offer-navigation{display:none}
+  .makkboz-experience [data-offers-strip] [data-offer-card]{width:100%;max-width:100%;min-width:0;padding:19px 17px 16px;grid-template-columns:minmax(0,1fr) minmax(85px,38%);gap:7px 10px}
   .makkboz-experience [data-offer-title]{font-size:24px}
 }
 @media(max-width:370px){
