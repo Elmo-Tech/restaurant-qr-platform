@@ -13,8 +13,6 @@ import { MenuWorkspace } from './MenuWorkspace';
 
 interface MenuManagementPageProps {
   params: Promise<{ restaurantId: string }>;
-  /** FT-1, Section 20: `?menuId=&categoryId=` round-tripped from the Product Editor's "Back to Menu" link to restore the selection the User came from -- purely a UX convenience, never authorization. */
-  searchParams: Promise<{ menuId?: string; categoryId?: string }>;
 }
 
 /**
@@ -26,13 +24,15 @@ interface MenuManagementPageProps {
  * server-validated context is passed into the Client Component workspace;
  * the workspace itself never re-derives authorization, only capability UX
  * hints (Section 5).
+ *
+ * Phase 6A-4: the menu context in the URL (`?menu=&category=&q=&status=&availability=`, see
+ * `lib/menu/menu-context-url.ts`) is NOT read here. The workspace reads it on the client (`useSearchParams`) because
+ * it rewrites the address bar with `history.replaceState` as the user works: a server prop would be frozen at the
+ * URL of the original request, and the browser's Back button would restore that stale copy instead of the context
+ * the user left. It is an entry hint only and is validated against the API's own Menus and Categories.
  */
-export default async function MenuManagementPage({
-  params,
-  searchParams,
-}: MenuManagementPageProps) {
+export default async function MenuManagementPage({ params }: MenuManagementPageProps) {
   const { restaurantId } = await params;
-  const { menuId: initialMenuId, categoryId: initialCategoryId } = await searchParams;
   const { t } = await getStaffI18n();
   const sessionState = await getAuthSessionState();
 
@@ -80,8 +80,6 @@ export default async function MenuManagementPage({
       offersEnabled={usesOffers(membership)}
       promotionsEnabled={canOpenPromotions(membership)}
       hasMenuManagePermission={hasMenuManagePermission(membership)}
-      initialMenuId={initialMenuId}
-      initialCategoryId={initialCategoryId}
     />
   );
 }

@@ -371,7 +371,7 @@ test.describe('empty states and filters', () => {
     await expect(page.getByText(msg('en', 'menu.products.emptyAllTitle'))).toBeVisible();
     await expect(page.getByText(msg('en', 'menu.products.emptyAllHint'))).toBeVisible();
     await expect(page.getByText(msg('en', 'menu.products.emptyTitle'))).toHaveCount(0); // "in this category" is wrong here
-    await expect(addProduct(page).first()).toHaveAttribute('href', /\/menu\/products\/new$/);
+    await expect(addProduct(page).first()).toHaveAttribute('href', new RegExp(`/menu/products/new\\?menu=${ID.menuMain}&category=all$`)); // 6A-4: no category of its own, but the way back
     await h.categoryButton(page, 'Burgers').click();
     await expect(page.getByText(msg('en', 'menu.products.emptyTitle'))).toBeVisible();
     await expect(page.getByText(msg('en', 'menu.products.emptyAllTitle'))).toHaveCount(0);

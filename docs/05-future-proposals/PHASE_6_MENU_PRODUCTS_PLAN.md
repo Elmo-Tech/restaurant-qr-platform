@@ -8,6 +8,15 @@ Method: three read-only code audits (staff Web workspace; backend Product contra
 
 Tags: **[FE]** frontend-only (no API, schema or dependency change). **[XL]** cross-layer (API contract and/or data), needs explicit review.
 
+## Implementation status (updated 2026-12-03)
+
+| Step | State | Evidence |
+| --- | --- | --- |
+| 6A-0 – 6A-2 | Merged | Earlier PRs |
+| **6A-3 Daily operations strip** | **Merged, not deployed.** PR #123, merge commit `32d64930ceec9d079d1650add524cec92c67b439` (parents: `1693be4f…` and the approved head `59c1a2b0bcabb6bdbdab3064ae28ac4fc3be6f36`), merged with a merge commit and an exact-head guard. The final review approved that head with 15 of 15 CI checks and 279 of 279 menu-m0 browser tests (read from GitHub); the newly triggered Strix review then also passed (16 checks passed, CodeRabbit skipped). Accepted at review: the documented limitations (counts describe the loaded scope only; a chip replaces the search and the other filter) and one isolated, non-reproducible test timeout in `states.spec.cjs` that passed on rerun. | PR #123, `apps/web/e2e/menu-m0/README.md` |
+| **6A-4 Menu context in the URL** | **Draft PR, awaiting final review.** Contract and evidence: `docs/03-ui-ux/wayta-approved/evidence/menu-6a-4/CONTEXT_URL_CONTRACT.md`. Deviation from the wording below: the context is read on the client (`useSearchParams`) rather than on the server page, so the browser's Back button restores the context the page mirrored into the URL (rationale in the contract). | Draft PR |
+| 6A-5 and later | Not started | — |
+
 ## 1. Summary
 
 - The Menu & Products area is feature-rich and largely correct: multi-menu, primary menu, categories, products, sizes, add-ons with presets, suggestions, translations, discounts, image upload, Menu Import with review, and the freshly merged shared-image matching lifecycle. Permissions are consistent between UI and API.

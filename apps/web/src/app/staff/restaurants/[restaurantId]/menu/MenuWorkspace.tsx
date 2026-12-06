@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import Link from 'next/link';
 import { OpenGuestMenuButton } from '../../../../../components/menu/OpenGuestMenuButton';
@@ -10,6 +11,13 @@ import * as settingsApi from '../../../../../lib/settings/api';
 import type { Category, Menu, Product, ProductAvailability } from '../../../../../lib/menu/types';
 import { ApiError } from '../../../../../lib/api/errors';
 import { ALL_PRODUCTS } from '../../../../../lib/menu/all-products';
+import type { ListFilters } from '../../../../../lib/menu/daily-operations';
+import {
+  NO_FILTERS,
+  parseMenuContext,
+  replaceMenuContextInSearch,
+  type MenuContext,
+} from '../../../../../lib/menu/menu-context-url';
 import type { RestaurantLocalesResponse } from '../../../../../lib/settings/types';
 import {
   describeError,
@@ -38,10 +46,10 @@ export interface MenuWorkspaceProps {
   promotionsEnabled?: boolean;
   /** `menu.manage` alone, regardless of Branch scope -- used only for the explanatory read-only note (Section 24). */
   hasMenuManagePermission: boolean;
-  /** FT-1, Section 20: optional Menu/Category to select on first load, restoring context from the Product Editor's "Back to Menu" link. Ignored if either id no longer matches a loaded Menu/Category. */
-  initialMenuId?: string;
-  initialCategoryId?: string;
 }
+
+/** How long the URL waits after the last change before it is rewritten (typing in the search box is one change per key). */
+const URL_SYNC_DELAY_MS = 250;
 
 function pickInitialMenuId(menus: Menu[]): string | null {
   const primary = menus.find((menu) => menu.isPrimary);
@@ -84,10 +92,20 @@ export function MenuWorkspace({
   offersEnabled = false,
   promotionsEnabled = false,
   hasMenuManagePermission,
-  initialMenuId,
-  initialCategoryId,
 }: MenuWorkspaceProps) {
   const { t } = useStaffI18n();
+
+  // Phase 6A-4: the context the URL carried when this page opened -- read ONCE, never followed afterwards (the URL
+  // is a mirror of the state below, not a second source of it, so the two can never loop). An entry hint only:
+  // every id is checked against the Menus / Categories this Membership's own API calls return.
+  const searchParams = useSearchParams();
+  const [initialContext] = useState<MenuContext>(() => parseMenuContext(searchParams, { legacy: true }));
+  // The search text and both filters of the Product list. Owned here (not by the list, which remounts per Category)
+  // so the URL can mirror them; a different Menu or Category resets them, exactly as the keyed list used to.
+  const [filters, setFilters] = useState<ListFilters>(initialContext.filters);
+  // True from mount until the first Category load has applied the context from the URL (or the user acts first): while
+  // true, the Menu / Category selections that restore the context must not reset the restored filters.
+  const restorePendingRef = useRef(true);
   const [menus, setMenus] = useState<Menu[] | null>(null);
   const [menusError, setMenusError] = useState<string | null>(null);
   const [selectedMenuId, setSelectedMenuId] = useState<string | null>(null);
@@ -198,6 +216,8 @@ export function MenuWorkspace({
   const selectCategory = useCallback(
     (categoryId: string | null) => {
       productsRequestRef.current += 1;
+      // A different Category is a different list: its search and filters start clean (not while restoring the URL).
+      if (!restorePendingRef.current && categoryId !== selectedCategoryIdRef.current) setFilters(NO_FILTERS);
       selectedCategoryIdRef.current = categoryId;
       setSelectedCategoryId(categoryId);
       setProducts(null);
@@ -230,9 +250,13 @@ export function MenuWorkspace({
         categoriesRef.current = data;
         setCategories(data);
         setCategoriesError(null);
+        // A failed initial load must not consume the URL hint; retry validates it against this Menu's Categories.
+        const requestedCategoryId = selectId ?? (
+          restorePendingRef.current && menuId === initialContext.menuId ? initialContext.categoryId : null
+        );
         const nextCategoryId =
-          selectId && data.some((category) => category.id === selectId)
-            ? selectId
+          requestedCategoryId && data.some((category) => category.id === requestedCategoryId)
+            ? requestedCategoryId
             : selectedCategoryIdRef.current === ALL_PRODUCTS && data.length > 0
               ? ALL_PRODUCTS
               : selectedCategoryIdRef.current &&
@@ -246,6 +270,7 @@ export function MenuWorkspace({
         if (nextCategoryId !== selectedCategoryIdRef.current) {
           selectCategory(nextCategoryId);
         }
+        restorePendingRef.current = false; // the URL context (if any) has been applied
       } catch (error) {
         if (
           categoriesRequestRef.current !== requestId ||
@@ -260,7 +285,7 @@ export function MenuWorkspace({
         setCategoriesError(describeError(error));
       }
     },
-    [restaurantId, selectCategory],
+    [restaurantId, selectCategory, initialContext],
   );
 
   /**
@@ -274,6 +299,7 @@ export function MenuWorkspace({
     (menuId: string | null, categorySelectId?: string) => {
       categoriesRequestRef.current += 1;
       productsRequestRef.current += 1;
+      if (!restorePendingRef.current) setFilters(NO_FILTERS);
       selectedMenuIdRef.current = menuId;
       selectedCategoryIdRef.current = null;
       categoriesRef.current = null;
@@ -310,15 +336,19 @@ export function MenuWorkspace({
         }
         setMenus(data);
         setMenusError(null);
+        if (data.length === 0) restorePendingRef.current = false; // nothing to restore into
+        // Resolve the entry hint on successful loads, including retry, unless the user has navigated meanwhile.
+        const requestedMenuId = selectId ?? (restorePendingRef.current ? initialContext.menuId : null);
+        const selectIdKnown = Boolean(requestedMenuId && data.some((menu) => menu.id === requestedMenuId));
         const nextMenuId =
-          selectId && data.some((menu) => menu.id === selectId)
-            ? selectId
+          requestedMenuId && selectIdKnown
+            ? requestedMenuId
             : selectedMenuIdRef.current &&
                 data.some((menu) => menu.id === selectedMenuIdRef.current)
               ? selectedMenuIdRef.current
               : pickInitialMenuId(data);
         if (nextMenuId !== selectedMenuIdRef.current) {
-          selectMenu(nextMenuId, categorySelectId);
+          selectMenu(nextMenuId, selectIdKnown ? categorySelectId : undefined);
         }
       } catch (error) {
         if (menusRequestRef.current !== requestId) {
@@ -331,7 +361,7 @@ export function MenuWorkspace({
         setMenusError(describeError(error));
       }
     },
-    [restaurantId, selectMenu],
+    [restaurantId, selectMenu, initialContext],
   );
 
   useEffect(() => {
@@ -343,14 +373,12 @@ export function MenuWorkspace({
     // not in timing). This is the one-time "fetch on mount" call; every
     // other Menu load already goes through selectMenu/loadMenus explicitly.
     queueMicrotask(() => {
-      void loadMenus(initialMenuId, initialCategoryId);
+      void loadMenus();
     });
-    // `initialMenuId`/`initialCategoryId` are only meaningful for this one
-    // mount-time restore -- intentionally excluded from deps so a later
-    // Restaurant-Language or other prop change never re-triggers Menu
-    // re-selection.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadMenus]);
+    // `initialContext` is only meaningful for this one mount-time restore
+    // (`useState` never changes it) -- a later Restaurant-Language or other
+    // change never re-triggers Menu re-selection.
+  }, [loadMenus, initialContext]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -426,6 +454,47 @@ export function MenuWorkspace({
     }
   }
 
+  // ---- Phase 6A-4: the URL mirrors what is on screen ---------------------------------------------------------------
+  const menuContext = useMemo<MenuContext>(
+    () => ({ menuId: selectedMenuId, categoryId: selectedCategoryId, filters }),
+    [selectedMenuId, selectedCategoryId, filters],
+  );
+  // Written only once the selection is settled: a Menu with its Categories loaded and a Category (or All products)
+  // chosen -- or a Menu that has no Category at all. Never while Menus are loading or after a failed load.
+  const contextReady =
+    menus !== null &&
+    selectedMenuId !== null &&
+    categories !== null &&
+    (selectedCategoryId !== null || categories.length === 0);
+  const urlContextRef = useRef<MenuContext | null>(null);
+
+  /** Rewrites the address bar to the current context. `replaceState`: no history entry, no navigation, no request. */
+  const syncUrl = useCallback(() => {
+    const context = urlContextRef.current;
+    if (!context) return;
+    const current = window.location.search.replace(/^\?/, '');
+    const next = replaceMenuContextInSearch(current, context);
+    if (next === current) return;
+    window.history.replaceState(null, '', `${window.location.pathname}${next ? `?${next}` : ''}${window.location.hash}`);
+  }, []);
+
+  useEffect(() => {
+    urlContextRef.current = contextReady ? menuContext : null;
+    if (!contextReady) return undefined;
+    const timer = window.setTimeout(syncUrl, URL_SYNC_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [contextReady, menuContext, syncUrl]);
+
+  /** A person chose a Menu or Category: whatever was being restored from the URL no longer applies. */
+  function handleSelectMenu(menuId: string | null) {
+    restorePendingRef.current = false;
+    selectMenu(menuId);
+  }
+  function handleSelectCategory(categoryId: string | null) {
+    restorePendingRef.current = false;
+    selectCategory(categoryId);
+  }
+
   async function handleSetAvailability(product: Product, available: boolean) {
     if (!canManage || pendingAvailabilityRef.current.has(product.id)) return;
     pendingAvailabilityRef.current.add(product.id);
@@ -482,6 +551,9 @@ export function MenuWorkspace({
   }
 
   function handleCategoryMoved(movedCategory: Category) {
+    if (movedCategory.menuId !== selectedMenuIdRef.current || movedCategory.id !== selectedCategoryIdRef.current) {
+      restorePendingRef.current = false;
+    }
     if (movedCategory.menuId === selectedMenuId) {
       // Defensive: the "move to" control excludes the current Menu, so this
       // should not happen in practice, but a same-Menu "move" is a no-op --
@@ -542,12 +614,15 @@ export function MenuWorkspace({
         menus={menus}
         error={menusError}
         selectedMenuId={selectedMenuId}
-        onSelectMenu={(menuId) => selectMenu(menuId)}
+        onSelectMenu={handleSelectMenu}
         onRetry={() => void loadMenus()}
         canManage={canManage}
         restaurantId={restaurantId}
         locales={locales}
-        onCreated={(created) => void loadMenus(created.id)}
+        onCreated={(created) => {
+          restorePendingRef.current = false;
+          void loadMenus(created.id);
+        }}
         onUpdated={() => void loadMenus()}
         onPrimaryChanged={() => void loadMenus()}
         onMenuNotFound={() => void loadMenus()}
@@ -558,7 +633,10 @@ export function MenuWorkspace({
           restaurantId={restaurantId}
           primaryMenuId={currentPrimaryMenu.id}
           primaryMenuName={currentPrimaryMenu.translation.name}
-          onCompleted={(menuId) => void loadMenus(menuId)}
+          onCompleted={(menuId) => {
+            restorePendingRef.current = false;
+            void loadMenus(menuId);
+          }}
         />
       ) : null}
 
@@ -588,16 +666,22 @@ export function MenuWorkspace({
           error={categoriesError}
           locales={locales}
           selectedCategoryId={selectedCategoryId}
-          onSelectCategory={(categoryId) => selectCategory(categoryId)}
+          onSelectCategory={handleSelectCategory}
           onRetry={() => {
             if (selectedMenuId) void loadCategories(selectedMenuId);
           }}
           canManage={canManage}
           onCreated={(created) => {
-            if (selectedMenuId) void loadCategories(selectedMenuId, created.id);
+            if (selectedMenuId && selectedMenuIdRef.current === selectedMenuId) {
+              restorePendingRef.current = false;
+              void loadCategories(selectedMenuId, created.id);
+            }
           }}
           onUpdated={(updated) => {
-            if (selectedMenuId) void loadCategories(selectedMenuId, updated.id);
+            if (selectedMenuId && selectedMenuIdRef.current === selectedMenuId) {
+              if (updated.id !== selectedCategoryIdRef.current) restorePendingRef.current = false;
+              void loadCategories(selectedMenuId, updated.id);
+            }
           }}
           onMoved={handleCategoryMoved}
           onCategoryNotFound={() => {
@@ -627,6 +711,10 @@ export function MenuWorkspace({
           availabilityErrors={availabilityErrors}
           onSetAvailability={(product, available) => void handleSetAvailability(product, available)}
           onReorder={(productIds) => void handleReorderProducts(productIds)}
+          filters={filters}
+          onFiltersChange={setFilters}
+          menuContext={menuContext}
+          onLeave={syncUrl}
         />
       </div>
     </div>

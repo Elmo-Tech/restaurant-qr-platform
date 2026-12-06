@@ -1,9 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import Link from 'next/link';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
-import type { Product, ProductStatus } from '../../../../../lib/menu/types';
+import type { Product } from '../../../../../lib/menu/types';
 import { Alert } from '../../../../../components/ui/Alert';
 import { Button } from '../../../../../components/ui/Button';
 import { SectionCard } from '../../../../../components/ui/SectionCard';
@@ -22,10 +22,8 @@ import { DragGrip, MoveArrows, useDragReorder } from '../../../../../components/
 import { AvailabilityBadge, FeaturedBadge, ProductHiddenBadge } from './StatusBadges';
 import { DailyOperationsStrip } from './DailyOperationsStrip';
 import { deriveDailyOperations, isChipActive, toggleChip, type ListFilters } from '../../../../../lib/menu/daily-operations';
+import { MAX_SEARCH_LENGTH, NO_FILTERS, withMenuContext, type MenuContext } from '../../../../../lib/menu/menu-context-url';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
-
-type StatusFilter = 'ALL' | ProductStatus;
-type AvailabilityFilter = 'ALL' | 'AVAILABLE' | 'SOLD_OUT';
 
 /** One shared column template so the header and every row line up, with the name taking all the slack (and truncating) instead of pushing the other columns off screen. */
 const ROW_GRID = 'xl:grid xl:grid-cols-[24px_44px_minmax(0,1fr)_110px_190px_44px] xl:items-center xl:gap-3';
@@ -52,6 +50,13 @@ interface ProductListProps {
   onSetAvailability: (product: Product, available: boolean) => void;
   /** Drag-and-drop / arrow ordering: gets the full new order of this Category's products. */
   onReorder: (productIds: string[]) => void;
+  /** Phase 6A-4: the search text and both filters, owned by the workspace so the URL can mirror them. */
+  filters: ListFilters;
+  onFiltersChange: (filters: ListFilters) => void;
+  /** Phase 6A-4: the Menu / Category / filters on screen; every link to the Product editor carries it back. */
+  menuContext: MenuContext;
+  /** Called by a link that leaves this page, before the navigation starts (lets the workspace write the URL first). */
+  onLeave: () => void;
 }
 
 /** FT-2, Section 17: shows `Product.primaryImageAssetPath` when present; keeps the existing plain placeholder otherwise. */
@@ -83,20 +88,27 @@ function matchesSearch(product: Product, query: string): boolean {
 function AddProductButton({
   restaurantId,
   categoryId,
+  menuContext,
+  onLeave,
   variant = 'primary',
 }: {
   restaurantId: string;
   /** `null` from the "All products" view: the editor then starts with its own default Category. */
   categoryId: string | null;
+  menuContext: MenuContext;
+  onLeave: () => void;
   variant?: 'primary' | 'secondary';
 }) {
   const { t } = useStaffI18n();
   return (
     <Button asChild variant={variant} size="sm" className="max-lg:h-11">
       <Link
-        href={`/staff/restaurants/${restaurantId}/menu/products/new${
-          categoryId ? `?categoryId=${categoryId}` : ''
-        }`}
+        href={withMenuContext(
+          `/staff/restaurants/${restaurantId}/menu/products/new`,
+          menuContext,
+          categoryId ? { categoryId } : {},
+        )}
+        onClick={onLeave}
       >
         <IconPlus />
         {t('menu.products.add')}
@@ -134,11 +146,13 @@ export function ProductList({
   availabilityErrors,
   onSetAvailability,
   onReorder,
+  filters,
+  onFiltersChange,
+  menuContext,
+  onLeave,
 }: ProductListProps) {
   const { t } = useStaffI18n();
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
-  const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>('ALL');
+  const { search: searchQuery, status: statusFilter, availability: availabilityFilter } = filters;
 
   const isFiltering =
     searchQuery.trim() !== '' || statusFilter !== 'ALL' || availabilityFilter !== 'ALL';
@@ -159,19 +173,14 @@ export function ProductList({
 
   // The strip's counts: the loaded list of THIS scope, and only while it is current (not loading, last load not failed).
   const operations = deriveDailyOperations(products, { failed: error !== null });
-  const currentFilters: ListFilters = { search: searchQuery, status: statusFilter, availability: availabilityFilter };
+  const currentFilters = filters;
 
   function applyChip(chip: 'soldOut' | 'hidden') {
-    const next = toggleChip(chip, currentFilters);
-    setSearchQuery(next.search);
-    setStatusFilter(next.status);
-    setAvailabilityFilter(next.availability);
+    onFiltersChange(toggleChip(chip, currentFilters));
   }
 
   function clearFilters() {
-    setSearchQuery('');
-    setStatusFilter('ALL');
-    setAvailabilityFilter('ALL');
+    onFiltersChange(NO_FILTERS);
   }
 
   const subtitle = isAllProducts
@@ -213,7 +222,10 @@ export function ProductList({
     return (
       <Button asChild variant="ghost" size="icon" className="max-xl:h-11 max-xl:w-11">
         <Link
-          href={`/staff/restaurants/${restaurantId}/menu/products/${product.id}?categoryId=${product.categoryId}`}
+          href={withMenuContext(`/staff/restaurants/${restaurantId}/menu/products/${product.id}`, menuContext, {
+            categoryId: product.categoryId,
+          })}
+          onClick={onLeave}
           aria-label={t('menu.products.editAria', { name: product.translation.name })}
         >
           <IconPencil className="h-4 w-4" />
@@ -228,7 +240,11 @@ export function ProductList({
       bodyClassName="flex flex-col gap-4"
       title={t('menu.products.title')}
       description={subtitle}
-      actions={canManage && hasScope ? <AddProductButton restaurantId={restaurantId} categoryId={categoryId} /> : undefined}
+      actions={
+        canManage && hasScope ? (
+          <AddProductButton restaurantId={restaurantId} categoryId={categoryId} menuContext={menuContext} onLeave={onLeave} />
+        ) : undefined
+      }
     >
       {!hasScope ? (
         <EmptyState compact title={t('menu.products.selectCategory')} />
@@ -263,7 +279,13 @@ export function ProductList({
               }
               action={
                 canManage && hasScope ? (
-                  <AddProductButton restaurantId={restaurantId} categoryId={categoryId} variant="secondary" />
+                  <AddProductButton
+                    restaurantId={restaurantId}
+                    categoryId={categoryId}
+                    menuContext={menuContext}
+                    onLeave={onLeave}
+                    variant="secondary"
+                  />
                 ) : undefined
               }
             />
@@ -287,7 +309,8 @@ export function ProductList({
                   <IconSearch className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
+                    maxLength={MAX_SEARCH_LENGTH}
+                    onChange={(event) => onFiltersChange({ ...filters, search: event.target.value.slice(0, MAX_SEARCH_LENGTH) })}
                     placeholder={t('menu.products.searchPlaceholder')}
                     className="ps-8 max-lg:min-h-11"
                     aria-label={t('menu.products.searchAria')}
@@ -295,7 +318,7 @@ export function ProductList({
                 </div>
                 <Select
                   value={statusFilter}
-                  onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
+                  onChange={(event) => onFiltersChange({ ...filters, status: event.target.value as ListFilters['status'] })}
                   className="max-lg:[&_select]:min-h-11 sm:w-52"
                   aria-label={t('menu.products.filterStatus')}
                 >
@@ -305,7 +328,7 @@ export function ProductList({
                 </Select>
                 <Select
                   value={availabilityFilter}
-                  onChange={(event) => setAvailabilityFilter(event.target.value as AvailabilityFilter)}
+                  onChange={(event) => onFiltersChange({ ...filters, availability: event.target.value as ListFilters['availability'] })}
                   className="max-lg:[&_select]:min-h-11 sm:w-48"
                   aria-label={t('menu.products.filterAvailability')}
                 >
