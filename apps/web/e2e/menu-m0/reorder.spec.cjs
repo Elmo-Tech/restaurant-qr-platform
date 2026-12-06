@@ -14,9 +14,15 @@
  * uncertain write is reconciled even when the User has left its list, a revisited list is read again once its write
  * settled, an abandoned queued order never reaches "All products", the list stays locked until the authoritative
  * read succeeded, and a failed read is retried without repeating the write.
+ *
+ * Membership and Category order (the third `describe`): after `ORDER_MISMATCH` the recovery reflects the Products that
+ * were added to or removed from the Category (snapshot, "All products", counts) while a confirmed availability stays,
+ * and a confirmed Category order -- or the Category order the Backend answers during a recovery -- rebuilds a visible
+ * "All products" view.
  */
 const { test } = require('@playwright/test');
 const h = require('./helpers.cjs');
+const { makeProduct } = require('./stub-api.cjs');
 const { expect, pid, ID, msg } = h;
 
 test.afterEach(async () => { await h.stopStub(); });
@@ -474,5 +480,157 @@ test.describe('reorder reconciliation', () => {
     await expect.poll(() => h.rowNames(page)).toHaveLength(7);
     await expect(h.availabilitySwitch(page, 'Spicy Chicken Burger')).toHaveAttribute('aria-checked', 'false');
     expect((await h.rowNames(page)).slice(0, 4)).toEqual(BURGERS_ORIGINAL);
+  });
+});
+
+const ALL_ORIGINAL = ['Classic Burger', 'Spicy Chicken Burger', 'Veggie Burger', 'Double Smash', 'Mint Lemonade', 'Cola', 'Iced Coffee'];
+const BURGERS_CHANGED = ['Classic Burger', 'Spicy Chicken Burger', 'Double Smash', 'Fries Platter', 'Onion Rings'];
+const DRINKS = ['Mint Lemonade', 'Cola', 'Iced Coffee'];
+const endsWith = (n) => new RegExp(`${n}\\s*$`);
+
+/** Somebody else removes Veggie Burger from Burgers and adds two Products to it: the Backend's list no longer matches. */
+function changeBurgersExternally(stub) {
+  stub.state.products.splice(stub.state.products.findIndex((row) => row.id === pid(3)), 1);
+  stub.state.products.push(makeProduct({ n: 500, categoryId: ID.catBurgers, name: 'Fries Platter', price: '35.00', order: 4 }));
+  stub.state.products.push(makeProduct({ n: 501, categoryId: ID.catBurgers, name: 'Onion Rings', price: '28.00', order: 5 }));
+}
+
+test.describe('reorder membership and Category order', () => {
+  test.use({ viewport: { width: 1024, height: 900 } });
+
+  test('ORDER_MISMATCH while the User is on All products: added and removed Products reach the snapshot, the view and the counts', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    await h.categoryButton(page, 'Burgers').click();
+    await expect.poll(() => h.rowNames(page)).toHaveLength(4);
+
+    const held = stub.hold('PUT', /\/products\/order$/);
+    await page.getByRole('button', { name: down('Classic Burger') }).click();
+    await expect(page.getByTestId('reorder-saving')).toBeVisible();
+    await h.allProductsButton(page).click();
+    await expect.poll(() => h.rowNames(page)).toEqual(ALL_ORIGINAL);
+    await expect(h.allProductsButton(page)).toHaveText(endsWith(7));
+    await expect(h.categoryButton(page, 'Burgers')).toHaveText(endsWith(4));
+
+    changeBurgersExternally(stub);
+    const catalogueReadsBefore = catalogueReads(stub).length;
+    held.release(); // the Backend answers 409 ORDER_MISMATCH: the list it holds is not the one that was sent
+
+    // The Backend's actual membership of Burgers: Veggie Burger gone, two Products added -- in the view the User is
+    // looking at, in the rail's counts, and without reading the whole catalogue.
+    await expect.poll(() => h.rowNames(page)).toEqual([...BURGERS_CHANGED, ...DRINKS]);
+    await expect(h.allProductsButton(page)).toHaveText(endsWith(8));
+    await expect(h.categoryButton(page, 'Burgers')).toHaveText(endsWith(5));
+    await expect(h.categoryButton(page, 'Drinks')).toHaveText(endsWith(3));
+    expect(catalogueReads(stub).length).toBe(catalogueReadsBefore);
+    expect(orderWrites(stub)).toHaveLength(1);
+    // The failure belongs to a list that is not on screen.
+    await expect(h.alerts(page)).toHaveCount(0);
+
+    // Coming back: the same list, from the Backend, with the controls available.
+    await h.categoryButton(page, 'Burgers').click();
+    await expect.poll(() => h.rowNames(page)).toEqual(BURGERS_CHANGED);
+    await expect(page.getByRole('button', { name: down('Classic Burger') })).toBeEnabled();
+  });
+
+  test('a membership reconcile keeps an availability that was confirmed while it was on its way', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    await h.categoryButton(page, 'Burgers').click();
+    await expect.poll(() => h.rowNames(page)).toHaveLength(4);
+
+    const held = stub.hold('PUT', /\/products\/order$/);
+    await page.getByRole('button', { name: down('Classic Burger') }).click();
+    await expect(page.getByTestId('reorder-saving')).toBeVisible();
+    await h.allProductsButton(page).click();
+    await expect.poll(() => h.rowNames(page)).toEqual(ALL_ORIGINAL);
+
+    changeBurgersExternally(stub);
+    // The reconcile read is taken at once (Spicy Chicken Burger still available in it) and answered late; the
+    // whole-catalogue read that follows the availability write is parked, so only the reconcile can change the view.
+    const lateReconcile = stub.delayResponse('GET', /\/products$/, { query: BURGERS_READ });
+    const burgersReadsBefore = burgerReads(stub).length;
+    held.release();
+    await expect.poll(() => burgerReads(stub).length).toBeGreaterThan(burgersReadsBefore);
+
+    const fullRead = stub.hold('GET', /\/products$/, { query: /^$/ });
+    await h.availabilitySwitch(page, 'Spicy Chicken Burger').click();
+    await expect(h.availabilitySwitch(page, 'Spicy Chicken Burger')).toHaveAttribute('aria-checked', 'false');
+    expect(h.saved(pid(2)).availability).toBe('SOLD_OUT');
+
+    lateReconcile.release();
+    // The late answer brought the new membership; it did not put the old availability back.
+    await expect.poll(() => h.rowNames(page)).toEqual([...BURGERS_CHANGED, ...DRINKS]);
+    await expect(h.availabilitySwitch(page, 'Spicy Chicken Burger')).toHaveAttribute('aria-checked', 'false');
+    await expect(h.categoryButton(page, 'Burgers')).toHaveText(endsWith(5));
+
+    fullRead.release();
+    await expect.poll(() => h.rowNames(page)).toEqual([...BURGERS_CHANGED, ...DRINKS]);
+    await expect(h.availabilitySwitch(page, 'Spicy Chicken Burger')).toHaveAttribute('aria-checked', 'false');
+    await expect(h.alerts(page)).toHaveCount(0);
+  });
+
+  test('ORDER_MISMATCH inside the Category: the list, the counts and later navigation follow the Backend, and the wording says the list changed', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    await h.categoryButton(page, 'Burgers').click();
+    await expect.poll(() => h.rowNames(page)).toHaveLength(4);
+
+    changeBurgersExternally(stub);
+    await page.getByRole('button', { name: down('Classic Burger') }).click();
+
+    // The explanation does not claim that somebody reordered: items may have been added or removed.
+    const notice = page.getByRole('alert').filter({ hasText: msg('en', 'menu.reorder.mismatch') });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(/changed/);
+    await expect(notice).toContainText(/added, removed or reordered/);
+    await expect(notice).not.toContainText(/was reordered somewhere else/);
+    await expect.poll(() => h.rowNames(page)).toEqual(BURGERS_CHANGED);
+    await expect(h.categoryButton(page, 'Burgers')).toHaveText(endsWith(5));
+    await expect(h.allProductsButton(page)).toHaveText(endsWith(8));
+
+    // Ordinary navigation afterwards reads nothing: "All products" is served from the reconciled snapshot.
+    const requestsBefore = stub.state.calls.length;
+    await h.allProductsButton(page).click();
+    await expect.poll(() => h.rowNames(page)).toEqual([...BURGERS_CHANGED, ...DRINKS]);
+    expect(stub.state.calls.length).toBe(requestsBefore);
+  });
+
+  test('a confirmed Category reorder rebuilds the visible All products ordering', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    await expect.poll(() => h.rowNames(page)).toEqual(ALL_ORIGINAL);
+    const catalogueReadsBefore = catalogueReads(stub).length;
+
+    await page.getByRole('button', { name: msg('en', 'menu.reorder.start') }).click();
+    const held = stub.hold('PUT', /\/categories\/order$/);
+    await page.getByRole('button', { name: down('Burgers') }).click();
+    await expect(page.getByTestId('reorder-saving')).toBeVisible();
+    // Nothing is confirmed yet: the Products stay in the confirmed Category order.
+    expect(await h.rowNames(page)).toEqual(ALL_ORIGINAL);
+
+    held.release();
+    await expect.poll(() => h.rowNames(page)).toEqual([...DRINKS, 'Classic Burger', 'Spicy Chicken Burger', 'Veggie Burger', 'Double Smash']);
+    await expect(page.getByTestId('reorder-saving')).toHaveCount(0);
+    expect(catalogueReads(stub).length).toBe(catalogueReadsBefore);
+  });
+
+  test('the Category order the Backend answers during a recovery rebuilds the visible All products ordering', async ({ page, context }) => {
+    const stub = await h.openMenu(page, context);
+    await expect.poll(() => h.rowNames(page)).toEqual(ALL_ORIGINAL);
+    const catalogueReadsBefore = catalogueReads(stub).length;
+
+    await page.getByRole('button', { name: msg('en', 'menu.reorder.start') }).click();
+    stub.fail('PUT', /\/categories\/order$/, { status: 500, code: 'SERVICE_UNAVAILABLE', message: 'Temporarily unavailable', times: 1 });
+    const reload = stub.hold('GET', /\/categories$/);
+    await page.getByRole('button', { name: down('Burgers') }).click();
+    await expect(page.getByTestId('reorder-recovering')).toBeVisible();
+    // The guess is not in the view while the reload runs.
+    expect(await h.rowNames(page)).toEqual(ALL_ORIGINAL);
+
+    // Meanwhile the Backend's Category order became Drinks, Burgers (somebody else's change).
+    stub.state.categories.find((row) => row.id === ID.catDrinks).displayOrder = -1;
+    reload.release();
+
+    await expect(page.getByTestId('reorder-recovering')).toHaveCount(0);
+    await expect.poll(() => h.rowNames(page)).toEqual([...DRINKS, 'Classic Burger', 'Spicy Chicken Burger', 'Veggie Burger', 'Double Smash']);
+    expect(catalogueReads(stub).length).toBe(catalogueReadsBefore);
+    expect(stub.writes().filter((call) => /\/categories\/order$/.test(call.path))).toHaveLength(1);
   });
 });

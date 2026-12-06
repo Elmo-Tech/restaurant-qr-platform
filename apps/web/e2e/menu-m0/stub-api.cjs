@@ -359,7 +359,7 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     if (method === 'GET' && rest === '/categories') {
       if (!mayView) return denied();
       const menuId = url.searchParams.get('menuId');
-      return data(clone(state.categories.filter((row) => !menuId || row.menuId === menuId)));
+      return data(clone(state.categories.filter((row) => !menuId || row.menuId === menuId).sort((a, b) => a.displayOrder - b.displayOrder)));
     }
     if (method === 'PUT' && rest === '/categories/order') {
       if (!mayWrite) return denied();

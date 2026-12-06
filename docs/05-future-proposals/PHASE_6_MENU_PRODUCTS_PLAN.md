@@ -169,7 +169,7 @@ list at a time (the lock is taken in the same tick as the tap, in a ref, not in 
 runs is **queued** and sent as the next write when that one finishes (never as an overlapping write), a write whose
 Menu or Category the User has left is marked stale and its late answer is dropped, and every failure ends in an
 authoritative reload of the Backend's order. `ORDER_MISMATCH` (409) now has its own message in English and Arabic
-("This list was reordered somewhere else. The list was reloaded — try again."); the generic "could not save" text
+("This list changed somewhere else — items may have been added, removed or reordered. The list was reloaded — try again."); the generic "could not save" text
 stays for the other failures. The controls are disabled while the order is being saved and the list says so
 ("Saving the new order…"). The Category rail follows the same rules as the Product list.
 
@@ -185,6 +185,13 @@ stays for the other failures. The controls are disabled while the order is being
   as on screen, so no reorder is ever built on an unreconciled list. A recovery whose read fails says so ("…may not be
   accurate. Reordering is paused") and offers Retry, which reads again and **never repeats the write**. Unrelated lists
   keep working. The failure explanation ("The list was reloaded") is shown only after the reload really happened.
+- **Membership and Category order follow the Backend.** A successful recovery of a Category replaces that Category's
+  membership in the catalogue snapshot (Products added elsewhere appear, removed ones go; an existing row keeps what the
+  snapshot knows, so a confirmed availability stays, and a new row takes the answer plus whatever was confirmed since
+  the read began), so All products and the rail counts follow without a whole-catalogue read. A confirmed Category
+  reorder, and the Category order answered during a Category recovery, rebuild a visible All products view. Known
+  limit: a Product another person *moved to a different Category* cannot be told from a removed one by this read; it is
+  back with the next full read (reload / Retry).
 - **One clock for the snapshot.** Reads and confirmed edits take stamps: a full read replays the confirmed edits that
   are newer than itself, and a reconcile read is dropped when a newer full read was applied and only ever carries the
   *order* (never availability) — so a stale reconcile cannot overwrite a confirmed availability or a newer read.

@@ -289,23 +289,44 @@ export function MenuWorkspace({
     [editCatalogue],
   );
 
+  /** Runs a catalogue-related read so that confirmed edits made while it is on its way are remembered for it. */
+  const trackCatalogueRead = useCallback(async <T,>(read: () => Promise<T>): Promise<T> => {
+    catalogueReadsInFlightRef.current += 1;
+    try {
+      return await read();
+    } finally {
+      catalogueReadsInFlightRef.current -= 1;
+      if (catalogueReadsInFlightRef.current === 0) catalogueEditsRef.current = [];
+    }
+  }, []);
+
   /**
-   * The order of one Category's Products as the Backend answered it, applied to the catalogue snapshot -- the
-   * order ONLY: availability is never taken from a reorder reconcile (a confirmed availability stays). `stamp` is
-   * taken when the read started; a newer full read that was already applied wins.
+   * One Category's Products as the Backend answered them, applied to the catalogue snapshot: the Category's actual
+   * MEMBERSHIP (a Product somebody else added appears, one that was removed goes -- so the "All products" view and the
+   * rail's counts follow) and the order. An existing row keeps everything else the snapshot knows about it, so a
+   * confirmed availability is never put back by this answer; a row the snapshot did not hold yet takes the answer plus
+   * whatever was confirmed since the read was asked. `stamp` is taken when the read started: a newer full read that
+   * was already applied wins and this answer is dropped.
+   *
+   * A Product that was moved to ANOTHER Category by somebody else cannot be told from a removed one by this read, so it
+   * leaves this Category's membership and is back in the snapshot with the next full read (a reload or Retry).
    */
-  const reconcileCatalogueOrder = useCallback(
-    (rows: readonly Product[], stamp: number) => {
+  const reconcileCatalogueCategory = useCallback(
+    (categoryId: string, rows: readonly Product[], stamp: number) => {
       if (catalogueAppliedStampRef.current > stamp) return;
-      const positions = new Map(rows.map((row) => [row.id, row.displayOrder] as const));
-      editCatalogue(
-        (products) =>
-          products.map((product) => {
-            const order = positions.get(product.id);
-            return order === undefined ? product : { ...product, displayOrder: order };
-          }),
-        stamp,
-      );
+      const newer = catalogueEditsRef.current.filter((edit) => edit.stamp > stamp);
+      editCatalogue((products) => {
+        const answered = new Map(rows.map((row) => [row.id, row] as const));
+        const known = new Set(products.map((product) => product.id));
+        const kept = products
+          .filter((product) => product.categoryId !== categoryId || answered.has(product.id))
+          .map((product) => {
+            const row = answered.get(product.id);
+            return row ? { ...product, categoryId: row.categoryId, displayOrder: row.displayOrder } : product;
+          });
+        const added = rows.filter((row) => !known.has(row.id));
+        return [...kept, ...newer.reduce((current, edit) => edit.apply(current), [...added])];
+      }, stamp);
     },
     [editCatalogue],
   );
@@ -682,6 +703,8 @@ export function MenuWorkspace({
         }));
         categoriesRef.current = confirmed;
         setCategories(confirmed);
+        // "All products" lists Products in Category order: a visible view follows the confirmed order.
+        rebuildAllProducts();
       },
       readAuthoritative: async () => {
         for (let attempt = 0; attempt < RECOVERY_READ_ATTEMPTS; attempt += 1) {
@@ -691,7 +714,11 @@ export function MenuWorkspace({
             return;
           }
           const read = await loadCategories(menuId, undefined, { quiet: true });
-          if (read.status === 'applied') return;
+          if (read.status === 'applied') {
+            // The Category order the Backend answered may differ from the one "All products" was built with.
+            rebuildAllProducts();
+            return;
+          }
           if (read.status === 'failed') throw read.error;
           // superseded: a newer read took over, or the User left -- look again
         }
@@ -718,22 +745,25 @@ export function MenuWorkspace({
       },
       readAuthoritative: async () => {
         for (let attempt = 0; attempt < RECOVERY_READ_ATTEMPTS; attempt += 1) {
-          const stamp = ++catalogueStampRef.current;
-          if (selectedCategoryIdRef.current === categoryId) {
-            const read = await loadProducts(categoryId, { force: true, quiet: true });
-            if (read.status === 'applied') {
-              reconcileCatalogueOrder(read.data, stamp);
-              return;
+          const settled = await trackCatalogueRead(async () => {
+            const stamp = ++catalogueStampRef.current;
+            if (selectedCategoryIdRef.current === categoryId) {
+              const read = await loadProducts(categoryId, { force: true, quiet: true });
+              if (read.status === 'applied') {
+                reconcileCatalogueCategory(categoryId, read.data, stamp);
+                return true;
+              }
+              if (read.status === 'failed') throw read.error;
+              return false; // superseded: a newer read took over, or the User left -- look again
             }
-            if (read.status === 'failed') throw read.error;
-            continue; // superseded: a newer read took over, or the User left -- look again
-          }
-          // Not on screen (another Category, or "All products" built from the snapshot): read THIS Category, put
-          // its order into the snapshot, and rebuild the "All products" view if that is what is shown.
-          const rows = await menuApi.listProducts(restaurantId, categoryId);
-          reconcileCatalogueOrder(rows, stamp);
-          rebuildAllProducts();
-          return;
+            // Not on screen (another Category, or "All products" built from the snapshot): read THIS Category, put
+            // its membership and order into the snapshot, and rebuild the "All products" view if that is shown.
+            const rows = await menuApi.listProducts(restaurantId, categoryId);
+            reconcileCatalogueCategory(categoryId, rows, stamp);
+            rebuildAllProducts();
+            return true;
+          });
+          if (settled) return;
         }
         throw new Error('The Products could not be reconciled.');
       },
