@@ -62,3 +62,34 @@ test('subscription comparison uses one plan at a time on phones and displays bot
  assert.ok(backend.includes('currentPricing: restaurant.package ? cataloguePricing('));
  assert.ok(backend.includes('...cataloguePricing(pkg, currency, today)'));
 });
+
+test('Guest warning announcements use an explicit readable pair in both renderer colour schemes',()=>{
+ const announcement=read('app/q/[publicCode]/AnnouncementBar.tsx');
+ const css=read('app/globals.css');
+ assert.match(announcement,/WARNING: '[^']*guest-announcement-warning'/);
+ assert.ok(!announcement.includes('html[data-theme=light]'));
+ const warning=css.match(/\.guest-announcement-warning\s*\{([^}]+)\}/)?.[1] ?? '';
+ assert.match(warning,/background-color:\s*#2a2210;/);
+ assert.match(warning,/color:\s*#fff4d6;/);
+ assert.match(warning,/background-color:\s*light-dark\(#fff4d6, #2a2210\)/);
+ assert.match(warning,/color:\s*light-dark\(#493300, #fff4d6\)/);
+ const luminance=hex=>{
+  const rgb=hex.match(/\w{2}/g).map(v=>parseInt(v,16)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+  return rgb[0]*0.2126+rgb[1]*0.7152+rgb[2]*0.0722;
+ };
+ for(const [bg,fg] of [['fff4d6','493300'],['2a2210','fff4d6']]){
+  const values=[luminance(bg),luminance(fg)].sort((a,b)=>b-a);
+  assert.ok((values[0]+0.05)/(values[1]+0.05)>=4.5,'warning contrast must meet WCAG AA');
+ }
+});
+
+test('Makkboz stacks offer cards only on phones, without carousel overflow or arrows',()=>{
+ const css=read('app/q/[publicCode]/makkboz/makkboz-approved.css');
+ const strip=read('app/q/[publicCode]/OffersStrip.tsx');
+ const mobile=css.slice(css.indexOf('@media(max-width:700px){'),css.indexOf('@media(max-width:370px){'));
+ assert.match(mobile,/\[data-offers-strip\]>ul\{[^}]*flex-direction:column[^}]*margin-inline:0[^}]*padding-inline:0[^}]*overflow-x:visible[^}]*scroll-snap-type:none/);
+ assert.match(mobile,/\[data-offers-strip\] \.m-offer-navigation\{display:none\}/);
+ assert.match(mobile,/\[data-offer-card\]\{width:100%;max-width:100%;min-width:0;/);
+ assert.match(strip,/snap-x snap-mandatory[^"]*overflow-x-auto/,'the shared desktop rail is unchanged');
+ assert.match(css.slice(0,css.indexOf('@media(max-width:700px){')),/\[data-offer-card\]\{[^}]*width:430px;max-width:88vw;/);
+});
