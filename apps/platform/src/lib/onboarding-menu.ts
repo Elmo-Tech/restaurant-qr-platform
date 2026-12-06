@@ -37,7 +37,8 @@ const ENTITY_LABEL = {
 } as const satisfies Record<string, MessageKey>;
 
 const MENU_PROBLEM = new Map<string, MessageKey>([
-  ["menuDraft", "onboarding.menu.problem.menus"],
+  // Raised when the restaurant's default language is not one of its enabled languages (Customer step).
+  ["menuDraft", "onboarding.menu.problem.defaultLocale"],
   ["menus", "onboarding.menu.problem.menus"],
   ["categories", "onboarding.menu.problem.categories"],
   ["products", "onboarding.menu.problem.products"],
@@ -94,6 +95,8 @@ const ACTION_ERROR = new Map<string, MessageKey>([
   ["IMPORT_ALREADY_RUNNING", "onboarding.menu.error.running"],
   ["ONBOARDING_MENU_INCOMPLETE", "onboarding.menu.problem.menus"],
   ["ONBOARDING_MENU_PUBLISH_FAILED", "onboarding.final.menuPublishFailed"],
+  ["ONBOARDING_BRANDING_ATTACH_FAILED", "onboarding.final.brandingAttachFailed"],
+  ["ONBOARDING_MENU_IMAGE_UNAVAILABLE", "onboarding.final.menuImageUnavailable"],
   ["ONBOARDING_MENU_TARGET_NOT_EMPTY", "onboarding.final.menuTargetNotEmpty"],
   ["IMPORT_FILE_INVALID", "onboarding.menu.error.file"],
   ["IMPORT_FILE_TOO_LARGE", "onboarding.menu.error.fileSize"],

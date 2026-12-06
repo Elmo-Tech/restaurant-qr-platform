@@ -104,7 +104,7 @@ try {
   await button(page, 'New onboarding').click();
   await page.waitForURL(/\/onboarding\/[0-9a-f-]{36}$/);
   const demoId = page.url().split('/').at(-1);
-  await page.getByText('Step 1 of 5', { exact: true }).waitFor();
+  await page.getByText('Step 1 of 7', { exact: true }).waitFor();
   await stepHeading(page, 'Onboarding type').waitFor();
   await page.getByRole('radio', { name: 'Temporary demo' }).check();
   await page.getByText('Step 1 of 3', { exact: true }).waitFor();
@@ -148,7 +148,7 @@ try {
   await page.getByRole('radio', { name: 'Paying customer' }).check();
   await button(page, 'Continue').click();
   await page.getByText('Choose a package.', { exact: true }).first().waitFor();
-  assert.equal(await page.getByText('Step 1 of 5', { exact: true }).count(), 1, 'Continue stays on the incomplete mode step');
+  assert.equal(await page.getByText('Step 1 of 7', { exact: true }).count(), 1, 'Continue stays on the incomplete mode step');
   console.log('PASS mode switching: package cleared with a visible notice, REAL requires choosing it again');
 
   // ---------------------------------------------------------------- 3. AI prompt helper and AI-prepared Excel import

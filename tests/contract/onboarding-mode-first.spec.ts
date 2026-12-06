@@ -29,16 +29,21 @@ describe('onboarding mode-first step path (UI contract)', () => {
 
   it('navigates REAL / TRIAL through customer and menu, and DEMO straight to review', () => {
     expect(nextStep('REAL', 'mode')).toBe('customer');
-    expect(nextStep('TRIAL', 'customer')).toBe('menu');
+    expect(nextStep('TRIAL', 'customer')).toBe('branding');
+    expect(nextStep('REAL', 'branding')).toBe('branches');
+    expect(nextStep('REAL', 'branches')).toBe('menu');
     expect(nextStep('REAL', 'menu')).toBe('review');
     expect(nextStep('REAL', 'handoff')).toBeNull();
     expect(nextStep('DEMO', 'mode')).toBe('review');
     expect(previousStep('DEMO', 'review')).toBe('mode');
     expect(previousStep('REAL', 'review')).toBe('menu');
+    expect(previousStep('REAL', 'menu')).toBe('branches');
     expect(previousStep('REAL', 'mode')).toBeNull();
     // Switching to DEMO while on a step it does not have falls back to the mode step.
     expect(visibleStep('DEMO', 'customer')).toBe('mode');
     expect(visibleStep('DEMO', 'menu')).toBe('mode');
+    expect(visibleStep('DEMO', 'branding')).toBe('mode');
+    expect(visibleStep('DEMO', 'branches')).toBe('mode');
     expect(visibleStep('REAL', 'menu')).toBe('menu');
   });
 

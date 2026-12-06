@@ -109,7 +109,8 @@ describe('onboarding menu draft contract', () => {
     expect(
       validateOnboardingMenuDraft(validated(value), defaultLocales),
     ).toEqual([
-      `${productPath}.translations[0].name`,
+      // No usable name in any language: one problem on the entity, not one per blank entry.
+      `${productPath}.translations`,
       `${productPath}.price`,
       `${productPath}.variants[0].translations`,
       `${productPath}.modifierGroups[0].maxSelections`,
@@ -120,7 +121,7 @@ describe('onboarding menu draft contract', () => {
     ).toEqual(['menus']);
   });
 
-  it('does not allow duplicate, unsupported, or inactive translations', () => {
+  it('does not allow duplicate or unsupported translations; text in a language the restaurant does not use is ignored, never an error', () => {
     const value = draft();
     value.menus[0].translations.push(en('Duplicate locale'));
     expect(sanitizeOnboardingMenuDraft(value)).toEqual({
@@ -136,12 +137,15 @@ describe('onboarding menu draft contract', () => {
       problems: ['menus[0].translations[1].locale'],
     });
     value.menus[0].translations[1] = { locale: 'ar', name: 'قائمة' };
+    // An English-only restaurant: the Arabic text stays in the draft but is not an error (and is not published;
+    // see onboarding-menu-locales.spec.ts). Previously this blocked publication and forced enabling Arabic.
     expect(
       validateOnboardingMenuDraft(validated(value), {
         defaultLocale: 'en',
         activeLocales: ['en'],
       }),
-    ).toEqual(['menus[0].translations[1].locale']);
+    ).toEqual([]);
+    expect(validated(value).menus[0].translations).toHaveLength(2);
   });
 
   it('bounds collection size and rejects text that PostgreSQL cannot represent', () => {

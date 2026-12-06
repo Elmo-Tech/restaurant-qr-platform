@@ -282,8 +282,8 @@ jobs:
 
       - name: Lint onboarding API and Platform files
         run: |
-          npm exec --workspace=apps/api -- eslint src/platform/onboarding src/platform/platform-audit.service.ts test/onboarding-cases-http.e2e-spec.ts
-          npm exec --workspace=apps/platform -- eslint 'src/app/(console)/onboarding' src/lib/onboarding-steps.ts src/lib/onboarding-removal.ts src/lib/onboarding-menu.ts src/lib/menu-import-ai-prompt.ts src/lib/api/onboarding.ts src/components/activity.tsx
+          npm exec --workspace=apps/api -- eslint src/platform/onboarding src/platform/platform-audit.service.ts test/onboarding-cases-http.e2e-spec.ts test/onboarding-menu-writer.e2e-spec.ts test/onboarding-operations.e2e-spec.ts test/onboarding-branding.e2e-spec.ts test/onboarding-menu-workspace.e2e-spec.ts test/onboarding-v2-journey.e2e-spec.ts test/onboarding-v2-migration.e2e-spec.ts
+          npm exec --workspace=apps/platform -- eslint 'src/app/(console)/onboarding' src/lib/onboarding-steps.ts src/lib/onboarding-removal.ts src/lib/onboarding-menu.ts src/lib/menu-import-ai-prompt.ts src/lib/api/onboarding.ts src/lib/api/onboarding-menu-images.ts src/lib/onboarding-operations.ts src/lib/onboarding-menu-images.ts src/lib/onboarding-menu-workspace.ts src/lib/onboarding-menu-problems.ts src/components/activity.tsx
 
       - name: Lint Platform Console feature files (strict)
         run: >-

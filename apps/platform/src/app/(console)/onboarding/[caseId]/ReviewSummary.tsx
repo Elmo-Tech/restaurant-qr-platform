@@ -48,6 +48,27 @@ export function ReviewSummary({ data }: { data: OnboardingCase }) {
         value: config.trialDays === null ? "—" : fmt.number(config.trialDays),
       });
     }
+    if (data.operations) {
+      const { operations: ops } = data.details;
+      const decision = data.operations.ordering.decision;
+      const routing = decision?.routing;
+      const attention = (data.problems.operations ?? []).length > 0;
+      rows.push({
+        label: "onboarding.branches.summary.branches",
+        value: ops.branches.length > 0
+          ? t("onboarding.branches.summary.branchesValue", { count: fmt.number(ops.branches.length) })
+          : t("onboarding.branches.summary.branchesNone"),
+      });
+      if (routing) {
+        const disabled = decision?.switches.pickupEnabled === false && decision.switches.deliveryEnabled === false;
+        rows.push({ label: "onboarding.branches.summary.routing", value: disabled
+          ? t("onboarding.branches.summary.routing.disabled")
+          : t(`onboarding.branches.summary.routing.${routing}`) });
+      }
+      if (attention) {
+        rows.push({ label: "onboarding.branches.summary.title", value: <span className="text-danger">{t("onboarding.branches.summary.problems")}</span> });
+      }
+    }
     if (data.menuDraft) {
       const counts = menuCounts(data.menuDraft);
       rows.push({

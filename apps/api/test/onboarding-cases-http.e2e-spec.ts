@@ -13,6 +13,7 @@ import request from 'supertest';
 import sharp from 'sharp';
 import { MenuImportExtractor } from '../src/menu-import/menu-import-extractor';
 import { OnboardingMenuImportService } from '../src/platform/onboarding/onboarding-menu-import.service';
+import { OnboardingMenuImagesService } from '../src/platform/onboarding/onboarding-menu-images.service';
 import { OnboardingMenuWriterService } from '../src/platform/onboarding/onboarding-menu-writer.service';
 import { OnboardingProvisioningService } from '../src/platform/onboarding/onboarding-provisioning.service';
 import { PlatformAuditService } from '../src/platform/platform-audit.service';
@@ -22,6 +23,7 @@ import { AppModule } from './../src/app.module';
 import { PasswordHasherService } from './../src/auth/password/password-hasher.service';
 import { validationExceptionFactory } from './../src/common/http/validation-exception.factory';
 import { PrismaService } from './../src/database/prisma.service';
+import { Prisma } from './../src/generated/prisma/client';
 import { OnboardingCasesService } from './../src/platform/onboarding/onboarding-cases.service';
 import { ensureStarterRole } from './fixtures/ensure-starter-role';
 
@@ -196,7 +198,7 @@ describeSandbox('Onboarding cases API (real PostgreSQL)', () => {
     return origin ? req.set('Origin', origin) : req;
   };
   const send = (
-    method: 'patch' | 'post',
+    method: 'patch' | 'post' | 'delete',
     path: string,
     cookie: string | null,
     body: Record<string, unknown>,
@@ -1712,6 +1714,319 @@ describeSandbox('Onboarding cases API (real PostgreSQL)', () => {
       expect(await prisma.restaurant.count({ where: { name: c.name } })).toBe(
         1,
       );
+    });
+
+    describe('repairing the draft menu of a FAILED case whose tenant exists', () => {
+      /** FAILED after the tenant checkpoint and before the menu was published (the writer is interrupted once). */
+      async function failedBeforeMenu() {
+        const c = await start();
+        await review(c);
+        jest
+          .spyOn(app.get(OnboardingMenuWriterService), 'publish')
+          .mockRejectedValueOnce(new Error('Simulated interruption'));
+        const failed = await final(c);
+        expect(failed.body.data.status).toBe('FAILED');
+        const row = await remember(c);
+        c.revision = row.revision;
+        return { c, row };
+      }
+      const renamed = (name: string) => ({
+        menus: [
+          {
+            ...menu.menus[0],
+            categories: [
+              {
+                ...menu.menus[0].categories[0],
+                products: [
+                  {
+                    ...menu.menus[0].categories[0].products[0],
+                    translations: translation(name),
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      it('accepts only the draft menu, keeps FAILED, then retries to READY on the same tenant without overwriting anything', async () => {
+        const { c, row } = await failedBeforeMenu();
+        const before = {
+          restaurants: await prisma.restaurant.count({
+            where: { name: c.name },
+          }),
+          users: await prisma.user.count({
+            where: { emailNormalized: c.ownerEmail },
+          }),
+          branches: await prisma.branch.findMany({
+            where: { restaurantId: row.restaurantId! },
+            select: { id: true, name: true },
+          }),
+        };
+        const view = await get(c.path, c.cookie);
+        expect(view.body.data.menuRecoverable).toBe(true);
+
+        // Only `menuDraft` (+ images) is accepted: customer details, mode and package stay frozen.
+        for (const extra of [
+          { details: { restaurant: { name: 'Hijacked' } } },
+          { mode: 'TRIAL' },
+          { modeConfig: { packageId: null } },
+        ]) {
+          const mixed = await send('patch', c.path, c.cookie, {
+            revision: c.revision,
+            menuDraft: renamed('Mixed'),
+            ...extra,
+          });
+          expect(mixed.status).toBe(409);
+          expect(mixed.body.error.code).toBe('ONBOARDING_NOT_EDITABLE');
+        }
+        const detailsOnly = await send('patch', c.path, c.cookie, {
+          revision: c.revision,
+          details: { restaurant: { name: 'Hijacked' } },
+        });
+        expect(detailsOnly.status).toBe(409);
+        expect(
+          (
+            await prisma.onboardingCase.findUniqueOrThrow({
+              where: { id: c.id },
+            })
+          ).revision,
+        ).toBe(c.revision);
+
+        const stale = await send('patch', c.path, c.cookie, {
+          revision: c.revision - 1,
+          menuDraft: renamed('Stale'),
+        });
+        expect(stale.status).toBe(409);
+        expect(stale.body.error.code).toBe('ONBOARDING_REVISION_CONFLICT');
+
+        const repaired = await send('patch', c.path, c.cookie, {
+          revision: c.revision,
+          menuDraft: renamed('Repaired Coffee'),
+        });
+        expect(repaired.status).toBe(200);
+        expect(repaired.body.data).toMatchObject({
+          status: 'FAILED',
+          restaurantId: row.restaurantId,
+          revision: c.revision + 1,
+        });
+        c.revision = repaired.body.data.revision as number;
+
+        const retried = await final(c, true, null);
+        expect(retried.body.data).toMatchObject({
+          status: 'READY',
+          restaurantId: row.restaurantId,
+        });
+        // The same tenant, owner and branches; the repaired menu is what was published.
+        expect(await prisma.restaurant.count({ where: { name: c.name } })).toBe(
+          before.restaurants,
+        );
+        expect(
+          await prisma.user.count({ where: { emailNormalized: c.ownerEmail } }),
+        ).toBe(before.users);
+        expect(
+          await prisma.branch.findMany({
+            where: { restaurantId: row.restaurantId! },
+            select: { id: true, name: true },
+          }),
+        ).toEqual(before.branches);
+        const product = await prisma.productTranslation.findFirstOrThrow({
+          where: { product: { restaurantId: row.restaurantId! } },
+        });
+        expect(product.name).toBe('Repaired Coffee');
+        expect(
+          await prisma.menu.count({
+            where: { restaurantId: row.restaurantId! },
+          }),
+        ).toBe(1);
+      });
+
+      it('lets exactly one of a concurrent repair and retry win on the same revision, never publishing a half-edited draft', async () => {
+        const { c, row } = await failedBeforeMenu();
+        const [patched, retried] = await Promise.all([
+          send('patch', c.path, c.cookie, {
+            revision: c.revision,
+            menuDraft: renamed('Race Coffee'),
+          }),
+          final(c, true, null),
+        ]);
+        const final_ = await prisma.onboardingCase.findUniqueOrThrow({
+          where: { id: c.id },
+        });
+        const product = await prisma.productTranslation.findMany({
+          where: { product: { restaurantId: row.restaurantId! } },
+        });
+        if (patched.status === 200) {
+          // The repair won: the retry was fenced out by the new revision and published nothing.
+          expect(retried.status).toBe(409);
+          expect(final_.status).toBe('FAILED');
+          expect(product).toHaveLength(0);
+        } else {
+          // The retry won: the case is no longer repairable and the original draft was published.
+          expect(patched.status).toBe(409);
+          expect(retried.body.data.status).toBe('READY');
+          expect(product.map((entry) => entry.name)).toEqual(['Coffee']);
+        }
+        expect(
+          await prisma.menu.count({
+            where: { restaurantId: row.restaurantId! },
+          }),
+        ).toBe(patched.status === 200 ? 0 : 1);
+      });
+
+      it('refuses every edit before the tenant exists, after publication, without auth or CSRF', async () => {
+        // Never provisioned (the provisioning step failed): no tenant yet, so the normal rules apply.
+        const early = await start();
+        await review(early);
+        const audit = app.get(PlatformAuditService);
+        const original = audit.record.bind(audit);
+        const checkpoint = jest
+          .spyOn(audit, 'record')
+          .mockImplementation(async (event, db) => {
+            if (event.action === 'onboarding.restaurant_provisioned')
+              throw new Error('Simulated checkpoint failure');
+            await original(event, db);
+          });
+        try {
+          const failed = await final(early);
+          expect(failed.body.data.status).toBe('FAILED');
+          early.revision = failed.body.data.revision as number;
+        } finally {
+          checkpoint.mockRestore();
+        }
+        expect(
+          (await get(early.path, early.cookie)).body.data.menuRecoverable,
+        ).toBe(false);
+        expect(
+          (
+            await send('patch', early.path, early.cookie, {
+              revision: early.revision,
+              menuDraft: renamed('Too early'),
+            })
+          ).status,
+        ).toBe(409);
+
+        // Published and READY: nothing is editable any more.
+        const done = await start();
+        await review(done);
+        expect((await final(done)).body.data.status).toBe('READY');
+        const ready = await remember(done);
+        expect(
+          (await get(done.path, done.cookie)).body.data.menuRecoverable,
+        ).toBe(false);
+        expect(
+          (
+            await send('patch', done.path, done.cookie, {
+              revision: ready.revision,
+              menuDraft: renamed('After publish'),
+            })
+          ).status,
+        ).toBe(409);
+
+        // Auth and CSRF still apply on the repair path.
+        const { c } = await failedBeforeMenu();
+        const body = { revision: c.revision, menuDraft: renamed('No auth') };
+        expect((await send('patch', c.path, null, body)).status).toBe(401);
+        expect(
+          (
+            await send(
+              'patch',
+              c.path,
+              c.cookie,
+              body,
+              'https://foreign.example.test',
+            )
+          ).status,
+        ).toBe(403);
+      });
+
+      it('does not extend or bypass an expired import: it is refused, discarded explicitly, then replaced by a manual menu', async () => {
+        const { c, row } = await failedBeforeMenu();
+        // The import expired (and its content was swept) after the tenant was created.
+        await prisma.onboardingCase.update({
+          where: { id: c.id },
+          data: {
+            menuProvenance: 'IMPORTED',
+            menuDraft: Prisma.DbNull,
+            importExpiresAt: new Date(Date.now() - 60_000),
+            importReviewed: false,
+          },
+        });
+        const stale = (
+          await prisma.onboardingCase.findUniqueOrThrow({ where: { id: c.id } })
+        ).revision;
+        c.revision = stale;
+        const refused = await send('patch', c.path, c.cookie, {
+          revision: c.revision,
+          menuDraft: renamed('Expired'),
+        });
+        expect(refused.status).toBe(422);
+        expect(refused.body.error.problems).toContain(
+          'ONBOARDING_IMPORT_EXPIRED',
+        );
+        const retryBlocked = await final(c, true, null);
+        expect(retryBlocked.status).toBe(422);
+
+        // An explicit discard (no grant, no attempt used) keeps FAILED and leaves the case manual.
+        const discarded = await send(
+          'delete',
+          `${c.path}/menu-import`,
+          c.cookie,
+          {
+            revision: c.revision,
+          },
+        );
+        expect(discarded.status).toBe(200);
+        expect(discarded.body.data).toMatchObject({
+          status: 'FAILED',
+          menuProvenance: 'MANUAL',
+          restaurantId: row.restaurantId,
+        });
+        expect(discarded.body.data.importAttempts).toBe(row.importAttempts);
+        c.revision = discarded.body.data.revision as number;
+
+        const manual = await send('patch', c.path, c.cookie, {
+          revision: c.revision,
+          menuDraft: renamed('Manual Coffee'),
+        });
+        expect(manual.status).toBe(200);
+        expect(manual.body.data.status).toBe('FAILED');
+        c.revision = manual.body.data.revision as number;
+        const retried = await final(c, true, null);
+        expect(retried.body.data).toMatchObject({
+          status: 'READY',
+          restaurantId: row.restaurantId,
+        });
+        expect(
+          await prisma.menu.count({
+            where: { restaurantId: row.restaurantId! },
+          }),
+        ).toBe(1);
+      });
+    });
+
+    it('marks failed after committed menu image promotion fails and retries without duplicate menus', async () => {
+      const c = await start();
+      await review(c);
+      jest
+        .spyOn(app.get(OnboardingMenuImagesService), 'finalizePublished')
+        .mockRejectedValueOnce(new Error('simulated storage failure'));
+      const failed = await final(c);
+      const row = await remember(c);
+      expect(failed.body.data).toMatchObject({
+        status: 'FAILED',
+        lastErrorCode: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+      });
+      expect(row.menuPublishedAt).not.toBeNull();
+      expect(
+        await prisma.menu.count({ where: { restaurantId: row.restaurantId! } }),
+      ).toBe(1);
+      c.revision = row.revision;
+      const retried = await final(c, true, null);
+      expect(retried.body.data.status).toBe('READY');
+      expect(
+        await prisma.menu.count({ where: { restaurantId: row.restaurantId! } }),
+      ).toBe(1);
     });
 
     it('reuses a committed trial after sync failure and verifies the actual public menu', async () => {

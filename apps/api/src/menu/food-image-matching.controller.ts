@@ -1,9 +1,9 @@
 import {
-  Body, Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put,
+  Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put,
   Req, UseGuards, BadRequestException,
 } from '@nestjs/common';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString,
   IsUUID, Matches, MaxLength, Min,
 } from 'class-validator';
 import { AuthGuard } from '../auth/guard/auth.guard';
@@ -14,6 +14,9 @@ import { AllBranchesRequiredGuard } from '../auth/guard/all-branches-required.gu
 import type { RestaurantAuthorizedRequest } from '../auth/guard/restaurant-authorized-request';
 import { PERMISSIONS } from '../auth/permission/permission';
 import { RequirePermission } from '../auth/permission/require-permission.decorator';
+import { Type } from 'class-transformer';
+import { IsDefined, ValidateNested } from 'class-validator';
+import { FoodImagePickerDto } from './food-image-picker.dto';
 import { FoodImageMatchingService } from './food-image-matching.service';
 
 class SuggestImageDto {
@@ -39,6 +42,13 @@ class SuggestImageDto {
   categoryId?: string;
 }
 
+class EditorPickerDto extends SuggestImageDto {
+  @IsDefined()
+  @ValidateNested()
+  @Type(() => FoodImagePickerDto)
+  picker!: FoodImagePickerDto;
+}
+
 class AssignImageDto {
   @IsUUID()
   imageId!: string;
@@ -50,6 +60,10 @@ class AssignImageDto {
   @IsString()
   @Matches(/^[a-f0-9]{64}$/)
   contextKey!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  manual?: boolean;
 
   // Compare only, never persisted or used as assignment authority.
   @IsOptional()
@@ -74,6 +88,19 @@ export class FoodImageMatchingController {
     }, dto.categoryId) };
   }
 
+  @Get('picker-options')
+  async options() {
+    return { data: await this.matching.pickerOptions() };
+  }
+
+  @Post('picker')
+  @HttpCode(HttpStatus.OK)
+  async picker(@Body() dto: EditorPickerDto, @Req() req: RestaurantAuthorizedRequest) {
+    return { data: await this.matching.pickerForEditor(req.restaurantAccess.restaurantId, {
+      kind: dto.kind, names: dto.names, descriptions: dto.descriptions,
+    }, dto.categoryId, dto.picker) };
+  }
+
   @Put(':kind/:entityId')
   @HttpCode(HttpStatus.OK)
   async assign(
@@ -92,6 +119,7 @@ export class FoodImageMatchingController {
       imageId: dto.imageId,
       expectedRevision: dto.expectedRevision,
       contextKey: dto.contextKey,
+      manual: dto.manual,
       expectedCurrentImageAssetPath: dto.expectedCurrentImageAssetPath,
     }) };
   }

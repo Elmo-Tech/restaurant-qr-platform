@@ -2,6 +2,8 @@
 
 **Status:** A1/A2 draft workflow and A3 REAL/TRIAL provisioning are implemented. A4 (DEMO and handoff) remains deferred. The Product Owner decisions are recorded in DEC-076. Product workflow: `docs/01-domain/ONBOARDING_WORKFLOW_SPEC.md`.
 
+> **Onboarding V2 (this PR):** the step path, branding, branches / operations, ordering configuration, menu workspace, language rules and the FAILED-menu repair path are described in [ONBOARDING_V2_OVERVIEW.md](ONBOARDING_V2_OVERVIEW.md). Wherever this document says the REAL / TRIAL path is `mode, customer, menu, review, handoff`, read `mode, customer, branding, branches, menu, review, handoff` (branding and branches optional).
+
 Code: `apps/api/src/platform/onboarding/` (`onboarding-details.ts` sanitizer + step validation,
 `onboarding-transitions.ts` state machine, `onboarding-cases.service.ts`, `onboarding-cases.controller.ts`).
 Console: `apps/platform/src/app/(console)/onboarding/`, client `apps/platform/src/lib/api/onboarding.ts`.

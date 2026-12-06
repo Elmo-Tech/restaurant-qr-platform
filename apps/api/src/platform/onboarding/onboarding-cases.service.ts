@@ -32,6 +32,9 @@ import {
 import {
   EDITABLE_STATUSES,
   TERMINAL_STATUSES,
+  canRecoverBranding,
+  canRecoverMenu,
+  canRecoverPublishedMenuImages,
   canTransition,
   decideRemoval,
   decideSubmit,
@@ -44,7 +47,22 @@ import {
   type RemovalImpact,
   type RemovalRefusal,
 } from './onboarding-transitions';
-import { menuProblemsForCase, readCaseMenu } from './onboarding-menu-state';
+import {
+  menuProblemsForCase,
+  onboardingLocales,
+  readCaseMenu,
+} from './onboarding-menu-state';
+import {
+  describeMenuLanguages,
+  type MenuLanguageNotes,
+} from './onboarding-menu-locales';
+import {
+  OnboardingOperationsService,
+  type OperationsView,
+} from './onboarding-operations.service';
+import type { OperationsProblem } from './onboarding-operations';
+import { OnboardingMenuImagesService } from './onboarding-menu-images.service';
+import { assignDraftKeys } from './onboarding-menu-workspace';
 import { PlatformLeadsService } from '../leads/platform-leads.service';
 import {
   OnboardingHandoffLinksService,
@@ -54,6 +72,8 @@ import {
   sanitizeOnboardingMenuDraft,
   type OnboardingMenuDraft,
 } from './onboarding-menu';
+import { discardCaseAssets, loadBrandingView } from './onboarding-branding-db';
+import type { BrandingProblem, BrandingView } from './onboarding-branding';
 
 export interface AdminRef {
   id: string;
@@ -100,8 +120,27 @@ export interface OnboardingCaseView {
     customer: CustomerProblem[];
     mode: ModeProblem[];
     menu: string[];
+    /** Onboarding V2 branches / ordering step; present only when something is wrong (never for a DEMO). */
+    operations?: OperationsProblem[];
   };
+  /** Onboarding V2: ordering preview and branch limits (null for a DEMO). */
+  operations: OperationsView | null;
+  /** Staged logo / cover facts (never a path). Additive; see onboarding-branding.ts. */
+  branding: BrandingView;
+  /** Non-blocking: an uploaded logo / cover expired before the restaurant was created (never gates anything). */
+  brandingWarnings: BrandingProblem[];
   menuDraft: OnboardingMenuDraft | null;
+  /** Non-blocking: languages in the draft the restaurant does not use, and default names filled as written. */
+  menuLanguageNotes: MenuLanguageNotes | null;
+  /**
+   * FAILED after the tenant was created but before the menu was published: the draft menu (and its images) may be
+   * repaired, then provisioning retried. Nothing else about the case is editable.
+   */
+  menuRecoverable: boolean;
+  /** FAILED after the tenant exists because a logo / cover could not be attached: only those images are repairable. */
+  brandingRecoverable: boolean;
+  /** FAILED after the menu was committed because a staged image could not be made public: replace or omit it. */
+  menuImagesRecoverable: boolean;
   menuProvenance: 'MANUAL' | 'IMPORTED' | 'LEGACY';
   importExpiresAt: string | null;
   importReviewed: boolean;
@@ -201,6 +240,7 @@ export type CaseOutcome<T> =
         customer: CustomerProblem[];
         mode: ModeProblem[];
         menu?: string[];
+        operations?: OperationsProblem[];
       };
     };
 
@@ -233,6 +273,8 @@ export interface CasePatch {
   details?: unknown;
   modeConfig?: unknown;
   menuDraft?: unknown;
+  /** Draft-local keys whose existing image the operator explicitly confirmed to replace. */
+  confirmImageReplacements?: string[];
   mode?: OnboardingModeKey | null;
 }
 
@@ -344,6 +386,8 @@ export class OnboardingCasesService {
     private readonly trialSettings: PlatformTrialSettingsService,
     private readonly links: OnboardingHandoffLinksService,
     private readonly leads: PlatformLeadsService,
+    private readonly operations: OnboardingOperationsService,
+    private readonly menuImages: OnboardingMenuImagesService,
   ) {}
 
   async list(input: {
@@ -522,12 +566,21 @@ export class OnboardingCasesService {
     if (row.revision !== patch.revision) {
       return { outcome: 'revisionConflict', currentRevision: row.revision };
     }
-    if (!isEditable(row.status))
+    const recoveringMenu = canRecoverMenu(row);
+    if (
+      !isEditable(row.status) &&
+      (!recoveringMenu ||
+        patch.menuDraft === undefined ||
+        patch.details !== undefined ||
+        patch.modeConfig !== undefined ||
+        patch.mode !== undefined)
+    )
       return { outcome: 'notEditable', status: row.status };
 
     let details = readDetails(row.details);
     let modeConfig = readModeConfig(row.modeConfig);
     let menuDraft = row.menuDraft;
+    let keyedDraft: OnboardingMenuDraft | null = null;
     const menuEdited = patch.menuDraft !== undefined;
     const problems: string[] = [];
     if (patch.details !== undefined) {
@@ -552,11 +605,13 @@ export class OnboardingCasesService {
         };
       }
       const result = sanitizeOnboardingMenuDraft(patch.menuDraft);
-      if (result.ok) menuDraft = result.value;
-      else problems.push(...result.problems);
+      // Stable draft-local identities are stored from the first save on.
+      if (result.ok) {
+        keyedDraft = assignDraftKeys(result.value);
+        menuDraft = keyedDraft;
+      } else problems.push(...result.problems);
     }
     if (problems.length > 0) return { outcome: 'invalidInput', problems };
-
     const mode = patch.mode === undefined ? row.mode : patch.mode;
     // Choosing a trial prefills the global default length (DEC-056). The default package is only shown as a
     // recommendation and a mode change clears the package unless this PATCH supplies one (PO 2026-11-22).
@@ -592,12 +647,38 @@ export class OnboardingCasesService {
       row.mode !== 'DEMO' &&
       !!row.importGrantId &&
       !row.importGrantRevokedAt;
+    let expiredAtCommit = false;
     const written = await this.prisma.$transaction(async (tx) => {
+      if (recoveringMenu) {
+        await tx.$queryRaw`SELECT id FROM onboarding_cases WHERE id = ${id}::uuid FOR UPDATE`;
+        const current = await tx.onboardingCase.findUnique({ where: { id } });
+        const [{ now }] = await tx.$queryRaw<
+          { now: Date }[]
+        >`SELECT clock_timestamp() AS now`;
+        if (
+          current?.revision === patch.revision &&
+          canRecoverMenu(current) &&
+          current.importExpiresAt &&
+          current.importExpiresAt <= now
+        ) {
+          expiredAtCommit = true;
+          return { count: 0 };
+        }
+      }
       const result = await tx.onboardingCase.updateMany({
         where: {
           id,
           revision: patch.revision,
-          status: { in: [...EDITABLE_STATUSES] },
+          ...(recoveringMenu
+            ? {
+                status: 'FAILED' as const,
+                mode: { in: ['REAL' as const, 'TRIAL' as const] },
+                restaurantId: { not: null },
+                restaurantProvisionedAt: { not: null },
+                menuPublishedAt: null,
+                archivedAt: null,
+              }
+            : { status: { in: [...EDITABLE_STATUSES] } }),
         },
         data: {
           ...(revokeForDemo
@@ -606,22 +687,38 @@ export class OnboardingCasesService {
                 importGrantRevokedBy: admin.adminId,
               }
             : {}),
-          details: json(details),
-          modeConfig: json(modeConfig),
-          mode,
-          status: statusAfterEdit(row.status),
+          ...(!recoveringMenu
+            ? {
+                details: json(details),
+                modeConfig: json(modeConfig),
+                mode,
+                status: statusAfterEdit(row.status),
+                ...searchColumns(details),
+                packageId: evaluation.pkg?.id ?? null,
+              }
+            : {}),
           completedSteps:
             mode !== 'DEMO' && menu.length === 0
               ? [...evaluation.completedSteps, 'menu']
               : evaluation.completedSteps,
           ...(menuEdited ? { menuDraft: menuDraft ?? Prisma.DbNull } : {}),
           ...(reviewInvalidated ? { importReviewed: false } : {}),
-          ...searchColumns(details),
-          packageId: evaluation.pkg?.id ?? null,
           updatedByAdminId: admin.adminId,
           revision: { increment: 1 },
         },
       });
+      if (result.count === 1 && menuEdited && keyedDraft) {
+        // The guarded update holds the case lock shared by image deletion and cleanup.
+        // Rejecting a reference rolls back both the draft and expiry changes.
+        const saved = sanitizeOnboardingMenuDraft(row.menuDraft);
+        await this.menuImages.checkDraft(
+          tx,
+          id,
+          keyedDraft,
+          saved.ok ? saved.value : null,
+          patch.confirmImageReplacements ?? [],
+        );
+      }
       if (result.count === 1 && revokeForDemo) {
         await this.audit.record(
           {
@@ -634,6 +731,15 @@ export class OnboardingCasesService {
       }
       return result;
     });
+    if (expiredAtCommit)
+      return {
+        outcome: 'incomplete',
+        problems: {
+          customer: [],
+          mode: [],
+          menu: ['ONBOARDING_IMPORT_EXPIRED'],
+        },
+      };
     if (written.count !== 1) return this.writeRefused(id, patch.revision);
     return this.get(id);
   }
@@ -666,6 +772,22 @@ export class OnboardingCasesService {
             outcome: 'incomplete',
             problems: { customer: evaluation.customer, mode: evaluation.mode },
           };
+    }
+    // Prepared branches / ordering choices that are wrong are refused here too (an empty draft never blocks).
+    const prepared = await this.operations.assess(
+      row.mode,
+      readModeConfig(row.modeConfig),
+      details,
+    );
+    if (prepared.problems.length > 0) {
+      return {
+        outcome: 'incomplete',
+        problems: {
+          customer: evaluation.customer,
+          mode: evaluation.mode,
+          operations: prepared.problems,
+        },
+      };
     }
     // The package was ACTIVE when evaluated; the guarded write re-checks it in the same statement, so a package
     // archived between the evaluation and this write cannot slip through (A-D3, PO 2026-11-22).
@@ -773,6 +895,7 @@ export class OnboardingCasesService {
             revision: { increment: 1 },
           },
         });
+        await discardCaseAssets(tx, id, 'CASE_DELIVERED');
         await this.audit.record(
           {
             admin,
@@ -886,6 +1009,9 @@ export class OnboardingCasesService {
       data: cancelledFields(admin.adminId, new Date()),
     });
     if (written.count !== 1) return this.writeRefused(id, revision);
+    await discardCaseAssets(this.prisma, id, 'CASE_CANCELLED', {
+      swallow: true,
+    });
     await this.audit.record({
       admin,
       action: 'onboarding.cancelled',
@@ -971,6 +1097,7 @@ export class OnboardingCasesService {
           });
           if (written.count !== 1)
             return { outcome: 'invalidTransition', status: row.status };
+          await discardCaseAssets(tx, id, 'CASE_CANCELLED');
           await this.audit.record(
             {
               admin,
@@ -1246,14 +1373,30 @@ export class OnboardingCasesService {
     return { ...steps, pkg, settings };
   }
 
+  private languageNotes(
+    row: CaseRow,
+    details: OnboardingDetails,
+  ): MenuLanguageNotes | null {
+    const draft = readCaseMenu(row);
+    return draft
+      ? describeMenuLanguages(draft, onboardingLocales(details))
+      : null;
+  }
+
   private async toView(row: CaseRow): Promise<OnboardingCaseView> {
     const details = readDetails(row.details);
     const modeConfig = readModeConfig(row.modeConfig);
     const evaluation = await this.evaluate(row.mode, modeConfig, details);
     const menu = menuProblemsForCase(row, details);
+    const prepared = await this.operations.assess(
+      row.mode,
+      modeConfig,
+      details,
+    );
     const ready = row.status === 'READY' || row.status === 'DELIVERED';
     const demoHistory = this.demoHistoryOf(row);
     const demoExpiresAt = row.demo?.demoExpiresAt ?? null;
+    const branding = await loadBrandingView(this.prisma, row);
     return {
       id: row.id,
       status: row.status,
@@ -1268,8 +1411,26 @@ export class OnboardingCasesService {
           : []),
         ...handoffSteps(row.status),
       ],
-      problems: { customer: evaluation.customer, mode: evaluation.mode, menu },
-      menuDraft: readCaseMenu(row),
+      problems: {
+        customer: evaluation.customer,
+        mode: evaluation.mode,
+        menu,
+        // Additive: absent while nothing is wrong, so every pre-V2 reader / assertion sees the shape it always saw.
+        ...(prepared.problems.length > 0
+          ? { operations: prepared.problems }
+          : {}),
+      },
+      operations: prepared.view,
+      branding: branding.view,
+      brandingWarnings: branding.problems,
+      menuDraft: (() => {
+        const draft = readCaseMenu(row);
+        return draft ? assignDraftKeys(draft) : null;
+      })(),
+      menuLanguageNotes: this.languageNotes(row, details),
+      menuRecoverable: canRecoverMenu(row),
+      brandingRecoverable: canRecoverBranding(row),
+      menuImagesRecoverable: canRecoverPublishedMenuImages(row),
       menuProvenance:
         row.menuProvenance === 'IMPORTED'
           ? 'IMPORTED'

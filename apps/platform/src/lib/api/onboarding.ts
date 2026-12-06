@@ -1,7 +1,9 @@
 import { platformFetch } from "./client";
+import { PLATFORM_API } from "./config";
 import { ApiError } from "./errors";
 import type { LeadKind, LeadStatus } from "./leads";
 import type { RemovalImpact, RemovalSummary } from "../onboarding-removal";
+import type { BrandingKind } from "../onboarding-branding";
 import type { OnboardingStep } from "../onboarding-steps";
 
 export { ONBOARDING_STEPS, stepsForMode, type OnboardingStep } from "../onboarding-steps";
@@ -100,6 +102,80 @@ export interface OnboardingDetails {
   restaurant: RestaurantDraft;
   owner: OwnerDraft;
   acquisition: AcquisitionDraft | null;
+  /** Onboarding V2: additional branches and operational settings (the primary branch stays in `restaurant`). */
+  operations: OperationsDraft;
+}
+
+/** Opening hours as the Staff hours form submits them: HH:MM strings per weekday (0 = Sunday … 6 = Saturday). */
+export interface OperationsHours {
+  mode: "ALWAYS_OPEN" | "SCHEDULE";
+  days: { day: number; intervals: { opens: string; closes: string }[] }[];
+}
+export interface OperationsBranch {
+  /** Client-generated stable id of the draft row. */
+  key: string;
+  name: string | null;
+  address: string | null;
+  phone: string | null;
+  /** null = the restaurant timezone. */
+  timezone: string | null;
+  /** null = always open. */
+  hours: OperationsHours | null;
+}
+export interface OperationsOrdering {
+  destination: "DASHBOARD" | "WHATSAPP" | null;
+  pickupEnabled: boolean | null;
+  deliveryEnabled: boolean | null;
+  tableOrderingEnabled: boolean | null;
+}
+export interface OperationsDraft {
+  branches: OperationsBranch[];
+  primaryHours: OperationsHours | null;
+  ordering: OperationsOrdering;
+}
+/** A PATCH of `details.operations`: branches / primaryHours are replaced as a whole, ordering is merged. */
+export interface OperationsPatch {
+  branches?: OperationsBranch[];
+  primaryHours?: OperationsHours | null;
+  ordering?: Partial<OperationsOrdering>;
+}
+
+export type OperationsProblemCode =
+  | "OPS_BRANCH_LIMIT_EXCEEDED"
+  | "OPS_BRANCH_NAME_INVALID"
+  | "OPS_BRANCH_ADDRESS_TOO_LONG"
+  | "OPS_BRANCH_PHONE_INVALID"
+  | "OPS_BRANCH_TIMEZONE_INVALID"
+  | "OPS_BRANCH_HOURS_INVALID"
+  | "OPS_BRANCH_HOURS_SCHEDULE_EMPTY"
+  | "OPS_PRIMARY_HOURS_INVALID"
+  | "OPS_PRIMARY_HOURS_SCHEDULE_EMPTY"
+  | "OPS_WHATSAPP_NUMBER_REQUIRED";
+export interface OperationsProblem {
+  code: OperationsProblemCode;
+  /** The draft row's `key` for a per-branch problem. */
+  branch?: string;
+}
+
+/** The server's ordering decision for the chosen package (authoritative; the console only displays it). */
+export interface OrderingDecision {
+  entitlements: { dashboard: boolean; whatsapp: boolean; table: boolean };
+  whatsappNumber: "VALID" | "MISSING" | "INVALID";
+  routing: "DASHBOARD" | "WHATSAPP" | "NONE";
+  choiceAvailable: boolean;
+  whatsappChoiceBlocked: boolean;
+  switches: {
+    whatsappOrderingEnabled: boolean;
+    pickupEnabled: boolean | null;
+    deliveryEnabled: boolean | null;
+    tableOrderingEnabled: boolean | null;
+  };
+  effective: { whatsapp: boolean; dashboardOrders: boolean; pickup: boolean; delivery: boolean; table: boolean };
+  warnings: ("WHATSAPP_NUMBER_MISSING" | "WHATSAPP_NUMBER_INVALID" | "NO_ORDER_DESTINATION")[];
+}
+export interface OperationsView {
+  limits: { maxAdditionalBranches: number; source: "PLATFORM_CAP" };
+  ordering: { state: "READY" | "PACKAGE_REQUIRED" | "PACKAGE_NOT_AVAILABLE"; decision: OrderingDecision | null };
 }
 
 export interface ModeConfig {
@@ -152,17 +228,28 @@ export interface MenuModifierGroupDraft {
   options: MenuChoiceDraft[];
 }
 
+/** A reference to an image, never a path: a staged upload of this case, or an approved food-library image at a revision. */
+export type MenuImageRef =
+  | { source: "STAGED"; imageId: string }
+  | { source: "LIBRARY"; imageId: string; revision: number };
+
 export interface MenuProductDraft extends MenuChoiceDraft {
+  /** Draft-local identity: optional when writing, always present when read (the server derives it for older drafts). */
+  key?: string;
+  image?: MenuImageRef | null;
   variants: MenuChoiceDraft[];
   modifierGroups: MenuModifierGroupDraft[];
 }
 
 export interface MenuCategoryDraft {
+  key?: string;
+  image?: MenuImageRef | null;
   translations: MenuTranslation[];
   products: MenuProductDraft[];
 }
 
 export interface MenuDraft {
+  key?: string;
   translations: MenuTranslation[];
   categories: MenuCategoryDraft[];
 }
@@ -181,6 +268,21 @@ export interface OnboardingDemoHistory {
   purged: boolean;
 }
 
+export interface OnboardingBrandingAsset {
+  present: boolean;
+  contentType: string | null;
+  bytes: number | null;
+  width: number | null;
+  height: number | null;
+  stagedAt: string | null;
+  expiresAt: string | null;
+  attached: boolean;
+  /** The staged image expired before it was attached: upload it again or continue without it. */
+  expired: boolean;
+}
+export type OnboardingBranding = Record<BrandingKind, OnboardingBrandingAsset>;
+export type BrandingWarning = "ONBOARDING_BRANDING_LOGO_EXPIRED" | "ONBOARDING_BRANDING_COVER_EXPIRED";
+
 export interface OnboardingHandoff {
   guestMenuUrl: string;
   staffLoginUrl: string;
@@ -194,8 +296,22 @@ export interface OnboardingCase {
   details: OnboardingDetails;
   modeConfig: ModeConfig;
   completedSteps: OnboardingStep[];
-  problems: { customer: CustomerProblem[]; mode: ModeProblem[]; menu: string[] };
+  problems: { customer: CustomerProblem[]; mode: ModeProblem[]; menu: string[]; operations?: OperationsProblem[] };
+  /** Onboarding V2: ordering preview and branch limits; null for a DEMO. */
+  operations?: OperationsView | null;
+  /** Staged logo / cover facts (never a path). */
+  branding: OnboardingBranding;
+  /** Non-blocking: an uploaded logo / cover expired before the restaurant was created. */
+  brandingWarnings: BrandingWarning[];
   menuDraft: OnboardingMenuDraft | null;
+  /** Non-blocking language notes for the draft (null when there is no draft). */
+  menuLanguageNotes: { ignoredLocales: string[]; missingDefaultCount: number } | null;
+  /** FAILED after the tenant exists but before the menu was published: only the draft menu may be repaired. */
+  menuRecoverable: boolean;
+  /** FAILED after the tenant exists because a logo / cover is unavailable: only those images may be replaced / omitted. */
+  brandingRecoverable: boolean;
+  /** FAILED after the menu was committed because a staged image is unavailable: replace or omit it, then retry. */
+  menuImagesRecoverable: boolean;
   menuProvenance: "MANUAL" | "IMPORTED" | "LEGACY";
   importExpiresAt: string | null;
   importReviewed: boolean;
@@ -300,10 +416,13 @@ export interface OnboardingPatch {
     restaurant?: Partial<RestaurantDraft>;
     owner?: Partial<OwnerDraft>;
     acquisition?: AcquisitionDraft | null;
+    operations?: OperationsPatch;
   };
   modeConfig?: Partial<ModeConfig>;
   mode?: OnboardingMode | null;
   menuDraft?: OnboardingMenuDraft;
+  /** Draft keys whose existing image the operator explicitly confirmed replacing in this save. */
+  confirmImageReplacements?: string[];
 }
 
 export const updateOnboardingCase = (id: string, patch: OnboardingPatch) =>
@@ -375,3 +494,20 @@ export const finishOnboardingCase = (id: string, route: "provision" | "retry", b
 
 export const deliverOnboardingCase = (id: string, revision: number) =>
   platformFetch<{ data: OnboardingCase }>(`${path(id)}/deliver`, { method: "POST", body: { revision } }).then((r) => r.data);
+
+export function uploadOnboardingBranding(id: string, revision: number, kind: BrandingKind, file: File) {
+  const body = new FormData();
+  body.append("revision", String(revision));
+  body.append("image", file);
+  return platformFetch<{ data: OnboardingCase }>(`${path(id)}/branding/${kind}`, { method: "POST", body }).then((r) => r.data);
+}
+
+export const removeOnboardingBranding = (id: string, revision: number, kind: BrandingKind) =>
+  platformFetch<{ data: OnboardingCase }>(`${path(id)}/branding/${kind}`, { method: "DELETE", body: { revision } }).then((r) => r.data);
+
+/** The staged image bytes for the console preview: authenticated (session cookie), private, never a public URL. */
+export async function fetchOnboardingBrandingPreview(id: string, kind: BrandingKind): Promise<Blob> {
+  const response = await fetch(`${PLATFORM_API}${path(id)}/branding/${kind}/preview`, { credentials: "include", cache: "no-store" });
+  if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
+  return response.blob();
+}

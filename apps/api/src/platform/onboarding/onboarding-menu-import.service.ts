@@ -39,13 +39,16 @@ import {
   type OnboardingCaseView,
 } from './onboarding-cases.service';
 import { isUuid, readDetails, readModeConfig } from './onboarding-details';
-import { menuContentProblems } from './onboarding-menu-state';
+import {
+  menuContentProblems,
+  onboardingLocales,
+} from './onboarding-menu-state';
 import {
   sanitizeOnboardingMenuDraft,
   type OnboardingMenuDraft,
 } from './onboarding-menu';
 import { onboardingError } from './onboarding-provisioning.service';
-import { isEditable } from './onboarding-transitions';
+import { canRecoverMenu, isEditable } from './onboarding-transitions';
 
 const MAX_ATTEMPTS = 3;
 const LEASE_MS = 10 * 60_000;
@@ -58,6 +61,11 @@ export function extractionToMenu(
   menuName: string,
   defaultLocale: string,
 ): OnboardingMenuDraft {
+  /**
+   * Every language the file was read in is kept (lossless); which of them the restaurant uses is decided when the
+   * draft is validated and published (`onboarding-menu-locales.ts`), so a later change of the restaurant's
+   * languages never needs a new import. Never silently relabel text as another language.
+   */
   function translations(
     names: Record<string, string>,
     descriptions: Record<string, string> = {},
@@ -98,6 +106,14 @@ export function extractionToMenu(
       },
     ],
   };
+}
+
+/** A restaurant that works in one language tells the reader which one; it never forbids the others in the file. */
+export function languageHintFor(locales: {
+  activeLocales: readonly string[];
+}): 'ar' | 'en' | 'auto' {
+  const [only, ...rest] = locales.activeLocales;
+  return rest.length === 0 && (only === 'ar' || only === 'en') ? only : 'auto';
 }
 
 async function inspectImage(buffer: Buffer, mime: string) {
@@ -284,7 +300,7 @@ export class OnboardingMenuImportService
           currentRevision: row.revision,
         } as const;
       if (
-        !isEditable(row.status) ||
+        (!isEditable(row.status) && !canRecoverMenu(row)) ||
         (row.mode !== 'REAL' && row.mode !== 'TRIAL')
       )
         return { outcome: 'notEditable', status: row.status } as const;
@@ -402,7 +418,7 @@ export class OnboardingMenuImportService
           providerOutcomeUnknown = true;
           extracted = await this.extractor.extract({
             files: inspected.files,
-            languageHint: 'auto',
+            languageHint: languageHintFor(onboardingLocales(lease.details)),
           });
           providerOutcomeUnknown = false;
         }
@@ -441,7 +457,13 @@ export class OnboardingMenuImportService
           { now: Date }[]
         >`SELECT clock_timestamp() AS now`;
         const current = await tx.onboardingCase.findUnique({ where: { id } });
-        if (!current || current.importGrantId !== lease.grantId) return false;
+        if (
+          !current ||
+          current.importGrantId !== lease.grantId ||
+          (!isEditable(current.status) && !canRecoverMenu(current)) ||
+          (current.mode !== 'REAL' && current.mode !== 'TRIAL')
+        )
+          return false;
         requireImportGrant(current, now);
         const changed = await tx.onboardingCase.updateMany({
           where: {
@@ -451,7 +473,15 @@ export class OnboardingMenuImportService
             importGrantId: lease.grantId,
             importGrantRevokedAt: null,
             importGrantExpiresAt: { gt: new Date() },
-            status: { in: ['DRAFT', 'READY_FOR_REVIEW'] },
+            status: current.status,
+            ...(canRecoverMenu(current)
+              ? {
+                  restaurantId: { not: null },
+                  restaurantProvisionedAt: { not: null },
+                  menuPublishedAt: null,
+                  archivedAt: null,
+                }
+              : {}),
             AND: [
               { importLeaseUntil: lease.until },
               { importLeaseUntil: { gt: now } },
@@ -465,7 +495,7 @@ export class OnboardingMenuImportService
             importReviewed: false,
             importLeaseUntil: null,
             importLeaseId: null,
-            status: 'DRAFT',
+            status: canRecoverMenu(current) ? 'FAILED' : 'DRAFT',
             completedSteps: (current?.completedSteps ?? []).filter(
               (step) => step !== 'menu',
             ),
@@ -523,7 +553,7 @@ export class OnboardingMenuImportService
         if (row.revision !== revision)
           return { outcome: 'revisionConflict', currentRevision: row.revision };
         if (
-          !isEditable(row.status) ||
+          (!isEditable(row.status) && !canRecoverMenu(row)) ||
           (row.mode !== 'REAL' && row.mode !== 'TRIAL') ||
           row.menuPublishedAt
         )
@@ -545,7 +575,7 @@ export class OnboardingMenuImportService
           data: {
             importExpiresAt: expiresAt,
             importReviewed: false,
-            status: 'DRAFT',
+            status: canRecoverMenu(row) ? 'FAILED' : 'DRAFT',
             completedSteps: row.completedSteps.filter(
               (step) => step !== 'menu',
             ),
@@ -585,7 +615,9 @@ export class OnboardingMenuImportService
         if (!row) return { outcome: 'notFound' };
         if (row.revision !== revision)
           return { outcome: 'revisionConflict', currentRevision: row.revision };
-        if (!isEditable(row.status))
+        // A failed case whose tenant exists but whose menu was never published may still repair its draft.
+        const recovering = canRecoverMenu(row);
+        if (!isEditable(row.status) && !recovering)
           return { outcome: 'notEditable', status: row.status };
         if (!row.importExpiresAt && row.menuProvenance === 'MANUAL')
           return { outcome: 'invalidTransition', status: row.status };
@@ -637,7 +669,7 @@ export class OnboardingMenuImportService
                   importExpiresAt: null,
                   importLeaseUntil: null,
                   importLeaseId: null,
-                  status: 'DRAFT' as const,
+                  status: recovering ? ('FAILED' as const) : ('DRAFT' as const),
                 }
               : {}),
             importReviewed: !discard,

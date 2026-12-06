@@ -1,11 +1,12 @@
 'use client';
 
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { ImageSuggestionsState } from '../../lib/menu/use-image-suggestions';
 import { resolveAssetUrl } from '../../lib/media/asset-url';
 import { useStaffI18n } from '../../lib/i18n/client';
 import { Alert } from '../ui/Alert';
 import { Button } from '../ui/Button';
+import { FoodImagePicker } from './FoodImagePicker';
 import { IconImage } from '../staff/icons';
 
 export interface ImageFieldProps {
@@ -50,6 +51,7 @@ export function ImageField({
   hasSavedImage = false,
 }: ImageFieldProps) {
   const { t } = useStaffI18n();
+  const [pickerOpen, setPickerOpen] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const previewClass =
     previewShape === 'wide' ? 'h-24 w-full max-w-[16rem] sm:h-28' : 'h-20 w-20';
@@ -74,6 +76,13 @@ export function ImageField({
         )}
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap gap-2">
+            {suggestions ? (
+              <Button type="button" variant="secondary" className="px-3 py-1.5 text-xs"
+                disabled={isBusy || suggestions.busy || !suggestions.canSuggest}
+                onClick={() => setPickerOpen(suggestions.pickerKey)}>
+                {t('menu.picker.more')}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="secondary"
@@ -81,7 +90,7 @@ export function ImageField({
               disabled={isBusy}
               onClick={() => inputRef.current?.click()}
             >
-              {isBusy ? t('menu.image.uploading') : selectLabel}
+              {isBusy ? t('menu.image.uploading') : suggestions && !imageUrl ? t('menu.picker.upload') : selectLabel}
             </Button>
             {suggestions ? (
               <Button
@@ -144,6 +153,15 @@ export function ImageField({
           <span>{t(suggestions.stale ? 'menu.image.selectionStale' : hasSavedImage ? 'menu.image.replaceOnSave' : 'menu.image.applyOnSave')}</span>
           <Button type="button" variant="secondary" className="px-2 py-1 text-xs" disabled={isBusy} onClick={suggestions.clearChoice}>{t('menu.image.cancelChoice')}</Button>
         </div>
+      ) : null}
+      {suggestions && pickerOpen === suggestions.pickerKey ? (
+        <FoodImagePicker
+          source={suggestions.pickerSource}
+          title={suggestions.pickerSource.editor.names[0] ?? ''}
+          onClose={() => setPickerOpen(null)}
+          onChoose={(choice) => { suggestions.chooseManual(choice); setPickerOpen(null); }}
+          onUpload={(file) => { setPickerOpen(null); onSelectFile(file); }}
+        />
       ) : null}
       <input
         ref={inputRef}

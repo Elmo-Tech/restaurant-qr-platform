@@ -14,10 +14,12 @@ import {
   grantOnboardingImport,
   importOnboardingMenu,
   recoverLegacyOnboardingMenu,
+  removeOnboardingBranding,
   revokeOnboardingImport,
   reviewOnboardingMenu,
   submitOnboardingForReview,
   updateOnboardingCase,
+  uploadOnboardingBranding,
   type AcquisitionDraft,
   type CustomerProblem,
   type ModeConfig,
@@ -27,6 +29,7 @@ import {
   type OnboardingMode,
   type OnboardingPatch,
   type OnboardingStep,
+  type OperationsPatch,
   type OwnerDraft,
   type RestaurantDraft,
 } from "@/lib/api/onboarding";
@@ -39,16 +42,23 @@ import {
   canSubmitForReview,
   firstOpenStep as firstOpenStepOf,
   nextStep,
+  OPTIONAL_STEPS,
   previousStep,
   stepsForMode,
   visibleStep,
 } from "@/lib/onboarding-steps";
+import { applyOperationsPatch, mergeOperationsPatch } from "@/lib/onboarding-operations";
 import { cn } from "@/lib/utils";
 import { OnboardingStatusBadge } from "../shared";
 import { CustomerStep, type CustomerField } from "./CustomerStep";
 import { DuplicatesPanel } from "./DuplicatesPanel";
 import { FinalProvisioning } from "./FinalProvisioning";
 import { HandoffStep } from "./HandoffStep";
+import { BrandingStep } from "./BrandingStep";
+import { MenuImageRecovery } from "./MenuImageRecovery";
+import { BranchesStep } from "./BranchesStep";
+import { menuSaveErrorKey, menuSaveProblems } from "@/lib/onboarding-menu-images";
+import { resolveUnavailableMenuImage } from "@/lib/api/onboarding-menu-images";
 import { MenuProblems, MenuStep } from "./MenuStep";
 import { ModeStep } from "./ModeStep";
 import { ReviewSummary } from "./ReviewSummary";
@@ -63,6 +73,9 @@ interface Pending {
   mode?: OnboardingMode | null;
   modeConfig: Partial<ModeConfig>;
   menuDraft?: OnboardingMenuDraft;
+  operations?: OperationsPatch;
+  /** Draft keys whose existing image the operator confirmed replacing (sent with `menuDraft`). */
+  confirmImageReplacements?: string[];
 }
 const emptyPending = (): Pending => ({ restaurant: {}, owner: {}, modeConfig: {} });
 const hasPending = (p: Pending) =>
@@ -71,6 +84,7 @@ const hasPending = (p: Pending) =>
   p.acquisition !== undefined ||
   p.mode !== undefined ||
   p.menuDraft !== undefined ||
+  p.operations !== undefined ||
   Object.keys(p.modeConfig).length > 0;
 /** `later` wins over `earlier` (a failed save is put back under the edits made meanwhile). */
 const mergePending = (earlier: Pending, later: Pending): Pending => ({
@@ -80,6 +94,8 @@ const mergePending = (earlier: Pending, later: Pending): Pending => ({
   mode: later.mode !== undefined ? later.mode : earlier.mode,
   modeConfig: { ...earlier.modeConfig, ...later.modeConfig },
   menuDraft: later.menuDraft ?? earlier.menuDraft,
+  operations: mergeOperationsPatch(earlier.operations, later.operations),
+  confirmImageReplacements: [...new Set([...(earlier.confirmImageReplacements ?? []), ...(later.confirmImageReplacements ?? [])])],
 });
 
 /** Which field each step-1 problem belongs to. */
@@ -135,6 +151,8 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<MessageKey | null>(null);
+  /** Draft paths the last refused save named; the menu workspace marks those items until the next edit. */
+  const [saveProblems, setSaveProblems] = useState<string[]>([]);
   const [conflict, setConflict] = useState(false);
   const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
   const [showAll, setShowAll] = useState<ReadonlySet<OnboardingStep>>(new Set());
@@ -258,10 +276,12 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
       if (Object.keys(patch.restaurant).length > 0) details.restaurant = patch.restaurant;
       if (Object.keys(patch.owner).length > 0) details.owner = patch.owner;
       if (patch.acquisition !== undefined) details.acquisition = patch.acquisition;
+      if (patch.operations !== undefined) details.operations = patch.operations;
       if (Object.keys(details).length > 0) body.details = details;
       if (patch.mode !== undefined) body.mode = patch.mode;
       if (Object.keys(patch.modeConfig).length > 0) body.modeConfig = patch.modeConfig;
       if (patch.menuDraft !== undefined) body.menuDraft = patch.menuDraft;
+      if (patch.menuDraft !== undefined && patch.confirmImageReplacements?.length) body.confirmImageReplacements = patch.confirmImageReplacements.slice(0, 100);
       let ok = false;
       try {
         const saved = await updateOnboardingCase(caseId, body);
@@ -279,9 +299,11 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
         }
         setSavedAt(saved.updatedAt);
         setSaveError(null);
+        setSaveProblems([]);
       } catch (caught) {
         pendingRef.current = mergePending(patch, pendingRef.current);
         setSaveState("error");
+        setSaveProblems(menuSaveProblems(caught));
         if (caught instanceof ApiError && caught.code === "ONBOARDING_REVISION_CONFLICT") {
           conflictRef.current = true;
           setConflict(true);
@@ -290,6 +312,8 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
           setSaveError("onboarding.save.notEditable");
         } else if (caught instanceof ApiError && caught.problems.includes("ONBOARDING_IMPORT_EXPIRED")) {
           setSaveError("onboarding.menu.error.expired");
+        } else if (menuSaveErrorKey(caught)) {
+          setSaveError(menuSaveErrorKey(caught));
         } else if (caught instanceof ApiError && caught.code === "ONBOARDING_INPUT_INVALID") {
           setSaveError("onboarding.save.invalid");
         } else {
@@ -355,6 +379,16 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
     markPending("acquisition");
     schedule();
   };
+  const onOperations = (patch: OperationsPatch) => {
+    setForm((current) =>
+      current
+        ? { ...current, details: { ...current.details, operations: applyOperationsPatch(current.details.operations, patch) } }
+        : current,
+    );
+    pendingRef.current = { ...pendingRef.current, operations: mergeOperationsPatch(pendingRef.current.operations, patch) };
+    markPending("operations");
+    schedule();
+  };
   const onMode = (mode: OnboardingMode) => {
     // A mode change clears the package (PO decision 2026-11-22): the server does the same unless the PATCH
     // supplies one, so a package picked for the previous mode is dropped from the unsaved edits too.
@@ -372,9 +406,14 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
     markPending("mode");
     schedule();
   };
-  const onMenu = (menuDraft: OnboardingMenuDraft) => {
+  const onMenu = (menuDraft: OnboardingMenuDraft, confirmImageReplacements?: string[]) => {
     setForm((current) => current ? { ...current, menuDraft } : current);
-    pendingRef.current = { ...pendingRef.current, menuDraft };
+    setSaveProblems((current) => (current.length ? [] : current));
+    pendingRef.current = {
+      ...pendingRef.current,
+      menuDraft,
+      ...(confirmImageReplacements?.length ? { confirmImageReplacements: [...new Set([...(pendingRef.current.confirmImageReplacements ?? []), ...confirmImageReplacements])] } : {}),
+    };
     markPending("menu");
     schedule();
   };
@@ -411,7 +450,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
   /** Actions consume the revision only after any queued edits have been saved. */
   async function runAction(
     request: (revision: number) => Promise<OnboardingCase>,
-    kind: "submit" | "cancel" | "menu" | "grant" | "recover" | "final" | "deliver",
+    kind: "submit" | "cancel" | "menu" | "branding" | "grant" | "recover" | "final" | "deliver",
     pendingMenu: "normal" | "discard" | "preserve" = "normal",
   ): Promise<boolean> {
     if (!data || loadBusy || actionRef.current || conflictRef.current) return false;
@@ -484,13 +523,15 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
       } else if (code === "ONBOARDING_INCOMPLETE" && kind === "menu") {
         setActionError(caught instanceof ApiError && caught.problems.includes("ONBOARDING_IMPORT_EXPIRED")
           ? "onboarding.menu.error.expired" : "onboarding.menu.error.review");
+      } else if (kind === "branding" && caught instanceof ApiError && caught.status < 500) {
+        // The branding card shows its own specific message (type / size / dimensions / locked).
       } else {
         setActionError(kind === "recover" && code === "ONBOARDING_INVALID_TRANSITION"
           ? "onboarding.menu.recoverUnavailable"
           : kind === "deliver" && code === "ONBOARDING_INVALID_TRANSITION"
             ? "onboarding.handoff.deliveryChanged" : failure.key);
       }
-      if (kind === "menu" || kind === "grant" || kind === "recover" || kind === "final" || kind === "deliver" || code === "ONBOARDING_INCOMPLETE") {
+      if (kind === "menu" || kind === "branding" || kind === "grant" || kind === "recover" || kind === "final" || kind === "deliver" || code === "ONBOARDING_INCOMPLETE") {
         // A lost response can still have committed; reconciliations only read the case, never replay a mutation.
         try {
           const fresh = await getOnboardingCase(caseId);
@@ -568,6 +609,8 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
     Boolean(data.demoHistory.removedAt) && data.deliveredAt === null;
   const canCancel = (editable || data.status === "FAILED" || purgedUndeliveredDemo) && !conflict;
   const locked = !editable || conflict || actionBusy;
+  // Branding stays open for a FAILED case whose logo / cover could not be attached (replace or omit, then retry).
+  const brandingLocked = (!editable && !data.brandingRecoverable) || conflict || actionBusy;
   const unsaved = saveState === "dirty" || saveState === "saving" || saveState === "error";
   const importExpired = Boolean(expiresAt && expiredAt === expiresAt) ||
     data.problems.menu.includes("ONBOARDING_IMPORT_EXPIRED") || saveError === "onboarding.menu.error.expired";
@@ -584,15 +627,18 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
   // The path follows the mode being edited: mode → customer → menu → review → handoff, or mode → review → handoff.
   const path = stepsForMode(form.mode);
   const current = visibleStep(form.mode, step);
-  const stepState = (s: OnboardingStep): "complete" | "incomplete" | "locked" => {
+  const stepState = (s: OnboardingStep): "complete" | "incomplete" | "locked" | "optional" => {
     if (s === "handoff" && !isHandoffStepOpen(data)) return "locked";
     if (s === "menu" && (pendingFields.has("menu") || importExpired)) return "incomplete";
     // Until the edited mode is saved, the server's completion belongs to the previous mode.
     if (s === "mode" && pendingFields.has("mode")) return "incomplete";
-    return data.completedSteps.includes(s) ? "complete" : "incomplete";
+    if (data.completedSteps.includes(s)) return "complete";
+    // Branding and branches / operations are optional preparation steps: they never block review or provisioning.
+    return OPTIONAL_STEPS.includes(s) ? "optional" : "incomplete";
   };
-  const completedCount = path.filter((s) => stepState(s) === "complete").length;
-  const requiredSteps = path.length;
+  const requiredPath = path.filter((s) => !OPTIONAL_STEPS.includes(s));
+  const completedCount = requiredPath.filter((s) => stepState(s) === "complete").length;
+  const requiredSteps = requiredPath.length;
   const canSubmit = data.mode === form.mode && canSubmitForReview(data);
   const stepIndex = path.indexOf(current);
   const previous = previousStep(form.mode, current);
@@ -755,10 +801,26 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
               }}
             />
           ) : null}
+          {current === "branding" ? (
+            <BrandingStep data={data} disabled={brandingLocked} busy={actionBusy}
+              onUpload={(kind, file, onError) => runAction((revision) => uploadOnboardingBranding(caseId, revision, kind, file).catch((caught: unknown) => { onError(caught); throw caught; }), "branding")}
+              onRemove={(kind, onError) => runAction((revision) => removeOnboardingBranding(caseId, revision, kind).catch((caught: unknown) => { onError(caught); throw caught; }), "branding")} />
+          ) : null}
+          {current === "branches" ? (
+            <BranchesStep data={data} disabled={locked} operations={form.details.operations}
+              restaurant={form.details.restaurant} problems={pendingFields.has("operations") ? [] : (data.problems.operations ?? [])}
+              pending={pendingFields.has("operations") || saveState === "saving"} onOperations={onOperations}
+              onOpenCustomerStep={() => goTo("customer")} onOpenModeStep={() => goTo("mode")} />
+          ) : null}
+          {current === "menu" && data.menuRecoverable ? <Alert tone="warning">{t("onboarding.menuRecovery.verifyVolume")}</Alert> : null}
+          {current === "menu" && data.menuImagesRecoverable ? (
+            <MenuImageRecovery data={data} busy={actionBusy || conflict}
+              onResolve={(imageId, decision, onError) => runAction((revision) => resolveUnavailableMenuImage(caseId, imageId, revision, decision).catch((caught: unknown) => { onError(caught); throw caught; }), "menu")} />
+          ) : null}
           {current === "menu" ? (
-            <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={!editable || conflict}
+            <MenuStep data={data} restaurant={form.details.restaurant} draft={form.menuDraft} disabled={(!editable && !data.menuRecoverable) || conflict}
               grantDisabled={conflict || !['REAL', 'TRIAL'].includes(data.mode ?? '') || !['DRAFT', 'READY_FOR_REVIEW', 'FAILED', 'PROVISIONING', 'MENU_SETUP'].includes(data.status)}
-              dirty={pendingFields.has("menu")} busy={actionBusy} saving={saveState === "saving"} expired={importExpired} onChange={onMenu}
+              dirty={pendingFields.has("menu")} busy={actionBusy} saving={saveState === "saving"} expired={importExpired} onChange={onMenu} saveProblems={saveProblems}
               onImport={(files) => runAction((revision) => importOnboardingMenu(caseId, revision, files), "menu", importExpired ? "discard" : "normal")}
               onReview={() => void runAction((revision) => reviewOnboardingMenu(caseId, revision), "menu")}
               onDiscard={() => runAction((revision) => discardOnboardingImport(caseId, revision), "menu", importExpired ? "discard" : "normal")}
@@ -776,7 +838,7 @@ export function OnboardingWizard({ caseId }: { caseId: string }) {
                   <ul className="space-y-2 text-sm">
                     {path.filter((s) => s !== "review" && s !== "handoff").map((s) => (
                       <li key={s} className="flex flex-wrap items-center gap-2">
-                        <Badge tone={stepState(s) === "complete" ? "success" : "warning"} dot>
+                        <Badge tone={stepState(s) === "complete" ? "success" : stepState(s) === "optional" ? "neutral" : "warning"} dot>
                           {t(`onboarding.stepState.${stepState(s)}`)}
                         </Badge>
                         <button type="button" disabled={actionBusy} className="text-primary-text hover:underline" onClick={() => goTo(s)}>

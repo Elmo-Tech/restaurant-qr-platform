@@ -7,6 +7,11 @@ import { createProductPublicId } from '../../menu/product-public-id';
 import { PlatformAuditService } from '../platform-audit.service';
 import type { PlatformAdminPrincipal } from '../platform-auth.service';
 import { isUuid } from './onboarding-details';
+import { OnboardingMenuImagesService } from './onboarding-menu-images.service';
+import {
+  describeMenuLanguages,
+  resolveTranslations,
+} from './onboarding-menu-locales';
 import {
   sanitizeOnboardingMenuDraft,
   validateOnboardingMenuDraft,
@@ -20,6 +25,7 @@ type PublishRefusalCode =
   | 'ONBOARDING_RESTAURANT_NOT_ELIGIBLE'
   | 'PACKAGE_NOT_AVAILABLE'
   | 'ONBOARDING_MENU_INCOMPLETE'
+  | 'ONBOARDING_MENU_IMAGE_UNAVAILABLE'
   | 'ONBOARDING_IMPORT_EXPIRED'
   | 'ONBOARDING_IMPORT_REVIEW_REQUIRED'
   | 'ONBOARDING_IMPORT_GRANT_REQUIRED'
@@ -28,7 +34,12 @@ type PublishRefusalCode =
 
 export type OnboardingMenuPublishResult =
   | { outcome: 'published' | 'alreadyPublished' }
-  | { outcome: 'refused'; code: PublishRefusalCode; problems?: string[] };
+  | {
+      outcome: 'refused';
+      code: PublishRefusalCode;
+      problems?: string[];
+      checkpointRevision?: number;
+    };
 
 function refuse(
   code: PublishRefusalCode,
@@ -43,6 +54,7 @@ export class OnboardingMenuWriterService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: PlatformAuditService,
+    private readonly images: OnboardingMenuImagesService,
   ) {}
 
   async publish(
@@ -54,6 +66,27 @@ export class OnboardingMenuWriterService {
       return refuse('ONBOARDING_PROVISIONING_KEY_CONFLICT');
     }
 
+    const checkpoint: { revision?: number } = {};
+    const result = await this.publishLocked(admin, input, checkpoint);
+    if (result.outcome === 'refused') return result;
+    try {
+      // Never expose staged bytes before the menu transaction has committed.
+      await this.images.finalizePublished(input.caseId);
+      return result;
+    } catch {
+      return {
+        outcome: 'refused',
+        code: 'ONBOARDING_MENU_IMAGE_UNAVAILABLE',
+        checkpointRevision: checkpoint.revision,
+      };
+    }
+  }
+
+  private publishLocked(
+    admin: PlatformAdminPrincipal,
+    input: { caseId: string; provisioningKey: string },
+    checkpoint: { revision?: number },
+  ): Promise<OnboardingMenuPublishResult> {
     // This lock belongs to the writer transaction, never to the orchestrating caller.
     return this.prisma.$transaction(
       async (tx) => {
@@ -68,6 +101,7 @@ export class OnboardingMenuWriterService {
             provisioningKey: true,
             status: true,
             mode: true,
+            revision: true,
             restaurantId: true,
             restaurantProvisionedAt: true,
             packageId: true,
@@ -117,7 +151,10 @@ export class OnboardingMenuWriterService {
         });
         if (!restaurant || restaurant.isDemo)
           return refuse('ONBOARDING_RESTAURANT_NOT_ELIGIBLE');
-        if (row.menuPublishedAt) return { outcome: 'alreadyPublished' };
+        if (row.menuPublishedAt) {
+          checkpoint.revision = row.revision;
+          return { outcome: 'alreadyPublished' };
+        }
         if (restaurant.status !== 'ACTIVE')
           return refuse('ONBOARDING_RESTAURANT_NOT_ELIGIBLE');
 
@@ -160,17 +197,37 @@ export class OnboardingMenuWriterService {
         if (await tx.menu.count({ where: { restaurantId } })) {
           return refuse('ONBOARDING_MENU_TARGET_NOT_EMPTY');
         }
-        // Recheck after lock waits and validation, immediately before the writes start.
-        if (expiresAt !== undefined && expiresAt <= Date.now()) {
-          return refuse('ONBOARDING_IMPORT_EXPIRED');
+        const menuLocales = {
+          defaultLocale: restaurant.defaultLocale,
+          activeLocales: locales.map(({ locale }) => locale),
+        };
+        const images = await this.images.resolveForPublish(
+          tx,
+          row.id,
+          draft.value,
+        );
+        if (!images.ok)
+          return refuse('ONBOARDING_MENU_IMAGE_UNAVAILABLE', images.problems);
+        const tenantPaths = this.images.pathsForPublish(images.staged);
+        // Image resolution can wait; recheck time-sensitive import gates under the case lock.
+        if (row.menuProvenance !== 'MANUAL') {
+          if (expiresAt === undefined || expiresAt <= Date.now())
+            return refuse('ONBOARDING_IMPORT_EXPIRED');
+          if (importGrantStatus(row) !== 'ACTIVE')
+            return refuse('ONBOARDING_IMPORT_GRANT_REQUIRED');
         }
-        if (
-          row.menuProvenance !== 'MANUAL' &&
-          importGrantStatus(row) !== 'ACTIVE'
-        )
-          return refuse('ONBOARDING_IMPORT_GRANT_REQUIRED');
-        const counts = await this.insertMenuGraph(tx, restaurant, draft.value);
-        await tx.onboardingCase.update({
+        const counts = await this.insertMenuGraph(
+          tx,
+          restaurant,
+          draft.value,
+          menuLocales,
+          {
+            staged: tenantPaths,
+            library: images.library,
+          },
+        );
+        const languages = describeMenuLanguages(draft.value, menuLocales);
+        const publishedCase = await tx.onboardingCase.update({
           where: { id: row.id },
           data: {
             menuPublishedAt: new Date(),
@@ -178,6 +235,7 @@ export class OnboardingMenuWriterService {
             updatedByAdminId: admin.adminId,
           },
         });
+        checkpoint.revision = publishedCase.revision;
         await this.audit.record(
           {
             admin,
@@ -187,13 +245,17 @@ export class OnboardingMenuWriterService {
               caseId: row.id,
               imported: expiresAt !== undefined,
               ...counts,
+              // Text in languages the restaurant does not use is not published; reported, never enabled.
+              ...(languages.ignoredLocales.length
+                ? { ignoredLocales: languages.ignoredLocales }
+                : {}),
             },
           },
           tx,
         );
         return { outcome: 'published' };
       },
-      { timeout: 15_000 },
+      { timeout: 45_000 },
     );
   }
 
@@ -201,8 +263,33 @@ export class OnboardingMenuWriterService {
     tx: Prisma.TransactionClient,
     restaurant: { id: string; defaultLocale: string },
     draft: OnboardingMenuDraft,
+    menuLocales: { defaultLocale: string; activeLocales: readonly string[] },
+    images: {
+      staged: Map<string, string>;
+      library: Map<string, { assetPath: string; revision: number }>;
+    },
   ) {
     const restaurantId = restaurant.id;
+    const published = <T extends { locale: string; name: string }>(
+      entries: readonly T[],
+    ) => resolveTranslations(entries, menuLocales).entries;
+    const libraryProducts = new Map<
+      string,
+      { assetPath: string; revision: number; ids: string[] }
+    >();
+    const libraryCategories = new Map<
+      string,
+      { assetPath: string; revision: number; ids: string[] }
+    >();
+    const useLibrary = (
+      groups: typeof libraryProducts,
+      library: { assetPath: string; revision: number },
+      id: string,
+    ) => {
+      const group = groups.get(library.assetPath) ?? { ...library, ids: [] };
+      group.ids.push(id);
+      groups.set(library.assetPath, group);
+    };
     const menus: Prisma.MenuCreateManyInput[] = [];
     const menuTranslations: Prisma.MenuTranslationCreateManyInput[] = [];
     const categories: Prisma.CategoryCreateManyInput[] = [];
@@ -223,7 +310,7 @@ export class OnboardingMenuWriterService {
     // Assign fresh IDs server-side. Every FK points to an entity in this graph for this case's Restaurant.
     draft.menus.forEach((menu, menuOrder) => {
       const menuId = randomUUID();
-      const nameInternal = menu.translations.find(
+      const nameInternal = published(menu.translations).find(
         ({ locale }) => locale === restaurant.defaultLocale,
       )?.name;
       if (!nameInternal) throw new Error('Validated menu has no default name');
@@ -236,32 +323,45 @@ export class OnboardingMenuWriterService {
         isPrimary: menuOrder === 0,
       });
       menuTranslations.push(
-        ...menu.translations.map(({ locale, name, description }) => ({
-          menuId,
-          locale,
-          name,
-          description,
-        })),
+        ...published(menu.translations).map(
+          ({ locale, name, description }) => ({
+            menuId,
+            locale,
+            name,
+            description,
+          }),
+        ),
       );
       menu.categories.forEach((category, categoryOrder) => {
         const categoryId = randomUUID();
+        const categorySlot = `menus[${menuOrder}].categories[${categoryOrder}]`;
+        const categoryLibrary = images.library.get(categorySlot);
+        if (categoryLibrary)
+          useLibrary(libraryCategories, categoryLibrary, categoryId);
         categories.push({
           id: categoryId,
           restaurantId,
           menuId,
           status: 'ACTIVE',
           displayOrder: categoryOrder,
+          imageAssetPath: images.staged.get(categorySlot),
         });
         categoryTranslations.push(
-          ...category.translations.map(({ locale, name, description }) => ({
-            categoryId,
-            locale,
-            name,
-            description,
-          })),
+          ...published(category.translations).map(
+            ({ locale, name, description }) => ({
+              categoryId,
+              locale,
+              name,
+              description,
+            }),
+          ),
         );
         category.products.forEach((product, productOrder) => {
           const productId = randomUUID();
+          const productSlot = `menus[${menuOrder}].categories[${categoryOrder}].products[${productOrder}]`;
+          const productLibrary = images.library.get(productSlot);
+          if (productLibrary)
+            useLibrary(libraryProducts, productLibrary, productId);
           // DEC-041: basePrice represents the cheapest ACTIVE size, not an adjustment or a nominal base price.
           const sizes = product.variants.map(
             (size) => new Prisma.Decimal(size.price),
@@ -281,14 +381,17 @@ export class OnboardingMenuWriterService {
             displayOrder: productOrder,
             allowCustomerNotes: false,
             featured: false,
+            primaryImageAssetPath: images.staged.get(productSlot),
           });
           productTranslations.push(
-            ...product.translations.map(({ locale, name, description }) => ({
-              productId,
-              locale,
-              name,
-              description,
-            })),
+            ...published(product.translations).map(
+              ({ locale, name, description }) => ({
+                productId,
+                locale,
+                name,
+                description,
+              }),
+            ),
           );
           product.variants.forEach((variant, variantOrder) => {
             const productVariantId = randomUUID();
@@ -302,7 +405,7 @@ export class OnboardingMenuWriterService {
               isDefault: false,
             });
             variantTranslations.push(
-              ...variant.translations.map(({ locale, name }) => ({
+              ...published(variant.translations).map(({ locale, name }) => ({
                 productVariantId,
                 locale,
                 name,
@@ -321,12 +424,14 @@ export class OnboardingMenuWriterService {
               maximumSelections: group.maxSelections,
             });
             groupTranslations.push(
-              ...group.translations.map(({ locale, name, description }) => ({
-                modifierGroupId,
-                locale,
-                name,
-                helperText: description,
-              })),
+              ...published(group.translations).map(
+                ({ locale, name, description }) => ({
+                  modifierGroupId,
+                  locale,
+                  name,
+                  helperText: description,
+                }),
+              ),
             );
             group.options.forEach((option, optionOrder) => {
               const modifierOptionId = randomUUID();
@@ -340,7 +445,7 @@ export class OnboardingMenuWriterService {
                 priceIsOverridden: false,
               });
               optionTranslations.push(
-                ...option.translations.map(({ locale, name }) => ({
+                ...published(option.translations).map(({ locale, name }) => ({
                   modifierOptionId,
                   locale,
                   name,
@@ -358,6 +463,22 @@ export class OnboardingMenuWriterService {
     await tx.category.createMany({ data: categories });
     await tx.categoryTranslation.createMany({ data: categoryTranslations });
     await tx.product.createMany({ data: products });
+    // The shared-path guard authorizes exactly one library path:revision per transaction setting, so each
+    // distinct library image is assigned in its own statement (after its owner row was share-locked above).
+    for (const group of libraryCategories.values()) {
+      await this.authorizeLibraryPath(tx, group);
+      await tx.category.updateMany({
+        where: { id: { in: group.ids }, restaurantId },
+        data: { imageAssetPath: group.assetPath },
+      });
+    }
+    for (const group of libraryProducts.values()) {
+      await this.authorizeLibraryPath(tx, group);
+      await tx.product.updateMany({
+        where: { id: { in: group.ids }, restaurantId },
+        data: { primaryImageAssetPath: group.assetPath },
+      });
+    }
     await tx.productTranslation.createMany({ data: productTranslations });
     if (variants.length) {
       await tx.productVariant.createMany({ data: variants });
@@ -380,6 +501,17 @@ export class OnboardingMenuWriterService {
       variants: variants.length,
       modifierGroups: groups.length,
       modifierOptions: options.length,
+      // Only present when the draft carried images (counts only, never a path).
+      ...(images.staged.size + images.library.size
+        ? { images: images.staged.size + images.library.size }
+        : {}),
     };
+  }
+
+  private async authorizeLibraryPath(
+    tx: Prisma.TransactionClient,
+    image: { assetPath: string; revision: number },
+  ) {
+    await tx.$queryRaw`SELECT set_config('wayta.food_library_assignment', ${image.assetPath + ':' + image.revision}, true)`;
   }
 }
