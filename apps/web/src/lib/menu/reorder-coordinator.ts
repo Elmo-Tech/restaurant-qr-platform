@@ -18,6 +18,10 @@ import { ApiError } from '../api/errors.ts';
  *   write runs, the write is marked stale: its late answer is dropped and the list on screen is left alone.
  * - **Every failure ends in an authoritative reload.** A failed or uncertain write leaves the UI with the
  *   Backend's order, not with the optimistic guess.
+ * - **The scope stays locked until that reload has succeeded.** After a failed write the list on screen is a guess,
+ *   so no new reorder may be built on it: the lock moves from the write to the *recovery* and is released only by
+ *   `endRecovery`. A recovery whose read fails stays locked (`failed`) until a Retry of the READ -- never of the
+ *   write -- succeeds.
  */
 
 /** The list a reorder write belongs to. Two lists are independent: a Menu's Categories and one Category's Products. */
@@ -48,18 +52,46 @@ interface ScopeState {
   stale: boolean;
   /** The newest order the User asked for while a write was running. */
   queued: string[] | null;
+  /** The authoritative reload that follows a failed or uncertain write; the scope is locked while it is set. */
+  recovery: ReorderRecovery | null;
 }
+
+/** `reading`: the authoritative read is running. `failed`: it failed -- the list on screen cannot be trusted. */
+export type ReorderRecovery = 'reading' | 'failed';
+
+/**
+ * What a list on screen is doing about its order, for the controls and the messages. Every phase locks the controls:
+ * `saving` (a write is running), `recovering` (its authoritative reload is running) and `recovery-failed` (the reload
+ * failed; the list says so and offers a Retry of the read).
+ */
+export type ReorderPhase = 'saving' | 'recovering' | 'recovery-failed';
 
 export interface ReorderCoordinator {
   /**
    * Starts a write for `scope`. Returns `null` when a write of that scope is already in flight -- the
-   * synchronous lock. The caller then queues the order instead of sending a second write.
+   * synchronous lock -- or while its recovery has not completed (`isLocked`). The caller then queues the order
+   * (write in flight) or refuses the move (recovery) instead of sending a second write.
    */
   begin(scope: ReorderScope): ReorderWrite | null;
   /** True while a write of `scope` is in flight. */
   isBusy(scope: ReorderScope): boolean;
-  /** True while any write is in flight. */
+  /** True while any write is in flight or any scope is recovering. */
   isAnyBusy(): boolean;
+  /** True while a write of `scope` is in flight or its recovery has not completed: no new write may be built. */
+  isLocked(scope: ReorderScope): boolean;
+  /** The recovery state of `scope`, if it has one. */
+  recoveryOf(scope: ReorderScope): ReorderRecovery | null;
+  /**
+   * A write of `scope` failed (or its outcome is unknown): the scope stays locked until `endRecovery`. Call it
+   * after `finish` of the failed write. Returns `false` when a write of the scope is still in flight.
+   */
+  startRecovery(scope: ReorderScope): boolean;
+  /** The authoritative read of a recovery failed: the scope stays locked and a Retry of the read is offered. */
+  failRecovery(scope: ReorderScope): void;
+  /** A Retry of the read of a failed recovery. Returns `false` when the scope is not in a failed recovery. */
+  retryRecovery(scope: ReorderScope): boolean;
+  /** The authoritative read succeeded: the lock is released. */
+  endRecovery(scope: ReorderScope): void;
   /** Remembers the order the User asked for while a write was running (the newest one wins). */
   enqueue(scope: ReorderScope, ids: readonly string[]): void;
   /** The queued order of `scope`, if any. */
@@ -88,7 +120,7 @@ export function createReorderCoordinator(): ReorderCoordinator {
   const stateOf = (scope: ReorderScope): ScopeState => {
     let state = scopes.get(scope);
     if (!state) {
-      state = { write: null, stale: false, queued: null };
+      state = { write: null, stale: false, queued: null, recovery: null };
       scopes.set(scope, state);
     }
     return state;
@@ -97,7 +129,7 @@ export function createReorderCoordinator(): ReorderCoordinator {
   return {
     begin(scope) {
       const state = stateOf(scope);
-      if (state.write) return null; // the lock: one write per scope at a time
+      if (state.write || state.recovery) return null; // the lock: one write per scope at a time, none while recovering
       const write: ReorderWrite = { scope, id: ++counter };
       state.write = write;
       state.stale = false;
@@ -108,9 +140,36 @@ export function createReorderCoordinator(): ReorderCoordinator {
     },
     isAnyBusy() {
       for (const state of scopes.values()) {
-        if (state.write) return true;
+        if (state.write || state.recovery) return true;
       }
       return false;
+    },
+    isLocked(scope) {
+      const state = scopes.get(scope);
+      return Boolean(state?.write || state?.recovery);
+    },
+    recoveryOf(scope) {
+      return scopes.get(scope)?.recovery ?? null;
+    },
+    startRecovery(scope) {
+      const state = stateOf(scope);
+      if (state.write) return false;
+      state.recovery = 'reading';
+      return true;
+    },
+    failRecovery(scope) {
+      const state = scopes.get(scope);
+      if (state?.recovery) state.recovery = 'failed';
+    },
+    retryRecovery(scope) {
+      const state = scopes.get(scope);
+      if (state?.recovery !== 'failed') return false;
+      state.recovery = 'reading';
+      return true;
+    },
+    endRecovery(scope) {
+      const state = scopes.get(scope);
+      if (state) state.recovery = null;
     },
     enqueue(scope, ids) {
       stateOf(scope).queued = [...ids];
@@ -169,4 +228,30 @@ export function classifyReorderFailure(error: unknown): ReorderFailure {
     return 'unauthenticated';
   }
   return 'failed';
+}
+
+/**
+ * Lays an optimistic order over an authoritative list, without touching the list.
+ *
+ * The authoritative lists (the Categories of a Menu, the Products of a Category, the Restaurant's Product
+ * catalogue) are only ever replaced by what the Backend answered. A move the User has made but the Backend has not
+ * confirmed lives apart from them, as an order of ids, and is applied here for display only -- so a failed write, or
+ * a list the User has left, can never leave a guess behind in the authoritative data.
+ *
+ * Items named by `order` come first, in that order; anything the order does not name (a row that arrived since)
+ * keeps its authoritative position after them; ids the list no longer has are ignored.
+ */
+export function applyOrder<T extends { id: string }>(items: readonly T[], order: readonly string[] | null | undefined): T[] {
+  if (!order || order.length === 0) return [...items];
+  const byId = new Map(items.map((item) => [item.id, item] as const));
+  const named = new Set<string>();
+  const ordered: T[] = [];
+  for (const id of order) {
+    const item = byId.get(id);
+    if (item && !named.has(id)) {
+      named.add(id);
+      ordered.push(item);
+    }
+  }
+  return [...ordered, ...items.filter((item) => !named.has(item.id))];
 }

@@ -41,6 +41,7 @@ import { LoadingState } from '../../../../../components/ui/LoadingState';
 import { IconImage, IconPencil, IconPlus } from '../../../../../components/staff/icons';
 import { LanguageTabs, type LanguageTabOption } from '../../../../../components/menu/LanguageTabs';
 import { DragGrip, MoveArrows, useDragReorder } from '../../../../../components/menu/reorder';
+import type { ReorderPhase } from '../../../../../lib/menu/reorder-coordinator';
 import { TranslationFields } from '../../../../../components/menu/TranslationFields';
 import { ImageField } from '../../../../../components/menu/ImageField';
 import { useImageSuggestions, type ImageSuggestionsState } from '../../../../../lib/menu/use-image-suggestions';
@@ -72,8 +73,8 @@ interface CategoryNavigationProps {
   productCounts: Record<string, number> | null;
   /** Drag-and-drop / arrow ordering: gets the full new order of this Menu's Categories. */
   onReorder: (categoryIds: string[]) => void;
-  /** Phase 6A-7: an order of this Menu's Categories is being saved -- the controls wait for it. */
-  reorderBusy?: boolean;
+  /** Phase 6A-7: what this list is doing about its order (saving it, reloading it, or unable to reload it) -- every phase locks the controls. */
+  reorderPhase?: ReorderPhase | null;
   /** Incremented by the Products empty state to open this component's existing Create Category dialog. */
   createRequest?: number;
 }
@@ -168,7 +169,7 @@ export function CategoryNavigation({
   onMenuNotFound,
   productCounts,
   onReorder,
-  reorderBusy = false,
+  reorderPhase = null,
   createRequest,
 }: CategoryNavigationProps) {
   const { t } = useStaffI18n();
@@ -178,7 +179,7 @@ export function CategoryNavigation({
   const categoryIds = useMemo(() => (categories ?? []).map((category) => category.id), [categories]);
   const canReorder = canManage && categoryIds.length > 1;
   // Phase 6A-7: while the order is being saved the controls stay in place but do not accept a move.
-  const reorder = useDragReorder({ ids: categoryIds, enabled: canReorder && !reorderBusy, onReorder });
+  const reorder = useDragReorder({ ids: categoryIds, enabled: canReorder && reorderPhase === null, onReorder });
   const [mode, setMode] = useState<'idle' | 'create' | 'edit'>('idle');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<CategoryFormState>(EMPTY_FORM);
@@ -649,10 +650,14 @@ export function CategoryNavigation({
             />
           ) : null}
 
-          {/* Phase 6A-7: the order of this Menu's Categories is being saved. */}
-          {reorderBusy ? (
-            <p data-testid="reorder-saving" className="text-xs text-muted-foreground" role="status">
-              {t('menu.reorder.saving')}
+          {/* Phase 6A-7: the order of this Menu's Categories is being saved, or reloaded after a failed save. */}
+          {reorderPhase === 'saving' || reorderPhase === 'recovering' ? (
+            <p
+              data-testid={reorderPhase === 'saving' ? 'reorder-saving' : 'reorder-recovering'}
+              className="text-xs text-muted-foreground"
+              role="status"
+            >
+              {t(reorderPhase === 'saving' ? 'menu.reorder.saving' : 'menu.reorder.recovering')}
             </p>
           ) : null}
 
@@ -767,7 +772,7 @@ export function CategoryNavigation({
                           index={index}
                           count={categoryIds.length}
                           onMove={(delta) => reorder.moveBy(category.id, delta)}
-                          disabled={reorderBusy}
+                          disabled={reorderPhase !== null}
                           className="xl:hidden"
                         />
                       ) : null}

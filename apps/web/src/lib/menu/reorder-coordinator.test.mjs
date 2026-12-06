@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyOrder,
   categoryReorderScope,
   classifyReorderFailure,
   createReorderCoordinator,
@@ -114,4 +115,68 @@ test('the scope keys of the two lists never collide', () => {
   assert.notEqual(menuReorderScope('x'), categoryReorderScope('x'));
   assert.equal(menuReorderScope('x'), 'menu:x');
   assert.equal(categoryReorderScope('x'), 'category:x');
+});
+
+test('a failed write keeps the scope locked until its authoritative recovery succeeds', () => {
+  const coordinator = createReorderCoordinator();
+  const scope = categoryReorderScope('category-1');
+  const other = categoryReorderScope('category-2');
+
+  const write = coordinator.begin(scope);
+  assert.ok(write);
+  assert.equal(coordinator.startRecovery(scope), false, 'a write that is still running cannot be recovered yet');
+  coordinator.finish(write);
+  assert.equal(coordinator.startRecovery(scope), true);
+
+  // The write is over, but the list on screen is still a guess: nothing may be built on it.
+  assert.equal(coordinator.isBusy(scope), false);
+  assert.equal(coordinator.isLocked(scope), true);
+  assert.equal(coordinator.recoveryOf(scope), 'reading');
+  assert.equal(coordinator.begin(scope), null, 'no new write while the recovery is running');
+  assert.equal(coordinator.isAnyBusy(), true);
+
+  // An unrelated scope is untouched.
+  assert.equal(coordinator.isLocked(other), false);
+  const unrelated = coordinator.begin(other);
+  assert.ok(unrelated, 'an unrelated scope can still write');
+  coordinator.finish(unrelated);
+
+  coordinator.endRecovery(scope);
+  assert.equal(coordinator.isLocked(scope), false);
+  assert.equal(coordinator.recoveryOf(scope), null);
+  assert.ok(coordinator.begin(scope), 'the scope writes again once the authoritative read succeeded');
+});
+
+test('a recovery whose read failed stays locked until a retry of the READ succeeds', () => {
+  const coordinator = createReorderCoordinator();
+  const scope = menuReorderScope('menu-1');
+  const write = coordinator.begin(scope);
+  coordinator.finish(write);
+  coordinator.startRecovery(scope);
+
+  coordinator.failRecovery(scope);
+  assert.equal(coordinator.recoveryOf(scope), 'failed');
+  assert.equal(coordinator.isLocked(scope), true, 'a failed recovery does not release the lock');
+  assert.equal(coordinator.begin(scope), null);
+
+  assert.equal(coordinator.retryRecovery(scope), true);
+  assert.equal(coordinator.recoveryOf(scope), 'reading');
+  assert.equal(coordinator.retryRecovery(scope), false, 'only a failed recovery can be retried');
+
+  coordinator.failRecovery(scope);
+  coordinator.retryRecovery(scope);
+  coordinator.endRecovery(scope);
+  assert.equal(coordinator.isLocked(scope), false);
+});
+
+test('applyOrder lays an optimistic order over an authoritative list without changing it', () => {
+  const items = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
+  const before = [...items];
+
+  assert.deepEqual(applyOrder(items, ['b', 'a', 'c', 'd']).map((item) => item.id), ['b', 'a', 'c', 'd']);
+  assert.deepEqual(items, before, 'the authoritative list is never mutated');
+
+  assert.deepEqual(applyOrder(items, null).map((item) => item.id), ['a', 'b', 'c', 'd'], 'no optimistic order, no change');
+  assert.deepEqual(applyOrder(items, ['c', 'a']).map((item) => item.id), ['c', 'a', 'b', 'd'], 'rows the order does not name keep their place after it');
+  assert.deepEqual(applyOrder(items, ['x', 'd', 'd', 'a']).map((item) => item.id), ['d', 'a', 'b', 'c'], 'unknown and repeated ids are ignored');
 });

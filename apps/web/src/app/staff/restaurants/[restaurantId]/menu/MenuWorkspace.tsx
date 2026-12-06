@@ -12,10 +12,13 @@ import type { Category, Menu, Product, ProductAvailability } from '../../../../.
 import { ApiError } from '../../../../../lib/api/errors';
 import { ALL_PRODUCTS } from '../../../../../lib/menu/all-products';
 import {
+  applyOrder,
   categoryReorderScope,
   classifyReorderFailure,
   createReorderCoordinator,
   menuReorderScope,
+  type ReorderFailure,
+  type ReorderPhase,
   type ReorderScope,
 } from '../../../../../lib/menu/reorder-coordinator';
 import type { ListFilters } from '../../../../../lib/menu/daily-operations';
@@ -57,6 +60,28 @@ export interface MenuWorkspaceProps {
 
 /** How long the URL waits after the last change before it is rewritten (typing in the search box is one change per key). */
 const URL_SYNC_DELAY_MS = 250;
+
+/** How often a recovery read is re-issued when a newer read of the same list keeps taking over (it never loops forever). */
+const RECOVERY_READ_ATTEMPTS = 3;
+
+/** The outcome of one authoritative list read: applied to the screen, failed, or taken over by a newer read. */
+type ListRead<T> = { status: 'applied'; data: T } | { status: 'failed'; error: unknown } | { status: 'superseded' };
+
+/**
+ * One reorderable list, as the reorder writes and their recovery see it. The workspace has two: a Menu's Categories
+ * and a Category's Products. Everything the write path needs about a list is here, so the two share ONE path.
+ */
+interface OrderList {
+  scope: ReorderScope;
+  /** The list is on screen right now. */
+  isSelected: () => boolean;
+  /** The reorder write. */
+  write: (order: string[]) => Promise<unknown>;
+  /** The Backend confirmed `order`: the authoritative data takes it. */
+  commit: (order: string[]) => void;
+  /** Reads the list from the Backend and applies it wherever it is shown. Throws when it cannot be read. */
+  readAuthoritative: () => Promise<void>;
+}
 
 function pickInitialMenuId(menus: Menu[]): string | null {
   const primary = menus.find((menu) => menu.isPrimary);
@@ -131,9 +156,17 @@ export function MenuWorkspace({
   // second time on top of that. The snapshot is read once per workspace visit, refreshed after a failed
   // reorder and on an explicit Retry; it never gates anything.
   const [catalogue, setCatalogue] = useState<Product[] | null>(null);
-  // The order failure of the last reorder write, with the scope it belongs to: a failure of a list the User
-  // has already left is never shown on the list that is on screen now.
-  const [orderError, setOrderError] = useState<{ scope: ReorderScope; message: string } | null>(null);
+  // Phase 6A-7: a move the User made but the Backend has not confirmed. It is kept APART from the authoritative
+  // lists above (`categories`, `products`, `catalogue`) and laid over them for display only (`applyOrder`), so a
+  // failed write -- or a list the User has left -- can never leave a guess behind in the authoritative data, and
+  // the "All products" view is never built from it.
+  const [orderOverlay, setOrderOverlay] = useState<Readonly<Record<ReorderScope, readonly string[]>>>({});
+  // Which lists are locked, and why: a write is running, its authoritative reload is running, or that reload failed.
+  // The lock itself is the coordinator's (synchronous); this mirrors it for the controls and the messages.
+  const [reorderPhases, setReorderPhases] = useState<Readonly<Record<ReorderScope, ReorderPhase>>>({});
+  // The explanation of a failed write, per scope: shown only on a list that was on screen when the write failed
+  // and only once the list has been reloaded (the message says so).
+  const [orderNotices, setOrderNotices] = useState<Readonly<Record<ReorderScope, string>>>({});
 
   // Product availability writes are owned HERE, not by the list: `ProductList` is keyed by the selected Category and
   // remounts on every navigation, so a lock kept inside it would be lost while its request is still running. The ref is
@@ -159,9 +192,6 @@ export function MenuWorkspace({
   const categoriesRef = useRef<Category[] | null>(null);
   const selectedMenuIdRef = useRef<string | null>(null);
   const selectedCategoryIdRef = useRef<string | null>(null);
-  // Mirrors `products` synchronously: the optimistic reorder needs the list as it is NOW, before React has
-  // re-rendered.
-  const productsRef = useRef<Product[] | null>(null);
   const menusRequestRef = useRef(0);
   const categoriesRequestRef = useRef(0);
   const productsRequestRef = useRef(0);
@@ -170,18 +200,115 @@ export function MenuWorkspace({
   const catalogueRef = useRef<Product[] | null>(null);
   const catalogueRequestRef = useRef(0);
   const cataloguePromiseRef = useRef<Promise<Product[]> | null>(null);
+  // One clock for everything that can change the catalogue snapshot: a read takes a stamp when it STARTS, a
+  // confirmed write takes one when it is applied. A read replays the confirmed edits that are newer than its own
+  // stamp (it was asked before them, so its answer may predate them), and a reconcile read -- the one that follows
+  // a failed reorder -- is dropped if a newer full read has already been applied. So neither an older answer nor a
+  // reconcile can put an older state over a confirmed availability, a confirmed order or a newer read.
+  const catalogueStampRef = useRef(0);
+  const catalogueAppliedStampRef = useRef(0);
+  const catalogueReadsInFlightRef = useRef(0);
+  const catalogueEditsRef = useRef<{ stamp: number; apply: (products: Product[]) => Product[] }[]>([]);
   // Phase 6A-7: the reorder lock. It lives in a ref (not in state) because it must be taken in the same tick as
-  // the tap that starts the write, and it is mirrored into state so the controls can be disabled.
+  // the tap that starts the write; the phases above mirror it so the controls can be disabled.
   const reorderCoordinatorRef = useRef(createReorderCoordinator());
-  const reorderBusyRef = useRef<Set<string>>(new Set());
-  const [reorderBusyScopes, setReorderBusyScopes] = useState<ReadonlySet<string>>(new Set());
+  // The lists whose write failed, so a Retry of the READ can find them again (it never repeats the write), and the
+  // explanation to show once the list has been reloaded.
+  const recoveryListsRef = useRef<Map<ReorderScope, OrderList>>(new Map());
+  const pendingNoticeRef = useRef<Map<ReorderScope, string | null>>(new Map());
 
-  /** The User left a list: a running reorder write of it must not touch the list that is on screen now. */
-  const abandonReorderScope = useCallback((scope: ReorderScope) => {
-    const coordinator = reorderCoordinatorRef.current;
-    coordinator.markScopeStale(scope);
-    coordinator.dropQueued(scope);
+  const setReorderPhase = useCallback((scope: ReorderScope, phase: ReorderPhase | null) => {
+    setReorderPhases((current) => {
+      if ((current[scope] ?? null) === phase) return current;
+      const next = { ...current };
+      if (phase) next[scope] = phase;
+      else delete next[scope];
+      return next;
+    });
   }, []);
+  const setOverlay = useCallback((scope: ReorderScope, order: readonly string[] | null) => {
+    setOrderOverlay((current) => {
+      if (!order && !(scope in current)) return current;
+      const next = { ...current };
+      if (order) next[scope] = order;
+      else delete next[scope];
+      return next;
+    });
+  }, []);
+  const setNotice = useCallback((scope: ReorderScope, message: string | null) => {
+    setOrderNotices((current) => {
+      if (!message && !(scope in current)) return current;
+      const next = { ...current };
+      if (message) next[scope] = message;
+      else delete next[scope];
+      return next;
+    });
+  }, []);
+
+  /**
+   * The User left a list: a running reorder write of it must not touch the list that is on screen now, an order
+   * queued behind it is never sent, and neither the move nor its failure message follows the User back. The
+   * write itself is NOT cancelled and its lock stays: it settles, and its outcome is reconciled (see `submitOrder`).
+   */
+  const abandonReorderScope = useCallback(
+    (scope: ReorderScope) => {
+      const coordinator = reorderCoordinatorRef.current;
+      coordinator.markScopeStale(scope);
+      coordinator.dropQueued(scope);
+      setOverlay(scope, null);
+      setNotice(scope, null);
+    },
+    [setOverlay, setNotice],
+  );
+
+  /**
+   * Applies a change to the catalogue snapshot and remembers it for any full read that is still on its way: that
+   * read was asked before this change, so it replays it onto its own answer.
+   */
+  const editCatalogue = useCallback((apply: (products: Product[]) => Product[], stamp?: number) => {
+    const editStamp = stamp ?? ++catalogueStampRef.current;
+    if (catalogueReadsInFlightRef.current > 0) catalogueEditsRef.current.push({ stamp: editStamp, apply });
+    const snapshot = catalogueRef.current;
+    if (!snapshot) return;
+    const next = apply(snapshot);
+    catalogueRef.current = next;
+    setCatalogue(next);
+  }, []);
+
+  /** A confirmed Product order goes into the catalogue snapshot (the "All products" view is built from it). */
+  const commitCatalogueOrder = useCallback(
+    (order: readonly string[]) => {
+      const positions = new Map(order.map((id, index) => [id, index] as const));
+      editCatalogue((products) =>
+        products.map((product) => {
+          const index = positions.get(product.id);
+          return index === undefined ? product : { ...product, displayOrder: index };
+        }),
+      );
+    },
+    [editCatalogue],
+  );
+
+  /**
+   * The order of one Category's Products as the Backend answered it, applied to the catalogue snapshot -- the
+   * order ONLY: availability is never taken from a reorder reconcile (a confirmed availability stays). `stamp` is
+   * taken when the read started; a newer full read that was already applied wins.
+   */
+  const reconcileCatalogueOrder = useCallback(
+    (rows: readonly Product[], stamp: number) => {
+      if (catalogueAppliedStampRef.current > stamp) return;
+      const positions = new Map(rows.map((row) => [row.id, row.displayOrder] as const));
+      editCatalogue(
+        (products) =>
+          products.map((product) => {
+            const order = positions.get(product.id);
+            return order === undefined ? product : { ...product, displayOrder: order };
+          }),
+        stamp,
+      );
+    },
+    [editCatalogue],
+  );
 
   /**
    * Phase 6A-7: the Restaurant's Product catalogue -- the ONE read that serves the rail's per-Category counts and
@@ -200,16 +327,25 @@ export function MenuWorkspace({
       // made the refresh necessary.
       if (!force && cataloguePromiseRef.current) return cataloguePromiseRef.current;
       const requestId = ++catalogueRequestRef.current;
+      const stamp = ++catalogueStampRef.current;
+      catalogueReadsInFlightRef.current += 1;
       const token: { promise: Promise<Product[]> | null } = { promise: null };
       const promise = (async () => {
         try {
-          const data = await menuApi.listProducts(restaurantId);
+          const read = await menuApi.listProducts(restaurantId);
+          // Whatever was confirmed since this read was asked is newer than its answer.
+          const data = catalogueEditsRef.current
+            .filter((edit) => edit.stamp > stamp)
+            .reduce((rows, edit) => edit.apply(rows), read);
           if (catalogueRequestRef.current === requestId) {
             catalogueRef.current = data;
+            catalogueAppliedStampRef.current = Math.max(catalogueAppliedStampRef.current, stamp);
             setCatalogue(data);
           }
           return data;
         } finally {
+          catalogueReadsInFlightRef.current -= 1;
+          if (catalogueReadsInFlightRef.current === 0) catalogueEditsRef.current = [];
           if (cataloguePromiseRef.current === token.promise) cataloguePromiseRef.current = null;
         }
       })();
@@ -220,8 +356,38 @@ export function MenuWorkspace({
     [restaurantId],
   );
 
+  /** The "All products" view: the catalogue narrowed to the SELECTED Menu's Categories, in Category order, then Product order. */
+  const buildAllProducts = useCallback((all: readonly Product[]): Product[] => {
+    const order = new Map((categoriesRef.current ?? []).map((category, index) => [category.id, index] as const));
+    return all
+      .filter((product) => order.has(product.categoryId))
+      .sort(
+        (a, b) =>
+          (order.get(a.categoryId) ?? 0) - (order.get(b.categoryId) ?? 0) || a.displayOrder - b.displayOrder,
+      );
+  }, []);
+
+  /**
+   * Rebuilds the "All products" view from the catalogue snapshot -- no request, and it never supersedes a read that
+   * is on its way (that read brings its own answer). Used when the snapshot itself changed under the view.
+   */
+  const rebuildAllProducts = useCallback(() => {
+    if (selectedCategoryIdRef.current !== ALL_PRODUCTS) return;
+    const snapshot = catalogueRef.current;
+    if (!snapshot) return;
+    const data = buildAllProducts(snapshot);
+    setProducts((current) => (current === null ? current : data));
+  }, [buildAllProducts]);
+
+  /**
+   * `quiet`: the caller reports a failure itself (a reorder recovery) -- the list keeps what it shows and its own
+   * error state is not touched. The result says what became of the read; callers that only want the refresh ignore it.
+   */
   const loadProducts = useCallback(
-    async (categoryId: string, options: { force?: boolean } = {}): Promise<Product[] | null> => {
+    async (
+      categoryId: string,
+      options: { force?: boolean; quiet?: boolean } = {},
+    ): Promise<ListRead<Product[]>> => {
       // Fix, Section 2: a pre-flight identity check BEFORE incrementing the
       // counter. Without this, a mutation callback started under an old
       // Category (e.g. `onUpdated`/`onCreated` closures captured while that
@@ -232,7 +398,7 @@ export function MenuWorkspace({
       // was always going to be discarded anyway by the post-await check
       // below. A stale caller must never get to invalidate anything.
       if (selectedCategoryIdRef.current !== categoryId) {
-        return null;
+        return { status: 'superseded' };
       }
       const requestId = ++productsRequestRef.current;
       try {
@@ -241,17 +407,7 @@ export function MenuWorkspace({
           // Every Product of the SELECTED Menu: the Restaurant-wide list narrowed to this
           // Menu's Categories, in Category order and then product order. Phase 6A-7: that Restaurant-wide read
           // is the catalogue snapshot the rail's counts need as well -- one read, not one per view.
-          const all = await loadCatalogue({ force: options.force });
-          const order = new Map(
-            (categoriesRef.current ?? []).map((category, index) => [category.id, index] as const),
-          );
-          data = all
-            .filter((product) => order.has(product.categoryId))
-            .sort(
-              (a, b) =>
-                (order.get(a.categoryId) ?? 0) - (order.get(b.categoryId) ?? 0) ||
-                a.displayOrder - b.displayOrder,
-            );
+          data = buildAllProducts(await loadCatalogue({ force: options.force }));
         } else {
           data = await menuApi.listProducts(restaurantId, categoryId);
         }
@@ -259,28 +415,28 @@ export function MenuWorkspace({
           productsRequestRef.current !== requestId ||
           selectedCategoryIdRef.current !== categoryId
         ) {
-          return null; // superseded by a newer selection/request -- discard.
+          return { status: 'superseded' }; // superseded by a newer selection/request -- discard.
         }
-        productsRef.current = data;
         setProducts(data);
         setProductsError(null);
-        return data;
+        return { status: 'applied', data };
       } catch (error) {
         if (
           productsRequestRef.current !== requestId ||
           selectedCategoryIdRef.current !== categoryId
         ) {
-          return null;
+          return { status: 'superseded' };
         }
+        if (options.quiet) return { status: 'failed', error };
         if (isUnauthenticatedError(error)) {
           redirectToLogin();
-          return null;
+          return { status: 'failed', error };
         }
         setProductsError(describeError(error));
-        return null;
+        return { status: 'failed', error };
       }
     },
-    [restaurantId, loadCatalogue],
+    [restaurantId, loadCatalogue, buildAllProducts],
   );
 
   /**
@@ -310,13 +466,13 @@ export function MenuWorkspace({
   );
 
   const loadCategories = useCallback(
-    async (menuId: string, selectId?: string) => {
+    async (menuId: string, selectId?: string, options: { quiet?: boolean } = {}): Promise<ListRead<Category[]>> => {
       // Fix, Section 2: same pre-flight identity guard as loadProducts,
       // one level up -- a stale caller (a mutation callback resolving after
       // the User has since switched Menu) must never invalidate the current
       // request for the now-selected Menu.
       if (selectedMenuIdRef.current !== menuId) {
-        return;
+        return { status: 'superseded' };
       }
       const requestId = ++categoriesRequestRef.current;
       try {
@@ -325,7 +481,7 @@ export function MenuWorkspace({
           categoriesRequestRef.current !== requestId ||
           selectedMenuIdRef.current !== menuId
         ) {
-          return;
+          return { status: 'superseded' };
         }
         categoriesRef.current = data;
         setCategories(data);
@@ -351,18 +507,21 @@ export function MenuWorkspace({
           selectCategory(nextCategoryId);
         }
         restorePendingRef.current = false; // the URL context (if any) has been applied
+        return { status: 'applied', data };
       } catch (error) {
         if (
           categoriesRequestRef.current !== requestId ||
           selectedMenuIdRef.current !== menuId
         ) {
-          return;
+          return { status: 'superseded' };
         }
+        if (options.quiet) return { status: 'failed', error };
         if (isUnauthenticatedError(error)) {
           redirectToLogin();
-          return;
+          return { status: 'failed', error };
         }
         setCategoriesError(describeError(error));
+        return { status: 'failed', error };
       }
     },
     [restaurantId, selectCategory, initialContext],
@@ -505,162 +664,208 @@ export function MenuWorkspace({
   }, [loadCatalogue]);
 
   // ---- Phase 6A-7: the reorder writes ---------------------------------------------------------------------------------
-  // One write per list at a time, a move made during a write is queued (never sent as an overlapping write), a
-  // write whose list the User has left is never applied, and every failure ends in an authoritative reload.
+  // One write per list at a time; a move made during a write is queued (never sent as an overlapping write); a write
+  // whose list the User has left is never applied to what is on screen; and every failed or uncertain write ends in an
+  // authoritative reload of ITS list -- wherever the User is by then -- during which that list stays locked.
 
-  function setReorderBusy(scope: ReorderScope, busy: boolean) {
-    if (busy) reorderBusyRef.current.add(scope);
-    else reorderBusyRef.current.delete(scope);
-    setReorderBusyScopes(new Set(reorderBusyRef.current));
+  /** The Categories of a Menu. */
+  function categoryOrderList(menuId: string): OrderList {
+    return {
+      scope: menuReorderScope(menuId),
+      isSelected: () => selectedMenuIdRef.current === menuId,
+      write: (order) => menuApi.reorderCategories(restaurantId, menuId, order),
+      commit: (order) => {
+        if (selectedMenuIdRef.current !== menuId) return;
+        const confirmed = applyOrder(categoriesRef.current ?? [], order).map((category, index) => ({
+          ...category,
+          displayOrder: index,
+        }));
+        categoriesRef.current = confirmed;
+        setCategories(confirmed);
+      },
+      readAuthoritative: async () => {
+        for (let attempt = 0; attempt < RECOVERY_READ_ATTEMPTS; attempt += 1) {
+          if (selectedMenuIdRef.current !== menuId) {
+            // Not on screen: nothing to apply, but the Backend must answer before the list counts as reconciled.
+            await menuApi.listCategories(restaurantId, menuId);
+            return;
+          }
+          const read = await loadCategories(menuId, undefined, { quiet: true });
+          if (read.status === 'applied') return;
+          if (read.status === 'failed') throw read.error;
+          // superseded: a newer read took over, or the User left -- look again
+        }
+        throw new Error('The Categories could not be reconciled.');
+      },
+    };
   }
 
-  /** Optimistic: the new order shows immediately. */
-  function applyCategoryOrder(order: string[]) {
-    const byId = new Map((categoriesRef.current ?? []).map((category) => [category.id, category]));
-    const reordered = order
-      .map((id) => byId.get(id))
-      .filter((category): category is Category => category !== undefined);
-    categoriesRef.current = reordered;
-    setCategories(reordered);
-  }
-
-  /** Optimistic: the new order shows immediately. */
-  function applyProductOrder(order: string[]) {
-    const byId = new Map((productsRef.current ?? []).map((product) => [product.id, product]));
-    const reordered = order
-      .map((id) => byId.get(id))
-      .filter((product): product is Product => product !== undefined);
-    productsRef.current = reordered;
-    setProducts(reordered);
-    // The catalogue snapshot backs the "All products" view: it carries the new order too, or that view would
-    // show the old one the next time it is built from the snapshot.
-    patchCatalogueOrder(order);
+  /** The Products of a Category. */
+  function productOrderList(categoryId: string): OrderList {
+    return {
+      scope: categoryReorderScope(categoryId),
+      isSelected: () => selectedCategoryIdRef.current === categoryId,
+      write: (order) => menuApi.reorderProducts(restaurantId, categoryId, order),
+      commit: (order) => {
+        commitCatalogueOrder(order);
+        if (selectedCategoryIdRef.current === categoryId) {
+          setProducts((current) =>
+            current ? applyOrder(current, order).map((product, index) => ({ ...product, displayOrder: index })) : current,
+          );
+        } else {
+          rebuildAllProducts();
+        }
+      },
+      readAuthoritative: async () => {
+        for (let attempt = 0; attempt < RECOVERY_READ_ATTEMPTS; attempt += 1) {
+          const stamp = ++catalogueStampRef.current;
+          if (selectedCategoryIdRef.current === categoryId) {
+            const read = await loadProducts(categoryId, { force: true, quiet: true });
+            if (read.status === 'applied') {
+              reconcileCatalogueOrder(read.data, stamp);
+              return;
+            }
+            if (read.status === 'failed') throw read.error;
+            continue; // superseded: a newer read took over, or the User left -- look again
+          }
+          // Not on screen (another Category, or "All products" built from the snapshot): read THIS Category, put
+          // its order into the snapshot, and rebuild the "All products" view if that is what is shown.
+          const rows = await menuApi.listProducts(restaurantId, categoryId);
+          reconcileCatalogueOrder(rows, stamp);
+          rebuildAllProducts();
+          return;
+        }
+        throw new Error('The Products could not be reconciled.');
+      },
+    };
   }
 
   /**
-   * The catalogue snapshot mirrors the confirmed state of the Products it holds. Without this the "All products"
-   * view -- which is built from the snapshot -- could show an availability or an order this workspace has already
-   * changed.
+   * The authoritative reload that follows a failed or uncertain write (or a write whose list was revisited before it
+   * settled). The list stays locked until it succeeds; when it cannot be read the list says so and offers a Retry of
+   * the READ -- the write is never repeated.
    */
-  function patchCatalogue(rows: readonly Product[]) {
-    const snapshot = catalogueRef.current;
-    if (!snapshot) return;
-    const byId = new Map(rows.map((row) => [row.id, row]));
-    const next = snapshot.map((product) => {
-      const row = byId.get(product.id);
-      return row
-        ? { ...product, displayOrder: row.displayOrder, availability: row.availability }
-        : product;
-    });
-    catalogueRef.current = next;
-    setCatalogue(next);
-  }
-
-  /** The same, for the optimistic order of a Category's Products. */
-  function patchCatalogueOrder(order: readonly string[]) {
-    const snapshot = catalogueRef.current;
-    if (!snapshot) return;
-    const positions = new Map(order.map((id, index) => [id, index]));
-    const next = snapshot.map((product) => {
-      const index = positions.get(product.id);
-      return index === undefined ? product : { ...product, displayOrder: index };
-    });
-    catalogueRef.current = next;
-    setCatalogue(next);
-  }
-
-  async function sendCategoryOrder(menuId: string, scope: ReorderScope, order: string[]) {
+  async function recoverOrder(list: OrderList) {
+    const { scope } = list;
     const coordinator = reorderCoordinatorRef.current;
+    recoveryListsRef.current.set(scope, list);
+    setReorderPhase(scope, 'recovering');
+    try {
+      await list.readAuthoritative();
+    } catch (error) {
+      if (isUnauthenticatedError(error)) {
+        redirectToLogin();
+        return;
+      }
+      coordinator.failRecovery(scope);
+      setReorderPhase(scope, 'recovery-failed');
+      return;
+    }
+    coordinator.endRecovery(scope);
+    recoveryListsRef.current.delete(scope);
+    setReorderPhase(scope, null);
+    // Only now is "the list was reloaded" true.
+    const notice = pendingNoticeRef.current.get(scope) ?? null;
+    pendingNoticeRef.current.delete(scope);
+    if (notice) setNotice(scope, notice);
+  }
+
+  function handleRetryRecovery(scope: ReorderScope) {
+    const list = recoveryListsRef.current.get(scope);
+    if (!list || !reorderCoordinatorRef.current.retryRecovery(scope)) return;
+    void recoverOrder(list);
+  }
+
+  async function submitOrder(list: OrderList, order: string[]) {
+    const coordinator = reorderCoordinatorRef.current;
+    const { scope } = list;
     const write = coordinator.begin(scope);
     if (!write) {
+      if (coordinator.recoveryOf(scope)) {
+        // The list on screen is an unreconciled guess: nothing is built on it.
+        setOverlay(scope, null);
+        return;
+      }
       // A write of this list is still running: remember the newest order and send it when that write finishes.
       coordinator.enqueue(scope, order);
       return;
     }
-    setReorderBusy(scope, true);
-    try {
-      await menuApi.reorderCategories(restaurantId, menuId, order);
-    } catch (error) {
-      const failure = classifyReorderFailure(error);
-      if (failure === 'unauthenticated') {
-        redirectToLogin();
-        return;
-      }
-      coordinator.dropQueued(scope);
-      if (coordinator.isCurrent(write)) {
-        setOrderError({
-          scope,
-          message: failure === 'order-mismatch' ? t('menu.reorder.mismatch') : t('menu.reorder.failed'),
-        });
-      }
-      // The Backend's order is the truth: the optimistic order is replaced by it.
-      void loadCategories(menuId);
-      return;
-    } finally {
-      coordinator.finish(write);
-      setReorderBusy(scope, false);
-    }
-    // A move made while the write ran goes out now -- as the next write, never as an overlapping one.
-    const queued = coordinator.takeQueued(scope);
-    if (queued && selectedMenuIdRef.current === menuId) {
-      void sendCategoryOrder(menuId, scope, queued);
-    }
-  }
+    setReorderPhase(scope, 'saving');
 
-  async function sendProductOrder(categoryId: string, scope: ReorderScope, order: string[]) {
-    const coordinator = reorderCoordinatorRef.current;
-    const write = coordinator.begin(scope);
-    if (!write) {
-      // A write of this list is still running: remember the newest order and send it when that write finishes.
-      coordinator.enqueue(scope, order);
-      return;
-    }
-    setReorderBusy(scope, true);
+    let failure: ReorderFailure | null = null;
     try {
-      await menuApi.reorderProducts(restaurantId, categoryId, order);
+      await list.write(order);
     } catch (error) {
-      const failure = classifyReorderFailure(error);
-      if (failure === 'unauthenticated') {
-        redirectToLogin();
-        return;
-      }
-      coordinator.dropQueued(scope);
-      if (coordinator.isCurrent(write)) {
-        setOrderError({
-          scope,
-          message: failure === 'order-mismatch' ? t('menu.reorder.mismatch') : t('menu.reorder.failed'),
-        });
-      }
-      // The Backend's order is the truth: the optimistic order is replaced by it.
-      void loadProducts(categoryId, { force: true }).then((authoritative) => {
-        if (authoritative) patchCatalogue(authoritative);
-      });
-      return;
-    } finally {
+      failure = classifyReorderFailure(error);
+    }
+    // Read before the lock is released: false when the User left the list while the write ran.
+    const onScreen = coordinator.isCurrent(write);
+
+    if (failure === 'unauthenticated') {
       coordinator.finish(write);
-      setReorderBusy(scope, false);
+      redirectToLogin();
+      return;
     }
+
+    if (failure) {
+      // Failed -- or unknown (a network failure may or may not have been applied). The optimistic order goes, the
+      // queued order is never sent, and the list stays locked while the Backend's order is read, even if the User
+      // is somewhere else by now.
+      coordinator.dropQueued(scope);
+      coordinator.finish(write);
+      coordinator.startRecovery(scope);
+      setOverlay(scope, null);
+      pendingNoticeRef.current.set(
+        scope,
+        onScreen ? (failure === 'order-mismatch' ? t('menu.reorder.mismatch') : t('menu.reorder.failed')) : null,
+      );
+      await recoverOrder(list);
+      return;
+    }
+
+    if (!onScreen && list.isSelected()) {
+      // The User left this list and came back before the write settled: what is on screen was read while the write
+      // was still running and may predate it. The list is read again now that the write is over.
+      coordinator.finish(write);
+      coordinator.startRecovery(scope);
+      setOverlay(scope, null);
+      pendingNoticeRef.current.set(scope, null);
+      await recoverOrder(list);
+      return;
+    }
+
+    // Confirmed: the authoritative data takes the order that was saved.
+    list.commit(order);
     // A move made while the write ran goes out now -- as the next write, never as an overlapping one.
-    const queued = coordinator.takeQueued(scope);
-    if (queued && selectedCategoryIdRef.current === categoryId) {
-      void sendProductOrder(categoryId, scope, queued);
+    const queued = onScreen ? coordinator.takeQueued(scope) : null;
+    coordinator.finish(write);
+    if (queued) {
+      void submitOrder(list, queued);
+      return;
     }
+    setOverlay(scope, null);
+    setReorderPhase(scope, null);
   }
 
   function handleReorderCategories(categoryIds: string[]) {
     const menuId = selectedMenuIdRef.current;
     if (!menuId) return;
-    applyCategoryOrder(categoryIds);
-    setOrderError(null);
-    void sendCategoryOrder(menuId, menuReorderScope(menuId), categoryIds);
+    const scope = menuReorderScope(menuId);
+    // A list whose last write is not reconciled yet is not reordered: the order on screen is not the Backend's.
+    if (reorderCoordinatorRef.current.recoveryOf(scope)) return;
+    setOverlay(scope, categoryIds);
+    setNotice(scope, null);
+    void submitOrder(categoryOrderList(menuId), categoryIds);
   }
 
   function handleReorderProducts(productIds: string[]) {
     const categoryId = selectedCategoryIdRef.current;
     if (!categoryId || categoryId === ALL_PRODUCTS) return;
-    applyProductOrder(productIds);
-    setOrderError(null);
-    void sendProductOrder(categoryId, categoryReorderScope(categoryId), productIds);
+    const scope = categoryReorderScope(categoryId);
+    if (reorderCoordinatorRef.current.recoveryOf(scope)) return;
+    setOverlay(scope, productIds);
+    setNotice(scope, null);
+    void submitOrder(productOrderList(categoryId), productIds);
   }
 
   // ---- Phase 6A-4: the URL mirrors what is on screen ---------------------------------------------------------------
@@ -756,15 +961,11 @@ export function MenuWorkspace({
         ? current.map((product) => (product.id === productId ? { ...product, availability } : product))
         : current,
     );
-    // The catalogue snapshot backs the "All products" view: the confirmed value goes into it as well.
-    const snapshot = catalogueRef.current;
-    if (snapshot) {
-      const next = snapshot.map((product) =>
-        product.id === productId ? { ...product, availability } : product,
-      );
-      catalogueRef.current = next;
-      setCatalogue(next);
-    }
+    // The catalogue snapshot backs the "All products" view: the confirmed value goes into it as well -- as an edit a
+    // full read that is still on its way replays, so no older answer can put the old value back.
+    editCatalogue((products) =>
+      products.map((product) => (product.id === productId ? { ...product, availability } : product)),
+    );
     const scope = selectedCategoryIdRef.current;
     // A refresh is authoritative: it reads the Backend again (the "All products" view is built from the
     // catalogue snapshot, so it must be re-read here -- never served from the snapshot).
@@ -785,6 +986,22 @@ export function MenuWorkspace({
     selectMenu(movedCategory.menuId, movedCategory.id);
   }
 
+  // Phase 6A-7: the scopes on screen, and the authoritative lists with the optimistic order laid over them. Hooks sit
+  // above the early return below.
+  const categoriesScope = selectedMenuId ? menuReorderScope(selectedMenuId) : null;
+  const productsScope =
+    selectedCategoryId && selectedCategoryId !== ALL_PRODUCTS ? categoryReorderScope(selectedCategoryId) : null;
+  const categoriesOverlay = categoriesScope ? orderOverlay[categoriesScope] : undefined;
+  const productsOverlay = productsScope ? orderOverlay[productsScope] : undefined;
+  const displayCategories = useMemo(
+    () => (categories && categoriesOverlay ? applyOrder(categories, categoriesOverlay) : categories),
+    [categories, categoriesOverlay],
+  );
+  const displayProducts = useMemo(
+    () => (products && productsOverlay ? applyOrder(products, productsOverlay) : products),
+    [products, productsOverlay],
+  );
+
   if (menusError && !menus) {
     return (
       <Alert variant="error">
@@ -799,19 +1016,15 @@ export function MenuWorkspace({
   }
 
   const isAllProducts = selectedCategoryId === ALL_PRODUCTS;
-  // Phase 6A-7: which lists are on screen, and which of them is saving an order right now.
-  const categoriesScope = selectedMenuId ? menuReorderScope(selectedMenuId) : null;
-  const productsScope =
-    selectedCategoryId && selectedCategoryId !== ALL_PRODUCTS
-      ? categoryReorderScope(selectedCategoryId)
-      : null;
-  const categoriesReorderBusy = categoriesScope !== null && reorderBusyScopes.has(categoriesScope);
-  const productsReorderBusy = productsScope !== null && reorderBusyScopes.has(productsScope);
-  // A failure of a list the User has left is never shown on the list that is on screen now.
-  const visibleOrderError =
-    orderError && (orderError.scope === categoriesScope || orderError.scope === productsScope)
-      ? orderError
-      : null;
+  // Phase 6A-7: what each list on screen is doing about its order right now. Another list's state is never shown here.
+  const categoriesPhase = categoriesScope ? (reorderPhases[categoriesScope] ?? null) : null;
+  const productsPhase = productsScope ? (reorderPhases[productsScope] ?? null) : null;
+  const visibleNotices = [categoriesScope, productsScope]
+    .filter((scope): scope is ReorderScope => scope !== null && scope in orderNotices)
+    .map((scope) => ({ scope, message: orderNotices[scope] }));
+  const visibleRecoveryFailures = [categoriesScope, productsScope].filter(
+    (scope): scope is ReorderScope => scope !== null && reorderPhases[scope] === 'recovery-failed',
+  );
   const selectedCategory = categories?.find((category) => category.id === selectedCategoryId);
   const categoryNames: Record<string, string> = {};
   for (const category of categories ?? []) {
@@ -878,7 +1091,23 @@ export function MenuWorkspace({
         />
       ) : null}
 
-      {visibleOrderError ? <Alert variant="error">{visibleOrderError.message}</Alert> : null}
+      {visibleNotices.map(({ scope, message }) => (
+        <Alert key={`notice-${scope}`} variant="error">
+          {message}
+        </Alert>
+      ))}
+      {/* The saved order could not be read back: this list may not be what is saved, so its reordering stays off and
+          the Retry reads it again -- it never repeats the write. */}
+      {visibleRecoveryFailures.map((scope) => (
+        <Alert key={`recovery-${scope}`} variant="error">
+          <div className="flex items-center justify-between gap-4">
+            <span>{t('menu.reorder.recoveryFailed')}</span>
+            <Button variant="secondary" size="sm" onClick={() => handleRetryRecovery(scope)}>
+              {t('common.retry')}
+            </Button>
+          </div>
+        </Alert>
+      ))}
 
       {/* Responsive fix: the Category rail + Product workspace split waits
           for `xl` (1280px), not `lg` (1024px) -- `lg` is also where the
@@ -900,7 +1129,7 @@ export function MenuWorkspace({
           restaurantId={restaurantId}
           menuId={selectedMenuId}
           menus={menus ?? []}
-          categories={categories}
+          categories={displayCategories}
           error={categoriesError}
           locales={locales}
           selectedCategoryId={selectedCategoryId}
@@ -927,7 +1156,7 @@ export function MenuWorkspace({
           }}
           onMenuNotFound={() => void loadMenus()}
           productCounts={productCounts}
-          reorderBusy={categoriesReorderBusy}
+          reorderPhase={categoriesPhase}
           onReorder={(categoryIds) => void handleReorderCategories(categoryIds)}
           createRequest={categoryCreateRequest}
         />
@@ -940,7 +1169,7 @@ export function MenuWorkspace({
           categoryNames={categoryNames}
           categoryName={selectedCategory?.translation.name}
           menuName={selectedMenu?.translation.name}
-          products={products}
+          products={displayProducts}
           error={productsError}
           onRetry={() => {
             // An explicit Retry always re-reads: the snapshot may be the reason the User is retrying.
@@ -953,7 +1182,7 @@ export function MenuWorkspace({
           pendingProductIds={pendingAvailabilityIds}
           availabilityErrors={availabilityErrors}
           onSetAvailability={(product, available) => void handleSetAvailability(product, available)}
-          reorderBusy={productsReorderBusy}
+          reorderPhase={productsPhase}
           onReorder={(productIds) => void handleReorderProducts(productIds)}
           filters={filters}
           onFiltersChange={setFilters}

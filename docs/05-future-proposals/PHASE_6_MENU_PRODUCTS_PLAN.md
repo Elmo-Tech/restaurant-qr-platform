@@ -173,6 +173,22 @@ authoritative reload of the Backend's order. `ORDER_MISMATCH` (409) now has its 
 stays for the other failures. The controls are disabled while the order is being saved and the list says so
 ("Saving the new order…"). The Category rail follows the same rules as the Product list.
 
+*Reorder consistency and recovery locking (stabilization of the same PR).*
+- **The optimistic order is kept apart from the authoritative data.** A move the Backend has not confirmed is an order
+  of ids laid over the authoritative list for display only (`applyOrder`); `categories`, `products` and the catalogue
+  snapshot only ever take what the Backend answered or confirmed. So a failed write, or a list the User has left,
+  leaves no guess behind, and "All products" is never built from an unconfirmed (or abandoned, queued) order.
+- **Every failed or uncertain write is reconciled where it happened,** even when the User is somewhere else by then:
+  the list's own authoritative read (one Category or one Menu's Categories, never the whole catalogue) goes into the
+  snapshot. A write that *succeeds* after the User left and came back is followed by a read of the revisited list.
+- **The list stays locked until that read succeeds** (`saving` → `recovering`), in the synchronous coordinator as well
+  as on screen, so no reorder is ever built on an unreconciled list. A recovery whose read fails says so ("…may not be
+  accurate. Reordering is paused") and offers Retry, which reads again and **never repeats the write**. Unrelated lists
+  keep working. The failure explanation ("The list was reloaded") is shown only after the reload really happened.
+- **One clock for the snapshot.** Reads and confirmed edits take stamps: a full read replays the confirmed edits that
+  are newer than itself, and a reconcile read is dropped when a newer full read was applied and only ever carries the
+  *order* (never availability) — so a stale reconcile cannot overwrite a confirmed availability or a newer read.
+
 *Measured first (50- and 200-Product fixtures, `apps/web/e2e/menu-m0/performance.spec.cjs`, the same spec before
 and after, same machine, same stub):*
 
