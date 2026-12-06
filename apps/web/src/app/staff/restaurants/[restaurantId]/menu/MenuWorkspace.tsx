@@ -129,6 +129,8 @@ export function MenuWorkspace({
   const pendingAvailabilityRef = useRef<Set<string>>(new Set());
   const [pendingAvailabilityIds, setPendingAvailabilityIds] = useState<ReadonlySet<string>>(new Set());
   const [availabilityErrors, setAvailabilityErrors] = useState<Record<string, string>>({});
+  const [categoryCreateRequest, setCategoryCreateRequest] = useState(0);
+  const [startFreshOpen, setStartFreshOpen] = useState(false);
 
   // Restaurant Languages (FT-1, Section 4): the sole authority for which
   // secondary-locale translation tabs the Menu/Category editors show. Loaded
@@ -626,6 +628,7 @@ export function MenuWorkspace({
         onUpdated={() => void loadMenus()}
         onPrimaryChanged={() => void loadMenus()}
         onMenuNotFound={() => void loadMenus()}
+        onStartFresh={currentPrimaryMenu ? () => setStartFreshOpen(true) : undefined}
       />
 
       {canManage && currentPrimaryMenu ? (
@@ -633,6 +636,9 @@ export function MenuWorkspace({
           restaurantId={restaurantId}
           primaryMenuId={currentPrimaryMenu.id}
           primaryMenuName={currentPrimaryMenu.translation.name}
+          open={startFreshOpen}
+          onOpenChange={setStartFreshOpen}
+          showTrigger={false}
           onCompleted={(menuId) => {
             restorePendingRef.current = false;
             void loadMenus(menuId);
@@ -690,6 +696,7 @@ export function MenuWorkspace({
           onMenuNotFound={() => void loadMenus()}
           productCounts={productCounts}
           onReorder={(categoryIds) => void handleReorderCategories(categoryIds)}
+          createRequest={categoryCreateRequest}
         />
         {/* Section 1C: same reasoning, keyed by the selected Category. */}
         <ProductList
@@ -706,6 +713,8 @@ export function MenuWorkspace({
             if (selectedCategoryId) void loadProducts(selectedCategoryId);
           }}
           canManage={canManage}
+          canCreateCategory={canManage && selectedMenuId !== null && categories?.length === 0}
+          onCreateCategory={() => setCategoryCreateRequest((request) => request + 1)}
           currencyCode={currencyCode}
           pendingProductIds={pendingAvailabilityIds}
           availabilityErrors={availabilityErrors}

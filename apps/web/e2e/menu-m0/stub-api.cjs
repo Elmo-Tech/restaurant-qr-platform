@@ -12,6 +12,8 @@
  *   GET   /auth/me                                  permissions, allBranches, restaurant fields are configurable
  *   GET   /locales                                  { defaultLocale, locales[] }
  *   GET   /menus, /categories[?menuId], /products[?categoryId]          read (needs `menu.view`)
+ *   POST  /menus, /categories                        create (Phase 6A-6 first-use journey)
+ *   POST  /menus/start-fresh                         { expectedPrimaryMenuId, confirmation } -> { menuId, changed }
  *   POST  /products                                 create
  *   PATCH /products/:id                             update (name / description write the default translation)
  *   PATCH /products/:id/availability                { availability } -> { id, availability }
@@ -282,12 +284,54 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     // ---- locales (read by the workspace and the editor)
     if (method === 'GET' && rest === '/locales') return mayView ? data(clone(state.locales)) : denied();
 
-    // ---- menus & categories (reads only: not the subject of this suite's writes)
+    // ---- menus & categories
+    if (method === 'POST' && rest === '/menus/start-fresh') {
+      if (!mayWrite) return denied();
+      const expectedPrimary = state.menus.find((menu) => menu.id === body?.expectedPrimaryMenuId && menu.isPrimary && menu.status === 'ACTIVE');
+      if (!expectedPrimary || body?.confirmation !== 'ARCHIVE_AND_START_FRESH') {
+        return error(409, 'MENU_CHANGED', 'The current primary menu changed. Reload and try again.');
+      }
+      state.menus.forEach((menu) => {
+        if (menu.status === 'ACTIVE') menu.status = 'INACTIVE';
+        menu.isPrimary = false;
+      });
+      const fresh = {
+        id: newId('aaaaaaaa'), nameInternal: 'fresh-menu', status: 'ACTIVE', displayOrder: 0, isPrimary: true,
+        translation: { locale: 'en', name: 'New Menu', description: null },
+      };
+      state.menus.push(fresh);
+      return data({ menuId: fresh.id, changed: true });
+    }
     if (method === 'GET' && rest === '/menus') return mayView ? data(clone(state.menus)) : denied();
+    if (method === 'POST' && rest === '/menus') {
+      if (!mayWrite) return denied();
+      if (typeof body?.nameInternal !== 'string' || typeof body?.name !== 'string' || body.name.trim() === '') {
+        return error(400, 'VALIDATION_ERROR', 'A menu name is required.');
+      }
+      const created = {
+        id: newId('aaaaaaaa'), nameInternal: body.nameInternal, status: body.status, displayOrder: body.displayOrder,
+        isPrimary: state.menus.length === 0,
+        translation: { locale: 'en', name: body.name.trim(), description: body.description ?? null },
+      };
+      state.menus.push(created);
+      return data(clone(created), 201);
+    }
     if (method === 'GET' && rest === '/categories') {
       if (!mayView) return denied();
       const menuId = url.searchParams.get('menuId');
       return data(clone(state.categories.filter((row) => !menuId || row.menuId === menuId)));
+    }
+    if (method === 'POST' && rest === '/categories') {
+      if (!mayWrite) return denied();
+      if (!state.menus.some((menu) => menu.id === body?.menuId) || typeof body?.name !== 'string' || body.name.trim() === '') {
+        return error(400, 'VALIDATION_ERROR', 'A category name and menu are required.');
+      }
+      const created = {
+        id: newId('bbbbbbbb'), menuId: body.menuId, status: body.status, displayOrder: body.displayOrder,
+        imageAssetPath: null, translation: { locale: 'en', name: body.name.trim(), description: body.description ?? null },
+      };
+      state.categories.push(created);
+      return data(clone(created), 201);
     }
 
     // ---- products

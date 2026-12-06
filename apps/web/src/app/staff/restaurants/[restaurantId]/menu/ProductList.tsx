@@ -42,6 +42,10 @@ interface ProductListProps {
   error: string | null;
   onRetry: () => void;
   canManage: boolean;
+  /** True only after the selected Menu has loaded and has no Category yet. */
+  canCreateCategory?: boolean;
+  /** Opens the existing Category create dialog; no Product route is entered until a Category exists. */
+  onCreateCategory?: () => void;
   currencyCode: string;
   /** Availability writes are owned by the workspace (this list remounts per Category): products with a write in flight. */
   pendingProductIds: ReadonlySet<string>;
@@ -141,6 +145,8 @@ export function ProductList({
   error,
   onRetry,
   canManage,
+  canCreateCategory = false,
+  onCreateCategory,
   currencyCode,
   pendingProductIds,
   availabilityErrors,
@@ -191,6 +197,7 @@ export function ProductList({
         : categoryName
       : undefined;
   const hasScope = isAllProducts || categoryId !== null;
+  const canCreateFirstCategory = !hasScope && canManage && canCreateCategory && onCreateCategory !== undefined;
 
   /** Managers get the one-tap switch; read-only members get a static indicator -- never a disabled control. */
   function availabilityControl(product: Product) {
@@ -241,13 +248,31 @@ export function ProductList({
       title={t('menu.products.title')}
       description={subtitle}
       actions={
-        canManage && hasScope ? (
-          <AddProductButton restaurantId={restaurantId} categoryId={categoryId} menuContext={menuContext} onLeave={onLeave} />
+        canManage && (hasScope || canCreateFirstCategory) ? (
+          hasScope ? (
+            <AddProductButton restaurantId={restaurantId} categoryId={categoryId} menuContext={menuContext} onLeave={onLeave} />
+          ) : (
+            <Button type="button" size="sm" className="max-lg:h-11" onClick={onCreateCategory}>
+              <IconPlus />
+              {t('menu.products.add')}
+            </Button>
+          )
         ) : undefined
       }
     >
       {!hasScope ? (
-        <EmptyState compact title={t('menu.products.selectCategory')} />
+        <EmptyState
+          compact
+          title={canCreateFirstCategory ? t('menu.products.noCategoryTitle') : t('menu.products.selectCategory')}
+          description={canCreateFirstCategory ? t('menu.products.noCategoryHint') : undefined}
+          action={
+            canCreateFirstCategory ? (
+              <Button type="button" variant="secondary" size="sm" onClick={onCreateCategory}>
+                <IconPlus className="h-3.5 w-3.5" /> {t('menu.categories.create')}
+              </Button>
+            ) : undefined
+          }
+        />
       ) : (
         <>
           {error ? (

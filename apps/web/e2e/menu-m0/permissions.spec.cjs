@@ -22,7 +22,9 @@ const newMenu = (page) => page.getByRole('button', { name: msg('en', 'menu.menus
 const addCategory = (page) => page.getByRole('button', { name: msg('en', 'menu.categories.add') });
 const editMenu = (page) => page.getByRole('button', { name: msg('en', 'menu.menus.edit'), exact: true });
 const setPrimary = (page) => page.getByRole('button', { name: msg('en', 'menu.menus.setPrimary') });
-const startFresh = (page) => page.getByText(msg('en', 'menu.fresh.action'));
+// Phase 6A-6: Start Fresh is a secondary action inside the visible Manage menu, never a daily-surface button.
+const manageMenu = (page) => page.getByRole('button', { name: msg('en', 'menu.manage.action') });
+const startFresh = (page) => page.getByRole('menuitem', { name: msg('en', 'menu.fresh.action') });
 const importEntry = (page) => page.getByRole('link', { name: msg('en', 'import.entry') });
 const anyEditLink = (page) => page.getByRole('link', { name: /^Edit / });
 const needsScope = (page) => page.getByText(msg('en', 'menu.needsFullScope'));
@@ -36,6 +38,7 @@ async function expectReadOnly(page) {
   await expect(newMenu(page)).toHaveCount(0);
   await expect(addCategory(page)).toHaveCount(0);
   await expect(editMenu(page)).toHaveCount(0);
+  await expect(manageMenu(page)).toHaveCount(0);
   await expect(startFresh(page)).toHaveCount(0);
   await expect(importEntry(page)).toHaveCount(0);
   // Read-only means static status indicators, never disabled switches, plus an explanation.
@@ -92,7 +95,13 @@ test.describe('menu workspace permissions', () => {
     await expect(newMenu(page)).toBeVisible();
     await expect(addCategory(page)).toBeVisible();
     await expect(editMenu(page)).toBeVisible();
+    // Secondary action: not on the daily surface, but one keyboard-reachable Manage menu away.
+    await expect(manageMenu(page)).toBeVisible();
+    await expect(startFresh(page)).toHaveCount(0);
+    await manageMenu(page).click();
     await expect(startFresh(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(startFresh(page)).toHaveCount(0);
     // The primary menu already is primary; a non-primary one offers the switch.
     await expect(setPrimary(page)).toHaveCount(0);
     await page.getByRole('combobox', { name: msg('en', 'menu.menus.label') }).selectOption(ID.menuBrunch);
