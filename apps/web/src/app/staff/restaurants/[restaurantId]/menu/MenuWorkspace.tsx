@@ -250,9 +250,13 @@ export function MenuWorkspace({
         categoriesRef.current = data;
         setCategories(data);
         setCategoriesError(null);
+        // A failed initial load must not consume the URL hint; retry validates it against this Menu's Categories.
+        const requestedCategoryId = selectId ?? (
+          restorePendingRef.current && menuId === initialContext.menuId ? initialContext.categoryId : null
+        );
         const nextCategoryId =
-          selectId && data.some((category) => category.id === selectId)
-            ? selectId
+          requestedCategoryId && data.some((category) => category.id === requestedCategoryId)
+            ? requestedCategoryId
             : selectedCategoryIdRef.current === ALL_PRODUCTS && data.length > 0
               ? ALL_PRODUCTS
               : selectedCategoryIdRef.current &&
@@ -281,7 +285,7 @@ export function MenuWorkspace({
         setCategoriesError(describeError(error));
       }
     },
-    [restaurantId, selectCategory],
+    [restaurantId, selectCategory, initialContext],
   );
 
   /**
@@ -333,11 +337,12 @@ export function MenuWorkspace({
         setMenus(data);
         setMenusError(null);
         if (data.length === 0) restorePendingRef.current = false; // nothing to restore into
-        // A Category hint only belongs to the Menu it was meant for: a Menu that no longer exists drops it too.
-        const selectIdKnown = Boolean(selectId && data.some((menu) => menu.id === selectId));
+        // Resolve the entry hint on successful loads, including retry, unless the user has navigated meanwhile.
+        const requestedMenuId = selectId ?? (restorePendingRef.current ? initialContext.menuId : null);
+        const selectIdKnown = Boolean(requestedMenuId && data.some((menu) => menu.id === requestedMenuId));
         const nextMenuId =
-          selectId && data.some((menu) => menu.id === selectId)
-            ? selectId
+          requestedMenuId && selectIdKnown
+            ? requestedMenuId
             : selectedMenuIdRef.current &&
                 data.some((menu) => menu.id === selectedMenuIdRef.current)
               ? selectedMenuIdRef.current
@@ -356,7 +361,7 @@ export function MenuWorkspace({
         setMenusError(describeError(error));
       }
     },
-    [restaurantId, selectMenu],
+    [restaurantId, selectMenu, initialContext],
   );
 
   useEffect(() => {
@@ -368,7 +373,7 @@ export function MenuWorkspace({
     // not in timing). This is the one-time "fetch on mount" call; every
     // other Menu load already goes through selectMenu/loadMenus explicitly.
     queueMicrotask(() => {
-      void loadMenus(initialContext.menuId ?? undefined, initialContext.categoryId ?? undefined);
+      void loadMenus();
     });
     // `initialContext` is only meaningful for this one mount-time restore
     // (`useState` never changes it) -- a later Restaurant-Language or other
@@ -546,6 +551,9 @@ export function MenuWorkspace({
   }
 
   function handleCategoryMoved(movedCategory: Category) {
+    if (movedCategory.menuId !== selectedMenuIdRef.current || movedCategory.id !== selectedCategoryIdRef.current) {
+      restorePendingRef.current = false;
+    }
     if (movedCategory.menuId === selectedMenuId) {
       // Defensive: the "move to" control excludes the current Menu, so this
       // should not happen in practice, but a same-Menu "move" is a no-op --
@@ -611,7 +619,10 @@ export function MenuWorkspace({
         canManage={canManage}
         restaurantId={restaurantId}
         locales={locales}
-        onCreated={(created) => void loadMenus(created.id)}
+        onCreated={(created) => {
+          restorePendingRef.current = false;
+          void loadMenus(created.id);
+        }}
         onUpdated={() => void loadMenus()}
         onPrimaryChanged={() => void loadMenus()}
         onMenuNotFound={() => void loadMenus()}
@@ -622,7 +633,10 @@ export function MenuWorkspace({
           restaurantId={restaurantId}
           primaryMenuId={currentPrimaryMenu.id}
           primaryMenuName={currentPrimaryMenu.translation.name}
-          onCompleted={(menuId) => void loadMenus(menuId)}
+          onCompleted={(menuId) => {
+            restorePendingRef.current = false;
+            void loadMenus(menuId);
+          }}
         />
       ) : null}
 
@@ -658,10 +672,16 @@ export function MenuWorkspace({
           }}
           canManage={canManage}
           onCreated={(created) => {
-            if (selectedMenuId) void loadCategories(selectedMenuId, created.id);
+            if (selectedMenuId && selectedMenuIdRef.current === selectedMenuId) {
+              restorePendingRef.current = false;
+              void loadCategories(selectedMenuId, created.id);
+            }
           }}
           onUpdated={(updated) => {
-            if (selectedMenuId) void loadCategories(selectedMenuId, updated.id);
+            if (selectedMenuId && selectedMenuIdRef.current === selectedMenuId) {
+              if (updated.id !== selectedCategoryIdRef.current) restorePendingRef.current = false;
+              void loadCategories(selectedMenuId, updated.id);
+            }
           }}
           onMoved={handleCategoryMoved}
           onCategoryNotFound={() => {

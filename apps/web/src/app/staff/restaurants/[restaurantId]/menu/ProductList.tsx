@@ -22,7 +22,7 @@ import { DragGrip, MoveArrows, useDragReorder } from '../../../../../components/
 import { AvailabilityBadge, FeaturedBadge, ProductHiddenBadge } from './StatusBadges';
 import { DailyOperationsStrip } from './DailyOperationsStrip';
 import { deriveDailyOperations, isChipActive, toggleChip, type ListFilters } from '../../../../../lib/menu/daily-operations';
-import { NO_FILTERS, withMenuContext, type MenuContext } from '../../../../../lib/menu/menu-context-url';
+import { MAX_SEARCH_LENGTH, NO_FILTERS, withMenuContext, type MenuContext } from '../../../../../lib/menu/menu-context-url';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 
 /** One shared column template so the header and every row line up, with the name taking all the slack (and truncating) instead of pushing the other columns off screen. */
@@ -309,7 +309,8 @@ export function ProductList({
                   <IconSearch className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={searchQuery}
-                    onChange={(event) => onFiltersChange({ ...filters, search: event.target.value })}
+                    maxLength={MAX_SEARCH_LENGTH}
+                    onChange={(event) => onFiltersChange({ ...filters, search: event.target.value.slice(0, MAX_SEARCH_LENGTH) })}
                     placeholder={t('menu.products.searchPlaceholder')}
                     className="ps-8 max-lg:min-h-11"
                     aria-label={t('menu.products.searchAria')}

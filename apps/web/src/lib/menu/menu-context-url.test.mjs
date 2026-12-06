@@ -153,6 +153,20 @@ test('search text is encoded and survives a round trip, including Arabic, ampers
   }
 });
 
+test('a 100-character search round trips through menu, editor and mirrored URLs', () => {
+  const search = 'a&ب '.repeat(25).trimEnd() + 'z';
+  assert.equal(search.length, 100);
+  const context = ctx({ menuId: 'menu-b', categoryId: 'cat-3', filters: { search, status: 'ACTIVE', availability: 'AVAILABLE' } });
+  const urls = [
+    menuPageHref('r1', context),
+    withMenuContext('/editor', context, { categoryId: 'cat-3' }),
+    `/menu?${replaceMenuContextInSearch('?utm=keep&q=old', context)}`,
+  ];
+  for (const url of urls) {
+    assert.deepEqual(resolveMenuContext(parse(new URL(url, 'https://example.test').search), CATALOGUE), context);
+  }
+});
+
 test('build then parse is the identity for every valid context', () => {
   for (const status of ['ALL', 'ACTIVE', 'INACTIVE']) {
     for (const availability of ['ALL', 'AVAILABLE', 'SOLD_OUT']) {

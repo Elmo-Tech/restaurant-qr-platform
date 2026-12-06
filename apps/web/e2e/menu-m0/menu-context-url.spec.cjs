@@ -160,6 +160,49 @@ test.describe('reload and direct URL restoration', () => {
     expect(stub.reads(new RegExp(`categories\\?menuId=${ID.menuBrunch}`))).toHaveLength(0);
   });
 
+  for (const [resource, endpoint] of [['menus', /\/menus$/], ['categories', /\/categories$/]]) {
+    test(`initial ${resource} failure and retry preserve the requested selection and filters`, async ({ page, context }) => {
+      const expected = { menu: ID.menuBrunch, category: ID.catBrunch, q: 'shak', status: 'ACTIVE', availability: 'AVAILABLE' };
+      const query = `?${new URLSearchParams(expected)}`;
+      const stub = await h.openMenu(page, context, {
+        query, wait: 'none', before: (api) => api.fail('GET', endpoint),
+      });
+      const retry = page.getByRole('button', { name: msg('en', 'common.retry') });
+      await expect(retry).toBeVisible();
+      // The debounce must not replace an unresolved hint with a default during the failure.
+      await page.waitForTimeout(600);
+      expect(params(page)).toMatchObject(expected);
+      stub.clearRules();
+      await retry.click();
+      await expect.poll(() => h.rowNames(page)).toEqual(['Shakshuka']);
+      await expect(menuSelect(page)).toHaveValue(ID.menuBrunch);
+      await expect(h.categoryButton(page, 'Brunch Plates')).toHaveAttribute('aria-current', 'true');
+      await expect(h.searchBox(page)).toHaveValue('shak');
+      await expect(h.statusFilter(page)).toHaveValue('ACTIVE');
+      await expect(h.availabilityFilter(page)).toHaveValue('AVAILABLE');
+      await urlHas(page, expected);
+    });
+  }
+
+  test('a 100-character search survives the URL, editor Back and reload', async ({ page, context }) => {
+    const value = 'a&ب '.repeat(25).trimEnd() + 'z';
+    expect(value).toHaveLength(100);
+    await h.openMenu(page, context);
+    await h.categoryButton(page, 'Drinks').click();
+    await h.searchBox(page).fill(`${value}extra`);
+    await expect(h.searchBox(page)).toHaveValue(value);
+    await urlHas(page, { menu: ID.menuMain, category: ID.catDrinks, q: value });
+    await addProduct(page).click();
+    await page.locator('#product-name').waitFor();
+    expect(params(page)).toMatchObject({ menu: ID.menuMain, category: ID.catDrinks, q: value });
+    await back(page).click();
+    await expect(h.searchBox(page)).toHaveValue(value);
+    await page.reload();
+    await expect(h.searchBox(page)).toHaveValue(value);
+    await expect(h.categoryButton(page, 'Drinks')).toHaveAttribute('aria-current', 'true');
+    await urlHas(page, { menu: ID.menuMain, category: ID.catDrinks, q: value });
+  });
+
   test('filters alone restore on the default menu and category', async ({ page, context }) => {
     await h.openMenu(page, context, { query: '?status=INACTIVE', wait: 'none' });
     await expect.poll(() => h.rowNames(page)).toEqual(['Veggie Burger']);

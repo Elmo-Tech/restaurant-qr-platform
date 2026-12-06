@@ -23,7 +23,7 @@ Source of intent: `MENU_PRODUCTS_APPROVED_UX.md`, Flow 1 step 5 — "Save and sh
 | `status` | Visibility filter (`ACTIVE` = visible, `INACTIVE` = hidden from the guest menu) | All statuses |
 | `availability` | Availability filter (`AVAILABLE` / `SOLD_OUT`) | All availability |
 
-- **Defaults are never written.** A plain `/menu` is "primary Menu, All products, no filters" exactly as before.
+- A plain `/menu` means "primary Menu, All products, no filters" exactly as before. Once selection settles, the mirror writes `menu=<primary>&category=all`; default search and filters are omitted.
 - The in-memory All-products sentinel (`__all_products__`) never appears in a URL; the token is `all`.
 - A `category` without a usable `menu` means nothing and is ignored.
 
@@ -69,7 +69,7 @@ The plan says "read once on the server page". The page now mirrors its state wit
 
 ### Filter reset (unchanged behaviour, now explicit)
 
-A different Menu or a different Category starts with a clean search and both filters, exactly as the keyed list did; selecting the **same** Category again changes nothing. Restoring a URL is not a navigation: while the context from the URL is being applied (until the first Category load completes or the user acts), the Menu / Category selections that restore it do not reset the restored filters. The URL follows: the cleared parameters disappear.
+A different Menu or a different Category starts with a clean search and both filters, exactly as the keyed list did; selecting the **same** Category again changes nothing. Restoring a URL is not a navigation: while the context from the URL is being applied (until the first successful Category load or the user acts), the Menu / Category selections that restore it do not reset the restored filters. The URL follows: the cleared parameters disappear.
 
 ## Preserved
 
@@ -84,7 +84,7 @@ A different Menu or a different Category starts with a clean search and both fil
 - Browser Back / Forward **within** the menu page does not step through categories or filters: the URL mirror uses `replaceState` on purpose (no excess history entries). Back from the editor does restore the context.
 - Back returns to **where the user was**, not to where the product ended up: if the user moved the product to another Category in the editor, Back still opens the original scope (which may no longer list it).
 - Search typed less than 250 ms before closing the tab is not in the URL.
-- Pasted `q` longer than 100 characters is truncated.
+- Search input is limited to 100 characters; a pasted URL `q` longer than 100 characters is truncated.
 - The mirror also writes the default selection (`menu=<primary>&category=all`) after a plain `/menu` load, so a reload is deterministic. This changes the address bar only, never the behaviour.
 
 ## Evidence
