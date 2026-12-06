@@ -72,6 +72,8 @@ interface CategoryNavigationProps {
   productCounts: Record<string, number> | null;
   /** Drag-and-drop / arrow ordering: gets the full new order of this Menu's Categories. */
   onReorder: (categoryIds: string[]) => void;
+  /** Phase 6A-7: an order of this Menu's Categories is being saved -- the controls wait for it. */
+  reorderBusy?: boolean;
   /** Incremented by the Products empty state to open this component's existing Create Category dialog. */
   createRequest?: number;
 }
@@ -166,6 +168,7 @@ export function CategoryNavigation({
   onMenuNotFound,
   productCounts,
   onReorder,
+  reorderBusy = false,
   createRequest,
 }: CategoryNavigationProps) {
   const { t } = useStaffI18n();
@@ -174,7 +177,8 @@ export function CategoryNavigation({
   const [reorderMode, setReorderMode] = useState(false);
   const categoryIds = useMemo(() => (categories ?? []).map((category) => category.id), [categories]);
   const canReorder = canManage && categoryIds.length > 1;
-  const reorder = useDragReorder({ ids: categoryIds, enabled: canReorder, onReorder });
+  // Phase 6A-7: while the order is being saved the controls stay in place but do not accept a move.
+  const reorder = useDragReorder({ ids: categoryIds, enabled: canReorder && !reorderBusy, onReorder });
   const [mode, setMode] = useState<'idle' | 'create' | 'edit'>('idle');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<CategoryFormState>(EMPTY_FORM);
@@ -645,6 +649,13 @@ export function CategoryNavigation({
             />
           ) : null}
 
+          {/* Phase 6A-7: the order of this Menu's Categories is being saved. */}
+          {reorderBusy ? (
+            <p data-testid="reorder-saving" className="text-xs text-muted-foreground" role="status">
+              {t('menu.reorder.saving')}
+            </p>
+          ) : null}
+
           {categories !== null && categories.length > 0 ? (
             <ul
               className={`flex gap-2 pb-1 xl:flex-col xl:gap-1 xl:overflow-visible xl:pb-0 ${
@@ -756,6 +767,7 @@ export function CategoryNavigation({
                           index={index}
                           count={categoryIds.length}
                           onMove={(delta) => reorder.moveBy(category.id, delta)}
+                          disabled={reorderBusy}
                           className="xl:hidden"
                         />
                       ) : null}

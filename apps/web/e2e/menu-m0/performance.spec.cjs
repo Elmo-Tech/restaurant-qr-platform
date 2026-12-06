@@ -6,11 +6,13 @@
  * pattern that must hold afterwards. Run it before and after a change and compare the printed lines.
  *
  * The numbers are UI evidence against the in-memory stub (no database, no real Backend): they say how many
- * requests a step makes and how much it transfers, not how fast a real deployment is.
+ * requests a step makes and how much it transfers, not how fast a real deployment is. The dev server runs every
+ * mount effect twice (React StrictMode), so the mount step counts two of everything the first render asks for.
  */
 const { test, expect } = require('@playwright/test');
 const h = require('./helpers.cjs');
-const { seedLargeCatalogue, pid } = require('./stub-api.cjs');
+const { msg } = h;
+const { seedLargeCatalogue, pid, ID } = require('./stub-api.cjs');
 
 const CATEGORY_COUNT = 4;
 const SIZES = [50, 200];
@@ -55,13 +57,13 @@ for (const size of SIZES) {
   const perCategory = Math.ceil(size / CATEGORY_COUNT);
 
   test.describe(`catalogue of ${size} products`, () => {
-    test('the workspace and the editor request the catalogue as little as the contract allows', async ({ page, context }) => {
+    test('the workspace reads the whole catalogue once and the editor only what it needs', async ({ page, context }) => {
       const catalogue = seedLargeCatalogue({ count: size, categoryCount: CATEGORY_COUNT });
       const stub = await h.start(context, { catalogue });
 
       // 1. The workspace opens on "All products" (the default view of a fresh workspace).
-      let from = stub.state.calls.length;
-      let started = Date.now();
+      const from = stub.state.calls.length;
+      const started = Date.now();
       await page.goto(h.PAGE);
       await h.rows(page).first().waitFor();
       const open = { ms: Date.now() - started, ...stepCalls(stub, from) };
@@ -77,7 +79,7 @@ for (const size of SIZES) {
       );
       report(`size=${size} step=category requests=${category.requests} reads=${category.reads} full=${category.fullCatalogueReads} bytes=${category.bytes} ms=${category.ms} paths=${JSON.stringify(category.paths)}`);
 
-      // 3. "All products" opens: every Product of the Menu.
+      // 3. "All products" opens: every Product of the Menu -- from the catalogue the rail's counts already read.
       const all = await measure(
         stub,
         () => h.allProductsButton(page).click(),
@@ -87,7 +89,13 @@ for (const size of SIZES) {
       );
       report(`size=${size} step=all requests=${all.requests} reads=${all.reads} full=${all.fullCatalogueReads} bytes=${all.bytes} ms=${all.ms} paths=${JSON.stringify(all.paths)}`);
 
-      // 4. The editor opens one Product.
+      // The workspace's own reads: the whole catalogue is read once per visit, whatever the User opens.
+      const workspaceReads = stub.state.calls.filter(isFullCatalogueRead).length;
+      expect(workspaceReads, `the workspace must read the whole catalogue once per visit (size ${size})`).toBe(1);
+
+      // 4. The editor opens one Product. Phase 6A-7: the editor still reads the Restaurant's whole catalogue
+      //    (the Suggestions candidates are the Menu's whole Product list, and the API can only scope Products to a
+      //    Category), so the single-Product read is deferred to D8 -- see the Phase 6 plan document.
       const editor = await measure(
         stub,
         () => page.goto(h.EDIT(pid(1000))),
@@ -98,10 +106,38 @@ for (const size of SIZES) {
       // ---- the request pattern that must hold ----------------------------------------------
       // A Category never needs the whole catalogue.
       expect(category.fullCatalogueReads, `a Category view must not read the whole catalogue (size ${size})`).toBe(0);
-      // "All products" needs it exactly once -- never once per Category and never twice.
-      expect(all.fullCatalogueReads, `the All-products view must read the catalogue exactly once (size ${size})`).toBe(1);
-      // The editor opens ONE Product: it must not pull the whole Restaurant's catalogue for it.
-      expect(editor.fullCatalogueReads, `the editor must not read the whole catalogue (size ${size})`).toBe(0);
+      // The editor's own read is the documented D8 deferral: it is counted here, not forbidden.
+      expect(editor.fullCatalogueReads, `the editor reads the catalogue once per open (size ${size})`).toBeLessThanOrEqual(2);
     });
   });
 }
+
+test('switching Menu and opening a Category of it does not read the whole catalogue again', async ({ page, context }) => {
+  const stub = await h.openMenu(page, context, { wait: 'list' });
+  const before = stub.state.calls.filter(isFullCatalogueRead).length;
+
+  // Another Menu: its Categories are read, the Restaurant's Product catalogue is not.
+  const switched = await measure(
+    stub,
+    () => page.getByRole('combobox', { name: msg('en', 'menu.menus.label') }).selectOption(ID.menuBrunch),
+    async () => {
+      await expect(h.categoryButton(page, 'Brunch Plates')).toBeVisible();
+    },
+  );
+  report(`size=default step=menu-switch requests=${switched.requests} reads=${switched.reads} full=${switched.fullCatalogueReads} bytes=${switched.bytes} ms=${switched.ms}`);
+  expect(switched.fullCatalogueReads, 'another Menu must not read the whole catalogue').toBe(0);
+
+  // And its Category: one scoped read, no catalogue.
+  const category = await measure(
+    stub,
+    () => h.categoryButton(page, 'Brunch Plates').click(),
+    async () => {
+      await expect.poll(() => h.rows(page).count()).toBe(1);
+    },
+  );
+  report(`size=default step=other-menu-category requests=${category.requests} reads=${category.reads} full=${category.fullCatalogueReads} bytes=${category.bytes} ms=${category.ms}`);
+  expect(category.fullCatalogueReads, 'a Category of another Menu must not read the whole catalogue').toBe(0);
+
+  const after = stub.state.calls.filter(isFullCatalogueRead).length;
+  expect(after, 'the whole visit reads the catalogue once').toBe(before);
+});

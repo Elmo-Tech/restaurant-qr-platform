@@ -16,8 +16,9 @@ Tags: **[FE]** frontend-only (no API, schema or dependency change). **[XL]** cro
 | **6A-3 Daily operations strip** | **Merged, not deployed.** PR #123, merge commit `32d64930ceec9d079d1650add524cec92c67b439` (parents: `1693be4f…` and the approved head `59c1a2b0bcabb6bdbdab3064ae28ac4fc3be6f36`), merged with a merge commit and an exact-head guard. The final review approved that head with 15 of 15 CI checks and 279 of 279 menu-m0 browser tests (read from GitHub); the newly triggered Strix review then also passed (16 checks passed, CodeRabbit skipped). Accepted at review: the documented limitations (counts describe the loaded scope only; a chip replaces the search and the other filter) and one isolated, non-reproducible test timeout in `states.spec.cjs` that passed on rerun. | PR #123, `apps/web/e2e/menu-m0/README.md` |
 | **6A-4 Menu context in the URL** | **Merged, not deployed.** PR #124, merge commit `9c6f2569a9dc4049ad4bdb41802bbb8e5ecd0b31`. Contract and evidence: `docs/03-ui-ux/wayta-approved/evidence/menu-6a-4/CONTEXT_URL_CONTRACT.md`. Deviation from the wording below: the context is read on the client (`useSearchParams`) rather than on the server page, so the browser's Back button restores the context the page mirrored into the URL (rationale in the contract). | PR #124 |
 | **6A-5 Pricing clarity and mobile editor ergonomics** | **Merged, not deployed.** PR #127, merge commit `87885871e88317e8ec6d6db998dd704d732da5b3`. | PR #127 |
-| **6A-6 First-use guidance and secondary actions** | **Draft PR, awaiting review (not merged, not deployed).** Frontend only: contextual empty states for first Menu → first Category → first Product, Add Product kept visible with actionable guidance while no Category exists, and "Start fresh" moved into a secondary "Manage" menu with its confirmation, permissions and request body unchanged. | Draft PR |
-| 6A-7 and later | Not started | — |
+| **6A-6 First-use guidance and secondary actions** | **Merged, not deployed.** PR #128, merge commit `9092097ed39677170e87753d3296b683dc10ed2c` (parents: `87885871…` and the approved head `9dd22720…`). Frontend only: contextual empty states for first Menu → first Category → first Product, Add Product kept visible with actionable guidance while no Category exists, and "Start fresh" moved into a secondary "Manage" menu with its confirmation, permissions and request body unchanged. | PR #128 |
+| **6A-7 Reorder safety and list performance** | **Draft PR, awaiting review (not merged, not deployed).** Frontend only: one reorder write per list at a time (a synchronous lock; a move made during a write is queued and sent after it; a write whose list the User has left is never applied), `ORDER_MISMATCH` with its own localized message and an authoritative reload, and the Restaurant's Product catalogue read once per workspace visit instead of on every change of the Category list. The editor's single-Product read is deferred to D8 (see section 4, 6A-7). | Draft PR |
+| 6A-8 and later | Not started | — |
 
 ## 1. Summary
 
@@ -160,6 +161,52 @@ flowchart LR
 - **Files:** `M/MenuWorkspace.tsx`, `M/reorder.tsx`, `M/products/ProductEditor.tsx` (data loading only).
 - **Acceptance:** an in-flight lock for reorders; `ORDER_MISMATCH` triggers a refetch with a specific message; product counts no longer refetch every product on each category change; the editor no longer loads the whole restaurant to open one product **if** the list-by-category read is sufficient (otherwise deferred to D8, which would need a single-product read). **Measure first** with 50- and 200-product fixtures; add windowing only if the measurement shows a need.
 - **Tests:** unit for the reorder queue; e2e for overlapping moves and the mismatch path.
+
+**Delivered (2026-12-06, draft PR — frontend only, no API, schema or dependency change).**
+
+*Reorder safety.* The coordination rules are a pure module (`lib/menu/reorder-coordinator.ts` + unit test): one write per
+list at a time (the lock is taken in the same tick as the tap, in a ref, not in state), a move made while a write
+runs is **queued** and sent as the next write when that one finishes (never as an overlapping write), a write whose
+Menu or Category the User has left is marked stale and its late answer is dropped, and every failure ends in an
+authoritative reload of the Backend's order. `ORDER_MISMATCH` (409) now has its own message in English and Arabic
+("This list was reordered somewhere else. The list was reloaded — try again."); the generic "could not save" text
+stays for the other failures. The controls are disabled while the order is being saved and the list says so
+("Saving the new order…"). The Category rail follows the same rules as the Product list.
+
+*Measured first (50- and 200-Product fixtures, `apps/web/e2e/menu-m0/performance.spec.cjs`, the same spec before
+and after, same machine, same stub):*
+
+| Step (200 Products) | Before | After |
+| --- | --- | --- |
+| Workspace opens (All products) | 12 requests, **4** whole-catalogue reads, 292,523 bytes, 1312 ms | 9 requests, **1** whole-catalogue read, 75,413 bytes, 1173 ms |
+| Open one Category | 1 request, 0 whole-catalogue reads, 18,100 bytes, 128 ms | 1 request, 0 whole-catalogue reads, 18,100 bytes, 172 ms |
+| Open "All products" | 1 request, **1** whole-catalogue read, 72,370 bytes, 181 ms | **0** requests, 0 whole-catalogue reads, 0 bytes, 174 ms |
+| Switch Menu | 1 request + **1** whole-catalogue read | 1 request, 0 whole-catalogue reads (233 bytes) |
+| Open a Category of the other Menu | 1 request + 1 whole-catalogue read | 1 request, 0 whole-catalogue reads (386 bytes) |
+| Open one Product in the editor | 20 requests, 1 whole-catalogue read (72,370 bytes), 1060 ms | unchanged (the D8 deferral below) |
+
+The 50-Product fixture shows the same pattern (75,323 → 21,113 bytes on open; the "All products" view goes from
+18,070 bytes to 0). The dev server runs every mount effect twice (React StrictMode), so the "open" row counts two of
+everything the first render asks for; the request counts above are the measured ones, not the logical ones.
+
+*What changed.* The Restaurant's Product catalogue is read **once per workspace visit** and kept as a snapshot: the
+rail's per-Category counts and the "All products" view are both built from it, so neither a Menu switch, a Category
+edit, a Category reorder nor an "All products" navigation reads it again. A local change (a confirmed availability
+write, a confirmed order) is written into the snapshot, so the "All products" view never shows an older state than
+the workspace knows.
+
+*Deferred to D8, with the reason.* The editor still reads the Restaurant's whole Product catalogue, because within
+the existing API the **list-by-category read is not sufficient**: the Suggestions candidates are the *Menu's* whole
+Product list (the API can only scope Products to a Category, not to a Menu), and a Product moved to a Category of
+another Menu needs that Category's Products for its order. A single-Product read (`GET /products/:id`) plus a
+Menu-scoped Product list would let the editor open one Product with exactly the data it needs in one round trip --
+that is D8, and it is an API change, so it is not in this PR. **No virtualization was added**: the measurement shows
+no rendering problem at 200 Products (the list is a plain list; the request pattern, not the DOM, was the cost).
+
+*Limitations (accepted, documented).* The "All products" view is served from the snapshot: a Product created by
+somebody else while the workspace stays open appears after an explicit Retry or a reload, not by itself. Two people
+reordering the same list at the same time still end in `ORDER_MISMATCH` -- now explained and reloaded, but the
+Backend has no ordering version to merge two writers (that is 6B/D5).
 
 ### 6A-8 — Import review and image-flow recovery (frontend-only gaps)
 - **Files:** `M/import/ImportReview.tsx`, `M/import/MenuImportWorkspace.tsx`, `M/products/ProductEditor.tsx` (assign retry), `lib/menu-import/*`, `components/menu/ImageField.tsx`, `messages/menu.ts`, `messages/menuImport.ts`.

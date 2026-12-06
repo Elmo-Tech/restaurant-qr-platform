@@ -189,13 +189,15 @@ test.describe('reordering', () => {
     await expect(page.getByRole('button', { name: msg('en', 'menu.reorder.down', { name: 'Classic Burger' }) })).toBeVisible();
   });
 
+  // Phase 6A-7: an `ORDER_MISMATCH` answer has its own message now (the list changed elsewhere), and the
+  // saved order is reloaded -- the generic "could not save" text is for the other failures.
   test('a failed reorder tells the user and reloads the saved order', async ({ page, context }) => {
     const stub = await h.openMenu(page, context);
     await h.categoryButton(page, 'Burgers').click();
     await expect.poll(() => h.rowNames(page)).toHaveLength(4);
     stub.fail('PUT', /\/products\/order$/, { status: 409, code: 'ORDER_MISMATCH', message: 'The list changed.' });
     await page.getByRole('button', { name: msg('en', 'menu.reorder.down', { name: 'Classic Burger' }) }).click();
-    await expect(page.getByRole('alert').filter({ hasText: msg('en', 'menu.reorder.failed') })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: msg('en', 'menu.reorder.mismatch') })).toBeVisible();
     await expect.poll(() => h.rowNames(page)).toEqual(['Classic Burger', 'Spicy Chicken Burger', 'Veggie Burger', 'Double Smash']);
     expect(stub.product(pid(1)).displayOrder).toBe(0);
   });

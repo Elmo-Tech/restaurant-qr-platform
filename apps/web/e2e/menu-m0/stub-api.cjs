@@ -13,6 +13,7 @@
  *   GET   /locales                                  { defaultLocale, locales[] }
  *   GET   /menus, /categories[?menuId], /products[?categoryId]          read (needs `menu.view`)
  *   POST  /menus, /categories                        create (Phase 6A-6 first-use journey)
+ *   PUT   /categories/order                      { menuId, categoryIds }; 409 ORDER_MISMATCH when stale (Phase 6A-7)
  *   POST  /menus/start-fresh                         { expectedPrimaryMenuId, confirmation } -> { menuId, changed }
  *   POST  /products                                 create
  *   PATCH /products/:id                             update (name / description write the default translation)
@@ -352,6 +353,18 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
       if (!mayView) return denied();
       const menuId = url.searchParams.get('menuId');
       return data(clone(state.categories.filter((row) => !menuId || row.menuId === menuId)));
+    }
+    if (method === 'PUT' && rest === '/categories/order') {
+      if (!mayWrite) return denied();
+      const inMenu = state.categories.filter((row) => row.menuId === body?.menuId);
+      const sent = body?.categoryIds ?? [];
+      const same = sent.length === inMenu.length && inMenu.every((row) => sent.includes(row.id));
+      if (!same) return error(409, 'ORDER_MISMATCH', 'The list changed. Reload and try again.');
+      sent.forEach((id, index) => {
+        const row = state.categories.find((candidate) => candidate.id === id);
+        if (row) row.displayOrder = index;
+      });
+      return data({ categoryIds: sent });
     }
     if (method === 'POST' && rest === '/categories') {
       if (!mayWrite) return denied();
