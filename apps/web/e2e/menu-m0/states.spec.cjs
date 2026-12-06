@@ -44,19 +44,28 @@ test.describe('empty states', () => {
     await expect(page.getByRole('button', { name: msg('en', 'menu.menus.new') })).toHaveCount(0);
   });
 
-  test('a menu without categories: asks for a category first and never offers Add Product', async ({ page, context }) => {
+  test('a menu without categories: Add Product stays visible and guides the manager to create a category first', async ({ page, context }) => {
     await h.openMenu(page, context, { permissions: MANAGE, catalogue: catalogue({ categories: false }), wait: 'none' });
     await expect(page.getByText(msg('en', 'menu.categories.emptyTitle'))).toBeVisible();
     await expect(page.getByText(msg('en', 'menu.categories.emptyHint'))).toBeVisible();
     await expect(page.getByRole('button', { name: msg('en', 'menu.categories.add') }).first()).toBeVisible();
-    await expect(page.getByText(msg('en', 'menu.products.selectCategory'))).toBeVisible();
-    // A Product cannot exist without a Category (Approved UX, Flow 2 step 0).
+    // Phase 6A-6: the product panel keeps Add Product visible with actionable guidance instead of hiding it.
+    await expect(page.getByText(msg('en', 'menu.products.noCategoryTitle'))).toBeVisible();
+    await expect(page.getByText(msg('en', 'menu.products.noCategoryHint'))).toBeVisible();
+    await expect(page.getByRole('button', { name: msg('en', 'menu.categories.create') })).toBeVisible();
+    // It is guidance, not a dead link: a Product cannot exist without a Category (Approved UX, Flow 2 step 0), so
+    // no Product editor route is offered until one exists.
     await expect(addProduct(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: msg('en', 'menu.products.add') })).toBeVisible();
     await h.stopStub();
 
     await h.openMenu(page, context, { permissions: VIEW_ONLY, catalogue: catalogue({ categories: false }), wait: 'none' });
     await expect(page.getByText(msg('en', 'menu.categories.emptyTitle'))).toBeVisible();
+    await expect(page.getByText(msg('en', 'menu.categories.emptyHintReadOnly'))).toBeVisible();
     await expect(page.getByRole('button', { name: msg('en', 'menu.categories.add') })).toHaveCount(0);
+    // Read-only keeps the plain explanation and no fake action.
+    await expect(page.getByText(msg('en', 'menu.products.selectCategory'))).toBeVisible();
+    await expect(page.getByRole('button', { name: msg('en', 'menu.products.add') })).toHaveCount(0);
   });
 
   test('a category without products: empty state with Add Product for a manager (to that category), nothing for view-only', async ({ page, context }) => {

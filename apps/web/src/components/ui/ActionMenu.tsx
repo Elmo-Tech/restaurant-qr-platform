@@ -28,11 +28,14 @@ export function ActionMenu({
   label,
   items,
   className,
+  triggerLabel,
 }: {
   /** Accessible name of the trigger, e.g. "More actions for Table 12". */
   label: string;
   items: readonly ActionMenuItem[];
   className?: string;
+  /** Visible label for a discoverable secondary-action menu; omitted for the compact overflow trigger. */
+  triggerLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<'down' | 'up'>('down');
@@ -97,7 +100,7 @@ export function ActionMenu({
       <button
         ref={triggerRef}
         type="button"
-        aria-label={label}
+        aria-label={triggerLabel ?? label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -108,13 +111,23 @@ export function ActionMenu({
             setOpen(true);
           }
         }}
-        className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border bg-secondary text-secondary-foreground shadow-sm outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted"
+        className={cn(
+          'inline-flex h-10 items-center justify-center rounded-md border border-border bg-secondary text-secondary-foreground shadow-sm outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted',
+          triggerLabel ? 'gap-2 px-3 text-sm font-medium' : 'w-10',
+        )}
       >
-        <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">
-          <circle cx="5" cy="12" r="1.75" />
-          <circle cx="12" cy="12" r="1.75" />
-          <circle cx="19" cy="12" r="1.75" />
-        </svg>
+        {triggerLabel ? <span>{triggerLabel}</span> : null}
+        {triggerLabel ? (
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="1.75" />
+            <circle cx="12" cy="12" r="1.75" />
+            <circle cx="19" cy="12" r="1.75" />
+          </svg>
+        )}
       </button>
 
       {open ? (

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -71,6 +72,8 @@ interface CategoryNavigationProps {
   productCounts: Record<string, number> | null;
   /** Drag-and-drop / arrow ordering: gets the full new order of this Menu's Categories. */
   onReorder: (categoryIds: string[]) => void;
+  /** Incremented by the Products empty state to open this component's existing Create Category dialog. */
+  createRequest?: number;
 }
 
 interface CategoryFormState {
@@ -163,6 +166,7 @@ export function CategoryNavigation({
   onMenuNotFound,
   productCounts,
   onReorder,
+  createRequest,
 }: CategoryNavigationProps) {
   const { t } = useStaffI18n();
   // Touch / small screens: ordering is an explicit mode (arrows), because a row of
@@ -182,6 +186,7 @@ export function CategoryNavigation({
   const [imageUploadBusy, setImageUploadBusy] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const lastCreateRequestRef = useRef(createRequest);
 
   const secondaryLocales = useMemo(
     () => locales?.locales.filter((row) => !row.isDefault && row.isActive).map((row) => row.locale) ?? [],
@@ -206,7 +211,7 @@ export function CategoryNavigation({
     onChoose: () => { setPendingImageFile(null); setImageError(null); },
   });
 
-  function startCreate() {
+  const startCreate = useCallback(() => {
     suggestions.reset();
     setMode('create');
     setEditingId(null);
@@ -216,7 +221,15 @@ export function CategoryNavigation({
     setPendingImageFile(null);
     setEditingImageAssetPath(null);
     setImageError(null);
-  }
+  }, [suggestions]);
+
+  useEffect(() => {
+    if (createRequest === lastCreateRequestRef.current) return;
+    lastCreateRequestRef.current = createRequest;
+    if (!createRequest || !canManage || !menuId) return;
+    // Match the existing Dialog-open focus scheduling without creating a second Category mutation path.
+    queueMicrotask(startCreate);
+  }, [canManage, createRequest, menuId, startCreate]);
 
   function startEdit(category: Category) {
     suggestions.reset();
@@ -592,14 +605,8 @@ export function CategoryNavigation({
                 {reorderMode ? t('menu.reorder.done') : t('menu.reorder.start')}
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={startCreate}
-              aria-label={t('menu.categories.add')}
-            >
-              <IconPlus className="h-4 w-4" />
+            <Button type="button" variant="secondary" size="sm" onClick={startCreate}>
+              <IconPlus className="h-3.5 w-3.5" /> {t('menu.categories.add')}
             </Button>
           </>
         ) : undefined
@@ -627,7 +634,7 @@ export function CategoryNavigation({
               compact
               icon={<IconImage />}
               title={t('menu.categories.emptyTitle')}
-              description={t('menu.categories.emptyHint')}
+              description={canManage ? t('menu.categories.emptyHint') : t('menu.categories.emptyHintReadOnly')}
               action={
                 canManage ? (
                   <Button variant="secondary" size="sm" onClick={startCreate}>

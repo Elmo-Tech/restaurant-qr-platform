@@ -8,14 +8,16 @@ Method: three read-only code audits (staff Web workspace; backend Product contra
 
 Tags: **[FE]** frontend-only (no API, schema or dependency change). **[XL]** cross-layer (API contract and/or data), needs explicit review.
 
-## Implementation status (updated 2026-12-03)
+## Implementation status (updated 2026-12-06)
 
 | Step | State | Evidence |
 | --- | --- | --- |
 | 6A-0 – 6A-2 | Merged | Earlier PRs |
 | **6A-3 Daily operations strip** | **Merged, not deployed.** PR #123, merge commit `32d64930ceec9d079d1650add524cec92c67b439` (parents: `1693be4f…` and the approved head `59c1a2b0bcabb6bdbdab3064ae28ac4fc3be6f36`), merged with a merge commit and an exact-head guard. The final review approved that head with 15 of 15 CI checks and 279 of 279 menu-m0 browser tests (read from GitHub); the newly triggered Strix review then also passed (16 checks passed, CodeRabbit skipped). Accepted at review: the documented limitations (counts describe the loaded scope only; a chip replaces the search and the other filter) and one isolated, non-reproducible test timeout in `states.spec.cjs` that passed on rerun. | PR #123, `apps/web/e2e/menu-m0/README.md` |
-| **6A-4 Menu context in the URL** | **Draft PR, awaiting final review.** Contract and evidence: `docs/03-ui-ux/wayta-approved/evidence/menu-6a-4/CONTEXT_URL_CONTRACT.md`. Deviation from the wording below: the context is read on the client (`useSearchParams`) rather than on the server page, so the browser's Back button restores the context the page mirrored into the URL (rationale in the contract). | Draft PR |
-| 6A-5 and later | Not started | — |
+| **6A-4 Menu context in the URL** | **Merged, not deployed.** PR #124, merge commit `9c6f2569a9dc4049ad4bdb41802bbb8e5ecd0b31`. Contract and evidence: `docs/03-ui-ux/wayta-approved/evidence/menu-6a-4/CONTEXT_URL_CONTRACT.md`. Deviation from the wording below: the context is read on the client (`useSearchParams`) rather than on the server page, so the browser's Back button restores the context the page mirrored into the URL (rationale in the contract). | PR #124 |
+| **6A-5 Pricing clarity and mobile editor ergonomics** | **Merged, not deployed.** PR #127, merge commit `87885871e88317e8ec6d6db998dd704d732da5b3`. | PR #127 |
+| **6A-6 First-use guidance and secondary actions** | **Draft PR, awaiting review (not merged, not deployed).** Frontend only: contextual empty states for first Menu → first Category → first Product, Add Product kept visible with actionable guidance while no Category exists, and "Start fresh" moved into a secondary "Manage" menu with its confirmation, permissions and request body unchanged. | Draft PR |
+| 6A-7 and later | Not started | — |
 
 ## 1. Summary
 

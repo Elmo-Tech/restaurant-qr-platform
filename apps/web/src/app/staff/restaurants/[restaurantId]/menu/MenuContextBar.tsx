@@ -22,6 +22,7 @@ import {
   isUnauthenticatedError,
   redirectToLogin,
 } from '../../../../../lib/menu/error-message';
+import { ActionMenu } from '../../../../../components/ui/ActionMenu';
 import { Alert } from '../../../../../components/ui/Alert';
 import { Button } from '../../../../../components/ui/Button';
 import { Card } from '../../../../../components/ui/Card';
@@ -52,6 +53,8 @@ interface MenuContextBarProps {
   onUpdated: () => void;
   onPrimaryChanged: () => void;
   onMenuNotFound: () => void;
+  /** Opens the existing Start Fresh confirmation for the current primary menu. */
+  onStartFresh?: () => void;
 }
 
 interface MenuFormState {
@@ -131,6 +134,7 @@ export function MenuContextBar({
   onUpdated,
   onPrimaryChanged,
   onMenuNotFound,
+  onStartFresh,
 }: MenuContextBarProps) {
   const { t } = useStaffI18n();
   const [mode, setMode] = useState<'idle' | 'create' | 'edit'>('idle');
@@ -422,6 +426,20 @@ export function MenuContextBar({
               <Button variant="secondary" size="sm" onClick={startCreate}>
                 <IconPlus className="h-3.5 w-3.5" /> {t('menu.menus.new')}
               </Button>
+              {onStartFresh ? (
+                <ActionMenu
+                  label={t('menu.manage.aria')}
+                  triggerLabel={t('menu.manage.action')}
+                  items={[
+                    {
+                      key: 'start-fresh',
+                      label: t('menu.fresh.action'),
+                      onSelect: onStartFresh,
+                      tone: 'danger',
+                    },
+                  ]}
+                />
+              ) : null}
             </div>
           ) : null}
         </div>

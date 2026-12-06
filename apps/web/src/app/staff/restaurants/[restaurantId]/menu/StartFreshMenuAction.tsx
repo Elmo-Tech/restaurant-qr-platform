@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
 import { startFreshMenu } from '../../../../../lib/menu/api';
 import {
@@ -17,6 +17,11 @@ interface StartFreshMenuActionProps {
   primaryMenuId: string;
   primaryMenuName: string;
   onCompleted: (newPrimaryMenuId: string) => void;
+  /** Lets the contextual Manage menu own the trigger while this component keeps the confirmation behaviour. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Keep the existing standalone trigger only where no parent Manage menu is present. */
+  showTrigger?: boolean;
 }
 
 /**
@@ -28,14 +33,37 @@ export function StartFreshMenuAction({
   primaryMenuId,
   primaryMenuName,
   onCompleted,
+  open: controlledOpen,
+  onOpenChange,
+  showTrigger = true,
 }: StartFreshMenuActionProps) {
   const { t } = useStaffI18n();
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  function setOpen(next: boolean) {
+    if (controlledOpen !== undefined) {
+      onOpenChange?.(next);
+    } else {
+      setUncontrolledOpen(next);
+    }
+  }
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const checkboxRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(open);
+
+  // A controlled trigger (the Manage menu) cannot clear state before opening, so every open starts from a clean
+  // confirmation: the acknowledgement and any previous failure must never carry over into a new attempt.
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setAcknowledged(false);
+      setError(null);
+      setNotice(null);
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   function close() {
     if (busy) return;
@@ -74,20 +102,22 @@ export function StartFreshMenuAction({
 
   return (
     <>
-      <div className="flex flex-col items-start gap-2">
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => {
-            setError(null);
-            setNotice(null);
-            setOpen(true);
-          }}
-        >
-          {t('menu.fresh.action')}
-        </Button>
-        {notice ? <Alert variant="info">{notice}</Alert> : null}
-      </div>
+      {showTrigger ? (
+        <div className="flex flex-col items-start gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setError(null);
+              setNotice(null);
+              setOpen(true);
+            }}
+          >
+            {t('menu.fresh.action')}
+          </Button>
+          {notice ? <Alert variant="info">{notice}</Alert> : null}
+        </div>
+      ) : notice ? <Alert variant="info">{notice}</Alert> : null}
       <Dialog
         open={open}
         title={t('menu.fresh.title')}
