@@ -15,7 +15,7 @@ const BAR: Record<Style, string> = {
   // An offer is the one that should catch the eye: the brand colour, filled.
   PROMO: 'border-transparent bg-g-accent text-g-on-accent',
   INFO: 'border-g-line bg-g-surface text-g-text',
-  WARNING: 'border-[#e0a100]/45 bg-[#2a2210] text-g-text [html[data-theme=light]_&]:bg-[#fff4d6]',
+  WARNING: 'border-[#e0a100]/45 guest-announcement-warning',
 };
 
 /** The bar takes the look of its most eye-catching message: offer, then notice, then information. */
