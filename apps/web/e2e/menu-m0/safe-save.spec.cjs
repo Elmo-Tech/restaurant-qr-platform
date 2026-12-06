@@ -195,7 +195,7 @@ test.describe('dirty indicator', () => {
     const sizePrice = page.locator('[id^="variant-price-"]').first();
     await sizePrice.fill('60.00');
     await sizePrice.blur();
-    await expect(price(page)).toHaveValue('55.00');
+    await expect(page.locator('#product-size-price')).toContainText('55.00 EGP');
     await expect(unsavedHeader(page)).toHaveCount(0);
   });
 
@@ -590,19 +590,19 @@ test.describe('header Save versus immediate size writes', () => {
 
   test('a delayed product response cannot overwrite a newer size-derived price or its baseline', async ({ page, context }) => {
     const stub = await h.openEditor(page, context, pid(7)); // sizes 40.00 / 55.00 / 70.00: the price follows the cheapest
-    await expect(price(page)).toHaveValue('40.00');
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP');
     const late = stub.delayResponse('PATCH', /\/products\/[^/]+$/);
     await nameInput(page).fill('Iced Coffee XL');
     await save(page).click(); // the server takes the rename at once; its answer (price 40.00) is slow
     await expect.poll(() => generalPatches(stub).length).toBe(1);
 
     await editSizePrice(page, 0, '35.00'); // an immediate size write meanwhile: the server price is now 35.00
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
     expect(stub.product(pid(7)).basePrice).toBe('35.00');
 
     late.release(); // the OLDER answer arrives last
     await expect(savedNotice(page)).toBeVisible();
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
     await expect(nameInput(page)).toHaveValue('Iced Coffee XL');
     await expect(unsavedHeader(page)).toHaveCount(0);
 
@@ -637,7 +637,7 @@ test.describe('header Save versus immediate size writes', () => {
     await expect(savedNotice(page)).toBeVisible();
     // The price is now derived from the new size, so the stale typed 50.00 is never written over it.
     expect(generalPatches(stub).map((call) => call.body)).toEqual([{ name: 'Spicy Chicken Burger 2' }]);
-    await expect(price(page)).toHaveValue('60.00');
+    await expect(page.locator('#product-size-price')).toContainText('60.00 EGP');
     expect(h.saved(pid(2))).toMatchObject({ name: 'Spicy Chicken Burger 2', price: '60.00' });
     await expect(unsavedHeader(page)).toHaveCount(0);
   });
@@ -658,7 +658,7 @@ test.describe('header Save versus immediate size writes', () => {
     reloading.release();
     await expect(savedNotice(page)).toBeVisible();
     expect(generalPatches(stub).map((call) => call.body)).toEqual([{ name: 'Iced Coffee XL' }]);
-    await expect(price(page)).toHaveValue('55.00'); // never the deleted size's 40.00
+    await expect(page.locator('#product-size-price')).toContainText('55.00 EGP'); // never the deleted size's 40.00
     await expect(unsavedHeader(page)).toHaveCount(0);
     expect(stub.variants(pid(7)).map((variant) => variant.price)).toEqual(['55.00', '70.00']);
   });
@@ -677,7 +677,7 @@ test.describe('header Save versus immediate size writes', () => {
     reloading.release();
     await expect(savedNotice(page)).toBeVisible();
     expect(generalPatches(stub).map((call) => call.body)).toEqual([{ name: 'Iced Coffee XL' }]);
-    await expect(price(page)).toHaveValue('40.00'); // the failed edit changed nothing
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP'); // the failed edit changed nothing
     expect(variantPatches(stub)).toHaveLength(1);
   });
 
@@ -690,11 +690,11 @@ test.describe('header Save versus immediate size writes', () => {
     await expect.poll(() => availabilityPatches(stub).length).toBe(1); // the generic write is done, availability is in flight
 
     await editSizePrice(page, 0, '35.00'); // a newer size-derived price, confirmed before Save finishes
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
 
     slowAvailability.release();
     await expect(savedNotice(page)).toBeVisible();
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
     await expect(unsavedHeader(page)).toHaveCount(0);
     await save(page).click();
     await expect(noChanges(page)).toBeVisible(); // the baseline is the newer price too
@@ -710,11 +710,11 @@ test.describe('header Save versus immediate size writes', () => {
     expect(generalPatches(stub)).toHaveLength(0);
 
     await editSizePrice(page, 0, '35.00');
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
 
     slowAvailability.release();
     await expect(savedNotice(page)).toBeVisible();
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
     await expect(unsavedHeader(page)).toHaveCount(0);
     await save(page).click();
     await expect(noChanges(page)).toBeVisible();
@@ -731,11 +731,11 @@ test.describe('header Save versus immediate size writes', () => {
     await expect.poll(() => stub.writes().filter((call) => /food-image-suggestions\/PRODUCT\//.test(call.path)).length).toBe(1);
 
     await editSizePrice(page, 0, '35.00');
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
 
     slowAssign.release();
     await expect(savedNotice(page)).toBeVisible();
-    await expect(price(page)).toHaveValue('35.00');
+    await expect(page.locator('#product-size-price')).toContainText('35.00 EGP');
     await expect(unsavedHeader(page)).toHaveCount(0);
   });
 
@@ -748,7 +748,9 @@ test.describe('header Save versus immediate size writes', () => {
     await save(page).click();
     await expect(savedNotice(page)).toBeVisible();
     expect(generalPatches(stub)[0].body).toEqual({ name: 'Iced Coffee XL' });
-    await expect(price(page)).toHaveValue('38.00');
+    // The size list is still the older loaded snapshot, so the display remains 40.00 until sizes reload.
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP');
+    expect(stub.product(pid(7)).basePrice).toBe('38.00');
     await expect(unsavedHeader(page)).toHaveCount(0);
     await save(page).click();
     await expect(noChanges(page)).toBeVisible();
@@ -764,7 +766,7 @@ test.describe('header Save versus immediate size writes', () => {
     await expect.poll(() => variantPatches(stub).length).toBe(1);
     late.release();
     await expect(savedNotice(page)).toBeVisible();
-    await expect(price(page)).toHaveValue('40.00');
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP');
     await expect(unsavedHeader(page)).toHaveCount(0);
   });
 
@@ -779,7 +781,7 @@ test.describe('header Save versus immediate size writes', () => {
     expect(variantPatches(stub)[0].body).toEqual({ price: '58.00' });
     late.release();
     await expect(savedNotice(page)).toBeVisible();
-    await expect(price(page)).toHaveValue('40.00');
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP');
     expect(stub.variants(pid(7)).map((variant) => variant.price)).toEqual(['40.00', '58.00', '70.00']);
     await expect(unsavedHeader(page)).toHaveCount(0);
   });

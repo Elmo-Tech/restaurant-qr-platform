@@ -114,9 +114,9 @@ test.describe('create a product', () => {
     await expect(page.getByText(msg('en', 'variants.draftsNote'))).toBeVisible();
     await addDraftSize(page, 'Large', '70.00');
     await addDraftSize(page, 'Small', '40.00');
-    // With draft sizes the price field is derived, not typed.
-    await expect(page.locator('#product-basePrice')).toBeDisabled();
-    await expect(page.locator('#product-basePrice')).toHaveValue('40.00');
+    // With draft sizes the price is derived, not typed.
+    await expect(page.locator('#product-basePrice')).toHaveCount(0);
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP');
     await h.createButton(page).click();
 
     await expect(createdNotice(page)).toBeVisible();
@@ -126,7 +126,7 @@ test.describe('create a product', () => {
       ['Large', '70.00', true, 0], ['Small', '40.00', false, 1],
     ]);
     await expect(page.locator('[id^="variant-price-"]')).toHaveCount(2);
-    await expect(page.locator('#product-basePrice')).toHaveValue('40.00');
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP');
     expect(productPosts(stub)).toHaveLength(1);
   });
 

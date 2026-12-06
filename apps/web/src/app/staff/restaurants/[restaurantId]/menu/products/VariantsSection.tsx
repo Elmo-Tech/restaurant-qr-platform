@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import * as menuApi from '../../../../../../lib/menu/api';
 import type { ProductVariant } from '../../../../../../lib/menu/types';
@@ -42,6 +42,8 @@ export interface VariantsSectionProps {
   contentLocale: string;
   /** Called with the current sizes whenever they load or change, so the editor can follow them. */
   onVariantsChange?: (variants: ProductVariant[]) => void;
+  /** The list is unknown while reading or after a failed read. */
+  onReadStateChange?: (state: 'loading' | 'loaded' | 'error') => void;
   /** Called with `true` when a size write starts and `false` when it settles, so the editor's Save can wait for it. */
   onWriteStateChange?: (running: boolean) => void;
   /** Called with each size's name in the content language being edited (secondary languages only), for the preview. */
@@ -65,6 +67,7 @@ export function VariantsSection({
   locales,
   contentLocale,
   onVariantsChange,
+  onReadStateChange,
   onWriteStateChange,
   onNamesChange,
 }: VariantsSectionProps) {
@@ -73,6 +76,11 @@ export function VariantsSection({
   const [error, setError] = useState<string | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [actionError, setActionError] = useState<string | null>(null);
+  const readGeneration = useRef(0);
+  const mutationRevision = useRef(0);
+  const pendingMutations = useRef(0);
+  const mutationWaiters = useRef<Array<() => void>>([]);
+  const [hasLoaded, setHasLoaded] = useState(false);
 
   const defaultLocale = locales?.defaultLocale ?? null;
   const secondaryLocales = useMemo(
@@ -109,21 +117,40 @@ export function VariantsSection({
     onNamesChange?.(nameLocale, nameLocale === null ? {} : translatedNames);
   }, [nameLocale, translatedNames, onNamesChange]);
 
-  const load = useCallback(async () => {
-    setStatus('loading');
+  const load = useCallback(async (initial = true) => {
+    const generation = ++readGeneration.current;
+    if (initial) setStatus('loading');
+    onReadStateChange?.('loading');
     setError(null);
     try {
-      setVariants(await menuApi.listProductVariants(restaurantId, productId));
-      setStatus('loaded');
+      for (;;) {
+        if (pendingMutations.current > 0) {
+          await new Promise<void>((resolve) => mutationWaiters.current.push(resolve));
+        }
+        if (generation !== readGeneration.current) return;
+        const revision = mutationRevision.current;
+        const list = await menuApi.listProductVariants(restaurantId, productId);
+        if (generation !== readGeneration.current) return;
+        // A mutation concurrent with this read may have made its response stale, including after an uncertain failure.
+        if (revision !== mutationRevision.current || pendingMutations.current > 0) continue;
+        setVariants(list);
+        onVariantsChange?.(list);
+        onReadStateChange?.('loaded');
+        setHasLoaded(true);
+        setStatus('loaded');
+        break;
+      }
     } catch (err) {
+      if (generation !== readGeneration.current) return;
       if (isUnauthenticatedError(err)) {
         redirectToLogin();
         return;
       }
       setStatus('error');
+      onReadStateChange?.('error');
       setError(describeError(err));
     }
-  }, [restaurantId, productId]);
+  }, [restaurantId, productId, onReadStateChange, onVariantsChange]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -138,6 +165,8 @@ export function VariantsSection({
   /** Runs one mutation; on failure shows the Backend's message. */
   const run = useCallback(async (action: () => Promise<unknown>): Promise<boolean> => {
     setActionError(null);
+    pendingMutations.current += 1;
+    mutationRevision.current += 1;
     onWriteStateChange?.(true);
     try {
       await action();
@@ -150,6 +179,9 @@ export function VariantsSection({
       setActionError(describeError(err));
       return false;
     } finally {
+      mutationRevision.current += 1;
+      pendingMutations.current -= 1;
+      if (pendingMutations.current === 0) mutationWaiters.current.splice(0).forEach((resolve) => resolve());
       onWriteStateChange?.(false);
     }
   }, [onWriteStateChange]);
@@ -160,13 +192,11 @@ export function VariantsSection({
   const reload = useCallback(async () => {
     onWriteStateChange?.(true);
     try {
-      setVariants(await menuApi.listProductVariants(restaurantId, productId));
-    } catch (err) {
-      if (isUnauthenticatedError(err)) redirectToLogin();
+      await load(false);
     } finally {
       onWriteStateChange?.(false);
     }
-  }, [restaurantId, productId, onWriteStateChange]);
+  }, [load, onWriteStateChange]);
 
   async function move(index: number, direction: -1 | 1) {
     const target = index + direction;
@@ -190,14 +220,14 @@ export function VariantsSection({
     await reload();
   }
 
-  if (status === 'loading') {
+  if (!hasLoaded && status === 'loading') {
     return (
       <FormSection title={t('variants.title')}>
         <LoadingState label={t('variants.loading')} />
       </FormSection>
     );
   }
-  if (status === 'error') {
+  if (!hasLoaded && status === 'error') {
     return (
       <FormSection title={t('variants.title')}>
         <Alert variant="error">{error}</Alert>
@@ -212,6 +242,15 @@ export function VariantsSection({
 
   return (
     <FormSection title={t('variants.title')}>
+      {status === 'loading' ? <LoadingState label={t('variants.loading')} /> : null}
+      {status === 'error' ? (
+        <>
+          <Alert variant="error">{error}</Alert>
+          <Button type="button" variant="secondary" onClick={() => void load()}>{t('common.retry')}</Button>
+        </>
+      ) : null}
+      {/* Keep local row and add-size drafts mounted while the confirmed list is unavailable. */}
+      <div hidden={status !== 'loaded'}>
       <p className="text-sm text-muted-foreground">{t('variants.intro')}</p>
 
       {actionError ? <Alert variant="error">{actionError}</Alert> : null}
@@ -272,6 +311,7 @@ export function VariantsSection({
           onReload={reload}
         />
       ) : null}
+      </div>
     </FormSection>
   );
 }
@@ -609,8 +649,11 @@ function VariantRow({
   onDelete: () => void;
 }) {
   const { t } = useStaffI18n();
-  const [name, setName] = useState(variant.name);
-  const [price, setPrice] = useState(variant.price);
+  // Untouched fields follow the latest confirmed row; failed edits remain local until that field saves.
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [priceDraft, setPriceDraft] = useState<string | null>(null);
+  const name = nameDraft ?? variant.name;
+  const price = priceDraft ?? variant.price;
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -630,8 +673,8 @@ function VariantRow({
     if (ok && holder.value) {
       const saved = holder.value;
       onSaved(saved);
-      setName(saved.name);
-      setPrice(saved.price);
+      if (patch.name !== undefined) setNameDraft((current) => current?.trim() === patch.name ? null : current);
+      if (patch.price !== undefined) setPriceDraft((current) => current?.trim() === patch.price ? null : current);
       setJustSaved(true);
     } else {
       await onReload();
@@ -640,10 +683,10 @@ function VariantRow({
 
   function commitName() {
     const trimmed = name.trim();
-    if (trimmed === variant.name) return;
+    if (trimmed === variant.name) { setNameDraft(null); return; }
     if (trimmed === '') {
       setFieldError(t('variants.nameRequired'));
-      setName(variant.name);
+      setNameDraft(null);
       return;
     }
     setFieldError(null);
@@ -652,7 +695,7 @@ function VariantRow({
 
   function commitPrice() {
     const trimmed = price.trim();
-    if (trimmed === variant.price) return;
+    if (trimmed === variant.price) { setPriceDraft(null); return; }
     if (!MONEY_DECIMAL_PATTERN.test(trimmed)) {
       setFieldError(t('variants.priceInvalid'));
       return;
@@ -705,7 +748,7 @@ function VariantRow({
               dir={defaultLocale ? localeDirection(defaultLocale) : undefined}
               lang={defaultLocale ?? undefined}
               disabled={disabled}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => setNameDraft(event.target.value)}
               onBlur={commitName}
             />
           </FormField>
@@ -740,7 +783,7 @@ function VariantRow({
             dir="ltr"
             value={price}
             disabled={disabled}
-            onChange={(event) => setPrice(event.target.value)}
+            onChange={(event) => setPriceDraft(event.target.value)}
             onBlur={commitPrice}
           />
         </FormField>
@@ -844,7 +887,7 @@ function ToggleRow({
         <p className="text-sm font-medium text-foreground">{label}</p>
         {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
       </div>
-      <Switch checked={checked} label={label} disabled={disabled} onCheckedChange={onChange} />
+      <Switch touch checked={checked} label={label} disabled={disabled} onCheckedChange={onChange} />
     </div>
   );
 }

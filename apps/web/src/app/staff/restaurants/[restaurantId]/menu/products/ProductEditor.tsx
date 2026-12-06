@@ -43,6 +43,7 @@ import { ModifiersSection } from './ModifiersSection';
 import { SuggestionsSection } from './SuggestionsSection';
 import { DraftSizes, VariantsSection, type SizeDraft } from './VariantsSection';
 import { ProductPreview } from './ProductPreview';
+import { MobileProductSave } from './MobileProductSave';
 import { toMinorUnits } from '../../../../../../lib/public-menu/money';
 import { useAddonsPreview } from './use-addons-preview';
 import { Switch } from '../../../../../../components/ui/Switch';
@@ -67,6 +68,7 @@ import {
   type ProductFormState,
 } from '../../../../../../lib/menu/product-form-diff';
 import { useUnsavedChangesGuard } from '../../../../../../lib/menu/use-unsaved-changes-guard';
+import { focusInvalidFormField } from '../../../../../../lib/staff/focus-invalid-field';
 import {
   menuPageHref,
   parseMenuContext,
@@ -162,6 +164,8 @@ export function ProductEditor({
   // The authoritative server snapshot of the form fields (create mode: the initial empty form). Never edited by the user.
   const [baseline, setBaseline] = useState<ProductFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [focusTarget, setFocusTarget] = useState<{ id: string; field: boolean } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Synchronous submit lock: `isSubmitting` is state and lags one render behind a fast double click / Enter + click.
   const submitLockRef = useRef(false);
@@ -180,6 +184,17 @@ export function ProductEditor({
   // clicked meanwhile waits (`savePending`) and then runs against the settled state; `sizePriceRef` is the latest price the
   // sizes confirmed (null without active sizes), the one authority over an older product response.
   const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!focusTarget) return;
+    if (focusTarget.field) {
+      focusInvalidFormField(formRef.current, focusTarget.id);
+    } else {
+      const target = formRef.current?.querySelector<HTMLElement>(`#${focusTarget.id}`);
+      target?.focus({ preventScroll: true });
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      target?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    }
+  }, [focusTarget]);
   const sizeWritesRef = useRef(0);
   const sizePriceRef = useRef<string | null>(null);
   const [sizeWriteBusy, setSizeWriteBusy] = useState(false);
@@ -202,6 +217,7 @@ export function ProductEditor({
   const [previewView, setPreviewView] = useState<'card' | 'page'>('card');
   // The product's sizes (reported by the Sizes section) for the guest preview.
   const [variants, setVariants] = useState<ProductVariant[] | null>(null);
+  const [sizeReadState, setSizeReadState] = useState<'loading' | 'loaded' | 'error'>('loading');
   // Each size's name in the secondary content language being edited (for the preview).
   const [variantNames, setVariantNames] = useState<{
     locale: string | null;
@@ -551,27 +567,24 @@ export function ProductEditor({
       return;
     }
     setSavePhase('idle');
-    if (suggestions.stale) { setImageError(t('menu.image.selectionStale')); return; }
+    if (suggestions.stale) {
+      setImageError(t('menu.image.selectionStale'));
+      setFocusTarget({ id: 'product-image-feedback', field: false });
+      return;
+    }
 
-    if (form.categoryId === '') {
-      setFormError(t('product.categoryRequired'));
-      return;
-    }
-    if (form.name.trim() === '') {
-      setFormError(t('menu.tr.nameRequired'));
-      return;
-    }
-    const displayOrder = Number(form.displayOrder);
-    if (!Number.isInteger(displayOrder) || displayOrder < 0) {
-      setFormError(t('menu.form.displayOrderInvalid'));
-      return;
-    }
-    if (!MONEY_DECIMAL_PATTERN.test(form.basePrice)) {
-      setFormError(t('product.priceInvalid'));
-      return;
-    }
-    // Edit mode writes only what changed (`plan`); an untouched discount is not re-judged against an untouched price.
     const plan = mode === 'edit' ? planProductWrite(baseline, form) : null;
+    if (mode === 'edit' && sizeReadState !== 'loaded' && plan?.fields.includes('basePrice')) {
+      setFormError(t('product.priceSizesUnavailable'));
+      setSaveNotice(null);
+      setFocusTarget({ id: 'product-form-feedback', field: false });
+      return;
+    }
+    // Keep the existing validation rules, but report fields in their visual order.
+    const errors: Record<string, string> = {};
+    if (form.name.trim() === '') errors['product-name'] = t('menu.tr.nameRequired');
+    if (!MONEY_DECIMAL_PATTERN.test(form.basePrice)) errors['product-basePrice'] = t('product.priceInvalid');
+    // Edit mode writes only what changed (`plan`); an untouched discount is not re-judged against an untouched price.
     if (form.discountMode !== 'NONE' && (plan === null || discountNeedsValidation(plan, form))) {
       const discountError = validateDiscountForm({
         type: form.discountMode,
@@ -581,9 +594,27 @@ export function ProductEditor({
         endsOn: form.discountEndsOn,
       });
       if (discountError) {
-        setFormError(t(`product.discount.error.${discountError}` as const));
-        return;
+        const id = discountError === 'datesOrder' ? 'product-discount-ends'
+          : discountError === 'dateInvalid' ? (!/^\d{4}-\d{2}-\d{2}$/.test(form.discountStartsOn) && form.discountStartsOn !== '' ? 'product-discount-starts' : 'product-discount-ends')
+          : 'product-discount-value';
+        errors[id] = t(`product.discount.error.${discountError}` as const);
       }
+    }
+    if (form.categoryId === '') errors['product-category'] = t('product.categoryRequired');
+    setFieldErrors(errors);
+    const firstInvalid = Object.keys(errors)[0];
+    if (firstInvalid) {
+      setFormError(null);
+      setSaveNotice(null);
+      if (firstInvalid === 'product-name') setActiveLocale('__default__');
+      setFocusTarget({ id: firstInvalid, field: true });
+      return;
+    }
+    const displayOrder = Number(form.displayOrder);
+    if (!Number.isInteger(displayOrder) || displayOrder < 0) {
+      setFormError(t('menu.form.displayOrderInvalid'));
+      setFocusTarget({ id: 'product-form-feedback', field: false });
+      return;
     }
 
     // Nothing to write: say so instead of sending a request that changes nothing.
@@ -804,6 +835,8 @@ export function ProductEditor({
       }
       setBaseline(withSizePrice(reconciled.baseline));
       setForm(withSizePrice(reconciled.form));
+      if (availabilityWarning) setFocusTarget({ id: 'product-save-notice', field: false });
+      else if (imageAssignmentFailed) setFocusTarget({ id: 'product-image-feedback', field: false });
       setSaveNotice(
         availabilityWarning
           ? t('product.availabilityFailed', { reason: availabilityWarning })
@@ -821,6 +854,7 @@ export function ProductEditor({
         return;
       }
       if (!isCurrent()) return;
+      setFocusTarget({ id: 'product-form-feedback', field: false });
       if (submitError instanceof ApiError) {
         if (submitError.code === 'PRODUCT_NOT_FOUND') {
           setFormError(t('product.gone'));
@@ -900,7 +934,12 @@ export function ProductEditor({
           canDelete: true,
         }))
       : (variants ?? []);
-  const hasActiveSizes = sizeSource.some((variant) => variant.status === 'ACTIVE');
+  const sizePriceUnknown = mode === 'edit' && sizeReadState !== 'loaded';
+  const activeSizes = sizeSource.filter((variant) => variant.status === 'ACTIVE');
+  const cheapestSize = activeSizes.reduce<ProductVariant | null>(
+    (best, variant) => best === null || toMinorUnits(variant.price) < toMinorUnits(best.price) ? variant : best,
+    null,
+  );
   // The sizes as a guest sees them: each size's own price, discounted only where the discount applies.
   const previewVariants: PublicMenuVariant[] = sizeSource
     .filter((variant) => variant.status === 'ACTIVE')
@@ -956,7 +995,16 @@ export function ProductEditor({
   }
 
   return (
-    <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-5">
+    <form ref={formRef} noValidate onSubmit={handleSubmit} onChangeCapture={(event) => {
+      const id = (event.target as HTMLElement).id;
+      setFieldErrors((previous) => {
+        if (!previous[id] && !(id === 'product-discount-starts' && previous['product-discount-ends'])) return previous;
+        const next = { ...previous };
+        delete next[id];
+        if (id === 'product-discount-starts') delete next['product-discount-ends'];
+        return next;
+      });
+    }} className="flex flex-col gap-5">
       {/* Always-visible header: where you are, what you can jump to, and Save. */}
       <div className="sticky top-2 z-20 flex flex-col gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -993,11 +1041,11 @@ export function ProductEditor({
               ) : null}
             </span>
             {saveNotice ? (
-              <span role="status" className="text-sm text-success">
+              <span id="product-save-notice" tabIndex={-1} role="status" className="text-sm text-success">
                 {saveNotice}
               </span>
             ) : null}
-            <Button type="submit" disabled={isBusy}>
+            <Button type="submit" disabled={isBusy} className="hidden lg:inline-flex">
               {isSubmitting || savePending
                 ? t('common.saving')
                 : mode === 'create'
@@ -1006,13 +1054,13 @@ export function ProductEditor({
             </Button>
           </div>
         </div>
-        <nav aria-label={t('product.nav.label')} className="flex flex-wrap gap-1.5">
+        <nav aria-label={t('product.nav.label')} className="flex gap-1.5 overflow-x-auto lg:flex-wrap">
           {sections.map((section) => (
             <button
               key={section.id}
               type="button"
               onClick={() => scrollToSection(section.id)}
-              className="rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-secondary-foreground outline-none transition-colors hover:border-primary hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+              className="min-h-11 min-w-11 shrink-0 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-secondary-foreground outline-none transition-colors hover:border-primary hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
             >
               {section.label}
             </button>
@@ -1024,13 +1072,14 @@ export function ProductEditor({
         <Alert variant="info">{t('guard.noPermission.menuManage')}</Alert>
       ) : null}
 
-      {formError ? <Alert variant="error">{formError}</Alert> : null}
+      {formError ? <div id="product-form-feedback" tabIndex={-1}><Alert variant="error">{formError}</Alert></div> : null}
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-5">
           {/* 1. Basics: image, then the name and description per language. */}
           <Card id="product-section-basics" className="scroll-mt-40 flex flex-col gap-6">
             <FormSection title={t('menu.form.image')}>
+              <div id="product-image-feedback" tabIndex={-1}>
               <ImageField
                 idPrefix="product"
                 imageUrl={displayImageUrl}
@@ -1047,6 +1096,7 @@ export function ProductEditor({
                     : t('menu.form.imageHint')
                 }
               />
+              </div>
               {mode === 'edit' ? <SaveModeNote kind="immediate" /> : null}
             </FormSection>
 
@@ -1060,6 +1110,7 @@ export function ProductEditor({
                 setSecondaryDrafts={setSecondaryDrafts}
                 activeLocale={activeLocale}
                 onActiveLocaleChange={setActiveLocale}
+                nameError={fieldErrors['product-name']}
               />
             ) : (
               <ProductTranslationSection
@@ -1071,6 +1122,7 @@ export function ProductEditor({
                 secondaryLocales={secondaryLocales}
                 activeLocale={activeLocale}
                 onActiveLocaleChange={setActiveLocale}
+                nameError={fieldErrors['product-name']}
               />
             )}
           </Card>
@@ -1079,20 +1131,35 @@ export function ProductEditor({
           <Card id="product-section-pricing" className="scroll-mt-40">
             <FormSection title={t('product.section.pricing')}>
               {mode === 'edit' ? <SaveModeNote kind="header" /> : null}
-              <FormField label={t('product.price', { currency: currencyCode })} htmlFor="product-basePrice">
-                <Input
-                  id="product-basePrice"
-                  inputMode="decimal"
-                  dir="ltr"
-                  required
-                  value={form.basePrice}
-                  onChange={(event) => setForm((prev) => ({ ...prev, basePrice: event.target.value }))}
-                  disabled={isBusy || hasActiveSizes}
-                />
-                {hasActiveSizes ? (
-                  <p className="text-xs text-muted-foreground">{t('product.priceFromSizes')}</p>
-                ) : null}
-              </FormField>
+              {sizePriceUnknown ? (
+                <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+                  <span role="status">{sizeReadState === 'loading' ? t('variants.loading') : t('product.priceSizesUnavailable')}</span>
+                  {sizeReadState === 'error' ? <a href="#product-section-sizes" className="font-semibold text-primary underline underline-offset-2">{t('product.retrySizes')}</a> : null}
+                </div>
+              ) : cheapestSize ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <p id="product-size-price" className="text-sm font-medium text-foreground">
+                    {t('product.priceFrom')} <bdi>{cheapestSize.price} {currencyCode}</bdi>
+                  </p>
+                  <a href="#product-section-sizes" className="text-sm font-semibold text-primary underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+                    {t('product.editSizes')}
+                  </a>
+                </div>
+              ) : (
+                <FormField label={t('product.price', { currency: currencyCode })} htmlFor="product-basePrice" error={fieldErrors['product-basePrice']}>
+                  <Input
+                    id="product-basePrice"
+                    aria-invalid={!!fieldErrors['product-basePrice']}
+                    aria-describedby={fieldErrors['product-basePrice'] ? 'product-basePrice-error' : undefined}
+                    inputMode="decimal"
+                    dir="ltr"
+                    required
+                    value={form.basePrice}
+                    onChange={(event) => setForm((prev) => ({ ...prev, basePrice: event.target.value }))}
+                    disabled={isBusy}
+                  />
+                </FormField>
+              )}
 
               <div className="mt-1 flex flex-col gap-4 border-t border-border pt-4">
                 <FormField label={t('product.discount.type')} htmlFor="product-discount-type">
@@ -1122,9 +1189,12 @@ export function ProductEditor({
                           : t('product.discount.valueFixed', { currency: currencyCode })
                       }
                       htmlFor="product-discount-value"
+                      error={fieldErrors['product-discount-value']}
                     >
                       <Input
                         id="product-discount-value"
+                        aria-invalid={!!fieldErrors['product-discount-value']}
+                        aria-describedby={fieldErrors['product-discount-value'] ? 'product-discount-value-error' : undefined}
                         inputMode="decimal"
                         dir="ltr"
                         value={form.discountValue}
@@ -1144,9 +1214,11 @@ export function ProductEditor({
                     />
 
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <FormField label={t('product.discount.startsOn')} htmlFor="product-discount-starts">
+                      <FormField label={t('product.discount.startsOn')} htmlFor="product-discount-starts" error={fieldErrors['product-discount-starts']}>
                         <Input
                           id="product-discount-starts"
+                          aria-invalid={!!fieldErrors['product-discount-starts']}
+                          aria-describedby={fieldErrors['product-discount-starts'] ? 'product-discount-starts-error' : undefined}
                           type="date"
                           dir="ltr"
                           value={form.discountStartsOn}
@@ -1156,9 +1228,11 @@ export function ProductEditor({
                           disabled={isBusy}
                         />
                       </FormField>
-                      <FormField label={t('product.discount.endsOn')} htmlFor="product-discount-ends">
+                      <FormField label={t('product.discount.endsOn')} htmlFor="product-discount-ends" error={fieldErrors['product-discount-ends']}>
                         <Input
                           id="product-discount-ends"
+                          aria-invalid={!!fieldErrors['product-discount-ends']}
+                          aria-describedby={fieldErrors['product-discount-ends'] ? 'product-discount-ends-error' : undefined}
                           type="date"
                           dir="ltr"
                           value={form.discountEndsOn}
@@ -1171,13 +1245,13 @@ export function ProductEditor({
                     </div>
                     <p className="text-xs text-muted-foreground">{t('product.discount.datesHint')}</p>
 
-                    <DiscountPreview
+                    {!sizePriceUnknown ? <DiscountPreview
                       currencyCode={currencyCode}
                       basePrice={form.basePrice}
                       type={form.discountMode}
                       value={form.discountValue}
                       savedDiscount={product?.discount ?? null}
-                    />
+                    /> : null}
                   </>
                 ) : null}
               </div>
@@ -1197,6 +1271,7 @@ export function ProductEditor({
                 locales={locales}
                 contentLocale={activeLocale}
                 onVariantsChange={handleVariantsChange}
+                onReadStateChange={setSizeReadState}
                 onWriteStateChange={handleSizeWrite}
                 onNamesChange={handleVariantNames}
               />
@@ -1215,9 +1290,11 @@ export function ProductEditor({
           <Card id="product-section-visibility" className="scroll-mt-40">
             <FormSection title={t('product.section.visibility')}>
               {mode === 'edit' ? <SaveModeNote kind="header" /> : null}
-              <FormField label={t('product.category')} htmlFor="product-category">
+              <FormField label={t('product.category')} htmlFor="product-category" error={fieldErrors['product-category']}>
                 <Select
                   id="product-category"
+                  aria-invalid={!!fieldErrors['product-category']}
+                  aria-describedby={fieldErrors['product-category'] ? 'product-category-error' : undefined}
                   required
                   value={form.categoryId}
                   onChange={(event) => changeCategory(event.target.value)}
@@ -1314,7 +1391,7 @@ export function ProductEditor({
 
         {/* The preview stays in view while the form scrolls (desktop); below the form on small screens. */}
         <aside className="min-w-0 xl:sticky xl:top-32">
-          <ProductPreview
+          {!sizePriceUnknown ? <ProductPreview
             values={{
               name: previewName,
               description: previewDescription,
@@ -1333,9 +1410,17 @@ export function ProductEditor({
             addonsAvailable={mode === 'edit'}
             view={previewView}
             onViewChange={setPreviewView}
-          />
+          /> : null}
         </aside>
       </div>
+      <MobileProductSave
+        disabled={isBusy}
+        label={isSubmitting || savePending
+          ? t('common.saving')
+          : mode === 'create'
+            ? t('product.createContinue')
+            : t('menu.form.saveChanges')}
+      />
     </form>
   );
 }
@@ -1376,7 +1461,7 @@ function SwitchRow({
         <p className="text-sm font-medium text-foreground">{label}</p>
         {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
       </div>
-      <Switch checked={checked} label={label} disabled={disabled} onCheckedChange={onChange} />
+      <Switch touch checked={checked} label={label} disabled={disabled} onCheckedChange={onChange} />
     </div>
   );
 }
@@ -1399,6 +1484,7 @@ function ProductCreateLanguages({
   setSecondaryDrafts,
   activeLocale,
   onActiveLocaleChange,
+  nameError,
 }: {
   form: ProductFormState;
   setForm: (updater: (prev: ProductFormState) => ProductFormState) => void;
@@ -1408,6 +1494,7 @@ function ProductCreateLanguages({
   setSecondaryDrafts: (updater: (prev: SecondaryDrafts) => SecondaryDrafts) => void;
   activeLocale: string;
   onActiveLocaleChange: (locale: string) => void;
+  nameError?: string;
 }) {
   const { t } = useStaffI18n();
   const defaultLocale = locales?.defaultLocale ?? null;
@@ -1445,9 +1532,11 @@ function ProductCreateLanguages({
 
       {isDefaultTab ? (
         <>
-          <FormField label={t('menu.tr.name')} htmlFor="product-name">
+          <FormField label={t('menu.tr.name')} htmlFor="product-name" error={nameError}>
             <Input
               id="product-name"
+              aria-invalid={!!nameError}
+              aria-describedby={nameError ? 'product-name-error' : undefined}
               dir={dir}
               required
               value={form.name}
@@ -1508,6 +1597,7 @@ function ProductTranslationSection({
   secondaryLocales,
   activeLocale,
   onActiveLocaleChange,
+  nameError,
 }: {
   locales: RestaurantLocalesResponse | null;
   form: ProductFormState;
@@ -1518,6 +1608,7 @@ function ProductTranslationSection({
   secondaryLocales: string[];
   activeLocale: string;
   onActiveLocaleChange: (locale: string) => void;
+  nameError?: string;
 }) {
   const { t } = useStaffI18n();
   const defaultLocale = locales?.defaultLocale ?? null;
@@ -1544,9 +1635,11 @@ function ProductTranslationSection({
 
       {isDefaultTab ? (
         <>
-          <FormField label={t('menu.tr.name')} htmlFor="product-name">
+          <FormField label={t('menu.tr.name')} htmlFor="product-name" error={nameError}>
             <Input
               id="product-name"
+              aria-invalid={!!nameError}
+              aria-describedby={nameError ? 'product-name-error' : undefined}
               dir={dir}
               required
               value={form.name}

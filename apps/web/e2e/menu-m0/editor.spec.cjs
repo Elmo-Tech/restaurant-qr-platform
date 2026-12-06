@@ -232,9 +232,9 @@ test.describe('discount', () => {
 test.describe('size-priced product', () => {
   test('the product price is the cheapest size: the price field is read-only and says why, sizes are listed', async ({ page, context }) => {
     await h.openEditor(page, context, pid(7));
-    await expect(price(page)).toHaveValue('40.00');
-    await expect(price(page)).toBeDisabled();
-    await expect(page.getByText(msg('en', 'product.priceFromSizes'))).toBeVisible();
+    await expect(price(page)).toHaveCount(0);
+    await expect(page.locator('#product-size-price')).toHaveText(`${msg('en', 'product.priceFrom')} 40.00 EGP`);
+    await expect(page.getByRole('link', { name: msg('en', 'product.editSizes') })).toHaveAttribute('href', '#product-section-sizes');
     await expect(sizePrices(page)).toHaveCount(3);
     expect(await sizePrices(page).evaluateAll((els) => els.map((el) => el.value))).toEqual(['40.00', '55.00', '70.00']);
     await expect(page.getByText(msg('en', 'variants.hasDefaultNote'))).toBeVisible();
@@ -249,7 +249,7 @@ test.describe('size-priced product', () => {
     expect(patch.body).toEqual({ price: '75.50' });
     expect(stub.variants(pid(7)).map((variant) => variant.price)).toEqual(['40.00', '55.00', '75.50']);
     // The cheapest size is unchanged, so is the product price.
-    await expect(price(page)).toHaveValue('40.00');
+    await expect(page.locator('#product-size-price')).toContainText('40.00 EGP');
     expect(h.saved(pid(7)).price).toBe('40.00');
   });
 
@@ -258,7 +258,7 @@ test.describe('size-priced product', () => {
     await sizePrices(page).nth(0).fill('60.00');
     await sizePrices(page).nth(0).blur();
     // Medium (55.00) is now the cheapest.
-    await expect(price(page)).toHaveValue('55.00');
+    await expect(page.locator('#product-size-price')).toContainText('55.00 EGP');
     expect(h.saved(pid(7)).price).toBe('55.00');
     // 6A-1: the Backend already stored the derived price when the size was written, so it is not an unsaved edit and a
     // Save never re-sends it (this used to assert that the Save re-sent basePrice 55.00).
@@ -322,7 +322,7 @@ test.describe('size-priced product', () => {
     await small.getByRole('switch', { name: msg('en', 'variants.active') }).click();
     await expect(small.getByText(msg('en', 'variants.inactive'), { exact: true })).toBeVisible();
     await expect(sizePrices(page)).toHaveCount(3);
-    await expect(price(page)).toHaveValue('55.00');
+    await expect(page.locator('#product-size-price')).toContainText('55.00 EGP');
   });
 
   test('deleting a size asks first, and cancelling deletes nothing', async ({ page, context }) => {
