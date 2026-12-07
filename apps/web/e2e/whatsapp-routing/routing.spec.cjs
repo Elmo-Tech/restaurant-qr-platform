@@ -95,7 +95,10 @@ test('Staff sets, confirms, sees and resets a Branch WhatsApp number (English)',
   const saved = patchWait(page, w, nile);
   await dialog.getByRole('button', { name: 'Confirm and save' }).click();
   const response = await saved;
-  expect(response.request().postDataJSON()).toMatchObject({ whatsappNumber: BRANCH_NUMBER, confirmWhatsappDestinationChange: true });
+  expect(response.request().postDataJSON()).toMatchObject({
+    whatsappNumber: BRANCH_NUMBER,
+    confirmedWhatsappDestination: { currentNumber: RESTAURANT_NUMBER, nextNumber: BRANCH_NUMBER },
+  });
   expect(response.status()).toBe(200);
   await expect(dialog).toHaveCount(0);
   requests.stop();
@@ -120,7 +123,10 @@ test('Staff sets, confirms, sees and resets a Branch WhatsApp number (English)',
   expect(await storedBranchNumber(nile)).toBe(BRANCH_NUMBER);
   const cleared = patchWait(page, w, nile);
   await dialog.getByRole('button', { name: 'Confirm and save' }).click();
-  expect((await cleared).request().postDataJSON()).toMatchObject({ whatsappNumber: null, confirmWhatsappDestinationChange: true });
+  expect((await cleared).request().postDataJSON()).toMatchObject({
+    whatsappNumber: null,
+    confirmedWhatsappDestination: { currentNumber: BRANCH_NUMBER, nextNumber: RESTAURANT_NUMBER },
+  });
   resetRequests.stop();
   await expect(page.getByTestId(`branch-whatsapp-${nile.id}`)).toContainText(RESTAURANT_NUMBER);
   await expect(page.getByTestId(`branch-whatsapp-${nile.id}`)).not.toContainText('Not tracked');
@@ -133,7 +139,7 @@ test('Staff sets, confirms, sees and resets a Branch WhatsApp number (English)',
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   const sameResponse = await same;
   expect(sameResponse.status()).toBe(200);
-  expect(sameResponse.request().postDataJSON().confirmWhatsappDestinationChange).toBeUndefined();
+  expect(sameResponse.request().postDataJSON().confirmedWhatsappDestination).toBeUndefined();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByTestId(`branch-whatsapp-${giza.id}`)).toContainText('Same as the restaurant number');
   await expect(page.getByTestId(`branch-whatsapp-${giza.id}`)).not.toContainText('Not tracked');
@@ -171,7 +177,10 @@ test('Staff Branch settings are bilingual and right-to-left (Arabic), with the c
   expect(await storedBranchNumber(w.branches.nile)).toBe(BRANCH_NUMBER);
   const saved = patchWait(page, w, w.branches.nile);
   await dialog.getByRole('button', { name: 'تأكيد وحفظ' }).click();
-  expect((await saved).request().postDataJSON()).toMatchObject({ whatsappNumber: null, confirmWhatsappDestinationChange: true });
+  expect((await saved).request().postDataJSON()).toMatchObject({
+    whatsappNumber: null,
+    confirmedWhatsappDestination: { currentNumber: BRANCH_NUMBER, nextNumber: RESTAURANT_NUMBER },
+  });
   await expect(page.getByTestId(`branch-whatsapp-${w.branches.nile.id}`)).toContainText('رقم المطعم');
 });
 
@@ -210,10 +219,11 @@ test('Branch authority and Tenancy hold in the browser: all-branches managers on
   const patch = (branch, data) => page.request.patch(`${API()}/api/v1/restaurants/${w.restaurantId}/branches/${branch.id}`, {
     headers: { cookie: header, origin: process.env.WR_WEB_ORIGIN }, data,
   });
-  for (const data of [{ whatsappNumber: '+201555555555', confirmWhatsappDestinationChange: true }, { whatsappNumber: null, confirmWhatsappDestinationChange: true }]) {
+  const pair = { currentNumber: BRANCH_NUMBER, nextNumber: '+201555555555' };
+  for (const data of [{ whatsappNumber: '+201555555555', confirmedWhatsappDestination: pair }, { whatsappNumber: null, confirmedWhatsappDestination: { currentNumber: BRANCH_NUMBER, nextNumber: RESTAURANT_NUMBER } }]) {
     expect((await patch(w.branches.nile, data)).status()).toBe(403);
   }
-  expect([403, 404]).toContain((await patch(w.branches.giza, { whatsappNumber: BRANCH_NUMBER, confirmWhatsappDestinationChange: true })).status());
+  expect([403, 404]).toContain((await patch(w.branches.giza, { whatsappNumber: BRANCH_NUMBER, confirmedWhatsappDestination: { currentNumber: RESTAURANT_NUMBER, nextNumber: BRANCH_NUMBER } })).status());
   expect(await storedBranchNumber(w.branches.nile)).toBe(BRANCH_NUMBER);
   expect(await storedBranchNumber(w.branches.giza)).toBeNull();
 
@@ -245,6 +255,129 @@ test('Branch authority and Tenancy hold in the browser: all-branches managers on
   await expect(foreignPage.locator('body')).not.toContainText(BRANCH_NUMBER);
   await foreign.close();
 });
+
+// Deterministic stale-dialog regressions (DEC-078): every "other editor / fallback change" is a database write
+// made at an exact point of the dialog flow, never a timing race.
+const patchLog = (page, branch) => {
+  const log = [];
+  page.on('request', request => {
+    if (request.method() === 'PATCH' && request.url().includes(branch.id)) log.push(request.postDataJSON());
+  });
+  return log;
+};
+const waitPatch = (page, w, branch, status) => page.waitForResponse(r => r.request().method() === 'PATCH' &&
+  r.url() === `${API()}/api/v1/restaurants/${w.restaurantId}/branches/${branch.id}` && r.status() === status);
+
+test('A 409 shows the Backend pair and one fresh confirmation saves it: concurrent editor, no loop', async ({ page }) => {
+  const w = await seedWorld();
+  await login(page, await addStaff(w, 'OWNER'));
+  await page.goto(`/staff/restaurants/${w.restaurantId}/settings/branches`);
+  const nile = w.branches.nile;
+  const OTHER_EDITOR = '+966501234567';
+  const log = patchLog(page, nile);
+
+  await card(page, nile).getByRole('button', { name: 'Edit', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox', { name: /WhatsApp orders number/ }).fill(BRANCH_NATIONAL);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const confirm = dialog.getByTestId('branch-whatsapp-confirm');
+  await expect(confirm).toContainText(RESTAURANT_NUMBER);
+  await expect(confirm).not.toContainText('changed while you were editing');
+  expect(log).toEqual([]);
+
+  // Another editor gives this Branch its own number while the dialog is open.
+  await prisma.branch.update({ where: { id: nile.id }, data: { whatsappNumber: OTHER_EDITOR } });
+  const stale = waitPatch(page, w, nile, 409);
+  await dialog.getByRole('button', { name: 'Confirm and save' }).click();
+  await stale;
+  // The stale confirmation was NOT applied; the dialog now shows the AUTHORITATIVE pair and asks again.
+  await expect(confirm).toContainText('changed while you were editing');
+  await expect(confirm).toContainText(OTHER_EDITOR);
+  await expect(confirm).toContainText(BRANCH_NUMBER);
+  await expect(confirm).not.toContainText(RESTAURANT_NUMBER);
+  expect(await storedBranchNumber(nile)).toBe(OTHER_EDITOR);
+  expect(log).toHaveLength(1);
+  expect(log[0].confirmedWhatsappDestination).toEqual({ currentNumber: RESTAURANT_NUMBER, nextNumber: BRANCH_NUMBER });
+  // Nothing is re-sent automatically.
+  await page.waitForTimeout(500);
+  expect(log).toHaveLength(1);
+
+  // One fresh confirmation of the pair the Backend returned saves it.
+  const saved = waitPatch(page, w, nile, 200);
+  await dialog.getByRole('button', { name: 'Confirm and save' }).click();
+  await saved;
+  expect(log).toHaveLength(2);
+  expect(log[1].confirmedWhatsappDestination).toEqual({ currentNumber: OTHER_EDITOR, nextNumber: BRANCH_NUMBER });
+  await expect(dialog).toHaveCount(0);
+  expect(await storedBranchNumber(nile)).toBe(BRANCH_NUMBER);
+});
+
+test('A change the form did not see (Backend 409 with no local prompt) is confirmed once, not looped', async ({ page }) => {
+  const w = await seedWorld();
+  await login(page, await addStaff(w, 'OWNER'));
+  await page.goto(`/staff/restaurants/${w.restaurantId}/settings/branches`);
+  const giza = w.branches.giza;
+  const log = patchLog(page, giza);
+
+  // The form believes Giza already uses the Restaurant number, so typing that number is "no change" locally...
+  await card(page, giza).getByRole('button', { name: 'Edit', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox', { name: /WhatsApp orders number/ }).fill('01012345678');
+  // ...but another editor has since given Giza its own number.
+  await prisma.branch.update({ where: { id: giza.id }, data: { whatsappNumber: BRANCH_NUMBER } });
+  const refused = waitPatch(page, w, giza, 409);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await refused;
+  const confirm = dialog.getByTestId('branch-whatsapp-confirm');
+  await expect(confirm).toContainText('changed while you were editing');
+  await expect(confirm).toContainText(BRANCH_NUMBER);
+  await expect(confirm).toContainText(RESTAURANT_NUMBER);
+  expect(log).toHaveLength(1);
+  expect(log[0].confirmedWhatsappDestination).toBeUndefined();
+
+  // Confirming the Backend's pair succeeds on the next request (this used to 409 forever).
+  const saved = waitPatch(page, w, giza, 200);
+  await dialog.getByRole('button', { name: 'Confirm and save' }).click();
+  await saved;
+  expect(log).toHaveLength(2);
+  expect(log[1].confirmedWhatsappDestination).toEqual({ currentNumber: BRANCH_NUMBER, nextNumber: RESTAURANT_NUMBER });
+  expect(await storedBranchNumber(giza)).toBe(RESTAURANT_NUMBER);
+});
+
+test('A stale Restaurant fallback invalidates a reset confirmation until the new pair is confirmed', async ({ page }) => {
+  const w = await seedWorld();
+  await prisma.branch.update({ where: { id: w.branches.nile.id }, data: { whatsappNumber: BRANCH_NUMBER } });
+  await login(page, await addStaff(w, 'OWNER'));
+  await page.goto(`/staff/restaurants/${w.restaurantId}/settings/branches`);
+  const nile = w.branches.nile;
+  const NEW_PRIMARY = '+201666666666';
+  const log = patchLog(page, nile);
+
+  await card(page, nile).getByRole('button', { name: 'Edit', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Use the restaurant number' }).click();
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const confirm = dialog.getByTestId('branch-whatsapp-confirm');
+  await expect(confirm).toContainText(RESTAURANT_NUMBER);
+
+  // The Restaurant primary number changes while the confirmation is on screen.
+  await prisma.restaurant.update({ where: { id: w.restaurantId }, data: { whatsappNumber: NEW_PRIMARY } });
+  const stale = waitPatch(page, w, nile, 409);
+  await dialog.getByRole('button', { name: 'Confirm and save' }).click();
+  await stale;
+  await expect(confirm).toContainText('changed while you were editing');
+  await expect(confirm).toContainText(NEW_PRIMARY);
+  await expect(confirm).not.toContainText(RESTAURANT_NUMBER);
+  expect(await storedBranchNumber(nile)).toBe(BRANCH_NUMBER);
+  expect(log).toHaveLength(1);
+
+  const saved = waitPatch(page, w, nile, 200);
+  await dialog.getByRole('button', { name: 'Confirm and save' }).click();
+  await saved;
+  expect(log[1].confirmedWhatsappDestination).toEqual({ currentNumber: BRANCH_NUMBER, nextNumber: NEW_PRIMARY });
+  expect(await storedBranchNumber(nile)).toBeNull();
+});
+
 
 // ---------------------------------------------------------------------------------------------- Guest
 

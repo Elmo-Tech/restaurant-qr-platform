@@ -6,11 +6,13 @@ import {
   type NameTranslationView,
 } from '../common/name-translations';
 import { ContactValidationError, normalizePhone } from '../restaurants/restaurant-contact';
+import type { Prisma } from '../generated/prisma/client';
 import {
+  decideDestinationChange,
   describeBranchWhatsappRouting,
   effectiveWhatsappNumber,
-  sameWhatsappDestination,
   type BranchWhatsappRoutingView,
+  type ConfirmedWhatsappDestination,
 } from '../restaurants/whatsapp-destination';
 import { createBranchPublicId } from './branch-public-id';
 
@@ -108,7 +110,8 @@ export interface CreatedBranch {
 /**
  * Saving a WhatsApp number that CHANGES (or clears) the number a Branch's orders go to needs explicit
  * confirmation (DEC-078): a mistyped number would silently send customers' orders to a stranger. `current`
- * / `next` are the effective numbers before and after (null = no destination).
+ * / `next` are the AUTHORITATIVE effective numbers before and after, read under lock in the same
+ * transaction as the write (null = no destination); a confirmation is valid only for that exact pair.
  */
 export interface DestinationConfirmationRequired {
   outcome: 'destinationConfirmationRequired';
@@ -144,8 +147,8 @@ export interface CreateBranchInput {
   address: string | null;
   /** Optional Branch-specific WhatsApp order number; null / omitted = use the Restaurant number. */
   whatsappNumber?: string | null;
-  /** The caller explicitly confirmed a changed effective destination (DEC-078). */
-  confirmWhatsappDestinationChange?: boolean;
+  /** The exact current -> next destination pair the caller confirmed (DEC-078); bound to that pair. */
+  confirmedWhatsappDestination?: ConfirmedWhatsappDestination;
 }
 
 /** The safe Branch shape returned by Activate (Business Foundation M). Exactly `id` and `status` -- never any other field. */
@@ -200,8 +203,8 @@ export interface UpdateBranchInput {
   address?: string | null;
   /** `undefined` = leave unchanged; `null` = clear (back to the Restaurant number). */
   whatsappNumber?: string | null;
-  /** The caller explicitly confirmed a changed or cleared effective destination (DEC-078). */
-  confirmWhatsappDestinationChange?: boolean;
+  /** The exact current -> next destination pair the caller confirmed (DEC-078); bound to that pair. */
+  confirmedWhatsappDestination?: ConfirmedWhatsappDestination;
 }
 
 /**
@@ -223,6 +226,42 @@ export class BranchesService {
       select: { whatsappNumber: true },
     });
     return restaurant?.whatsappNumber ?? null;
+  }
+
+  /**
+   * Reads, and row-locks until the surrounding transaction ends, the two rows the effective destination
+   * depends on: the Branch (`FOR UPDATE`, so a concurrent editor of the same Branch waits and then sees
+   * our result) and its Restaurant (`FOR SHARE`, so the fallback number cannot change between the
+   * comparison and the write: a Restaurant contact update waits for us). A single statement, scoped by
+   * BOTH ids, so a Branch of another Restaurant is never read.
+   */
+  private async lockBranchAndRestaurant(
+    tx: Prisma.TransactionClient,
+    branchId: string,
+    restaurantId: string,
+  ): Promise<{ branchNumber: string | null; restaurantNumber: string | null }> {
+    const rows = await tx.$queryRaw<
+      { branch_number: string | null; restaurant_number: string | null }[]
+    >`SELECT b.whatsapp_number AS branch_number, r.whatsapp_number AS restaurant_number
+        FROM branches b
+        JOIN restaurants r ON r.id = b.restaurant_id
+       WHERE b.id = ${branchId}::uuid AND b.restaurant_id = ${restaurantId}::uuid
+         FOR UPDATE OF b FOR SHARE OF r`;
+    return {
+      branchNumber: rows[0]?.branch_number ?? null,
+      restaurantNumber: rows[0]?.restaurant_number ?? null,
+    };
+  }
+
+  /** Locks the Restaurant row (`FOR SHARE`) and returns its fallback number, for a Branch being created. */
+  private async lockRestaurantNumber(
+    tx: Prisma.TransactionClient,
+    restaurantId: string,
+  ): Promise<string | null> {
+    const rows = await tx.$queryRaw<{ restaurant_number: string | null }[]>`
+      SELECT whatsapp_number AS restaurant_number FROM restaurants
+       WHERE id = ${restaurantId}::uuid FOR SHARE`;
+    return rows[0]?.restaurant_number ?? null;
   }
 
   async listBranches(scope: AuthorizedBranchScope): Promise<BranchListItem[]> {
@@ -274,7 +313,7 @@ export class BranchesService {
   async createBranch(input: CreateBranchInput): Promise<CreateBranchResult> {
     const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
       where: { id: input.restaurantId },
-      select: { defaultLocale: true, whatsappNumber: true },
+      select: { defaultLocale: true },
     });
     const planned = planNameTranslations({
       defaultLocale: restaurant.defaultLocale,
@@ -289,46 +328,76 @@ export class BranchesService {
     if (!whatsapp.ok) {
       return { outcome: 'invalidWhatsappNumber' };
     }
-    if (whatsapp.value !== null && input.confirmWhatsappDestinationChange !== true) {
-      // A new Branch would otherwise inherit the Restaurant number: a different number is a change.
-      const current = effectiveWhatsappNumber({
-        branchNumber: null,
-        restaurantNumber: restaurant.whatsappNumber,
-      });
-      const next = effectiveWhatsappNumber({
-        branchNumber: whatsapp.value,
-        restaurantNumber: restaurant.whatsappNumber,
-      });
-      if (!sameWhatsappDestination(current, next)) {
-        return { outcome: 'destinationConfirmationRequired', current, next };
-      }
-    }
 
-    const row = await this.prisma.branch.create({
-      data: {
-        restaurantId: input.restaurantId,
-        publicId: createBranchPublicId(),
-        name: plan.name ?? input.name,
-        status: 'INACTIVE',
-        timezone: input.timezone,
-        phone: input.phone,
-        address: input.address,
-        whatsappNumber: whatsapp.value,
-        translations: { create: plan.upserts },
-      },
-      select: {
-        id: true,
-        name: true,
-        translations: BRANCH_TRANSLATIONS_SELECT,
-        status: true,
-        timezone: true,
-        phone: true,
-        address: true,
-        whatsappNumber: true,
-      },
+    // The destination check and the insert share one transaction with the Restaurant row locked, so the
+    // fallback a new Branch would inherit cannot change between the confirmation and the write.
+    const created = await this.prisma.$transaction(async (tx) => {
+      let restaurantNumber: string | null | undefined;
+      if (whatsapp.value !== null) {
+        restaurantNumber = await this.lockRestaurantNumber(tx, input.restaurantId);
+        // A new Branch would otherwise inherit the Restaurant number: a different number is a change.
+        const current = effectiveWhatsappNumber({
+          branchNumber: null,
+          restaurantNumber,
+        });
+        const next = effectiveWhatsappNumber({
+          branchNumber: whatsapp.value,
+          restaurantNumber,
+        });
+        const decision = decideDestinationChange({
+          current,
+          next,
+          confirmed: input.confirmedWhatsappDestination,
+        });
+        if (decision.status === 'confirmation_required') {
+          return {
+            kind: 'confirm',
+            current: decision.current,
+            next: decision.next,
+          } as const;
+        }
+      }
+
+      const row = await tx.branch.create({
+        data: {
+          restaurantId: input.restaurantId,
+          publicId: createBranchPublicId(),
+          name: plan.name ?? input.name,
+          status: 'INACTIVE',
+          timezone: input.timezone,
+          phone: input.phone,
+          address: input.address,
+          whatsappNumber: whatsapp.value,
+          translations: { create: plan.upserts },
+        },
+        select: {
+          id: true,
+          name: true,
+          translations: BRANCH_TRANSLATIONS_SELECT,
+          status: true,
+          timezone: true,
+          phone: true,
+          address: true,
+          whatsappNumber: true,
+        },
+      });
+      return { kind: 'done', row, restaurantNumber } as const;
     });
-    const restaurantNumber = await this.restaurantWhatsappNumber(input.restaurantId);
-    return { outcome: 'created', data: withWhatsappRouting(row, restaurantNumber) };
+    if (created.kind === 'confirm') {
+      return {
+        outcome: 'destinationConfirmationRequired',
+        current: created.current,
+        next: created.next,
+      };
+    }
+    const restaurantNumber =
+      created.restaurantNumber !== undefined
+        ? created.restaurantNumber
+        : await this.restaurantWhatsappNumber(input.restaurantId);
+    return {
+      outcome: 'created',
+      data: withWhatsappRouting(created.row, restaurantNumber),
+    };
   }
 
   /**
@@ -393,7 +462,7 @@ export class BranchesService {
   async updateBranch(input: UpdateBranchInput): Promise<UpdateBranchResult> {
     const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
       where: { id: input.restaurantId },
-      select: { defaultLocale: true, whatsappNumber: true },
+      select: { defaultLocale: true },
     });
     const planned = planNameTranslations({
       defaultLocale: restaurant.defaultLocale,
@@ -413,30 +482,14 @@ export class BranchesService {
       whatsappNumber?: string | null;
     } = {};
 
+    let whatsapp: { ok: true; value: string | null } | undefined;
     if (input.whatsappNumber !== undefined) {
-      const whatsapp = normalizeBranchWhatsapp(input.whatsappNumber);
-      if (!whatsapp.ok) {
+      const normalized = normalizeBranchWhatsapp(input.whatsappNumber);
+      if (!normalized.ok) {
         return { outcome: 'invalidWhatsappNumber' };
       }
-      data.whatsappNumber = whatsapp.value;
-      if (input.confirmWhatsappDestinationChange !== true) {
-        // The Branch is the already-authorized `request.branchAccess.branchId`.
-        const stored = await this.prisma.branch.findUnique({
-          where: { id: input.branchId },
-          select: { whatsappNumber: true },
-        });
-        const current = effectiveWhatsappNumber({
-          branchNumber: stored?.whatsappNumber ?? null,
-          restaurantNumber: restaurant.whatsappNumber,
-        });
-        const next = effectiveWhatsappNumber({
-          branchNumber: whatsapp.value,
-          restaurantNumber: restaurant.whatsappNumber,
-        });
-        if (!sameWhatsappDestination(current, next)) {
-          return { outcome: 'destinationConfirmationRequired', current, next };
-        }
-      }
+      whatsapp = normalized;
+      data.whatsappNumber = normalized.value;
     }
 
     if (plan.name !== undefined) {
@@ -454,8 +507,39 @@ export class BranchesService {
 
     // The row update and its translation writes commit together (the branch id
     // is the already-authorized `request.branchAccess.branchId`, so every
-    // translation row is scoped to that Restaurant's own Branch).
-    const updated = await this.prisma.$transaction(async (tx) => {
+    // translation row is scoped to that Restaurant's own Branch). When the WhatsApp number is
+    // being written, the destination comparison happens INSIDE this transaction with the Branch and
+    // Restaurant rows locked, so what the caller confirmed is exactly what is replaced (DEC-078).
+    const result = await this.prisma.$transaction(async (tx) => {
+      let restaurantNumber: string | null | undefined;
+      if (whatsapp !== undefined) {
+        const locked = await this.lockBranchAndRestaurant(
+          tx,
+          input.branchId,
+          input.restaurantId,
+        );
+        restaurantNumber = locked.restaurantNumber;
+        const current = effectiveWhatsappNumber({
+          branchNumber: locked.branchNumber,
+          restaurantNumber,
+        });
+        const next = effectiveWhatsappNumber({
+          branchNumber: whatsapp.value,
+          restaurantNumber,
+        });
+        const decision = decideDestinationChange({
+          current,
+          next,
+          confirmed: input.confirmedWhatsappDestination,
+        });
+        if (decision.status === 'confirmation_required') {
+          return {
+            kind: 'confirm',
+            current: decision.current,
+            next: decision.next,
+          } as const;
+        }
+      }
       for (const row of plan.upserts) {
         await tx.branchTranslation.upsert({
           where: {
@@ -470,7 +554,7 @@ export class BranchesService {
           where: { branchId: input.branchId, locale: { in: plan.deleteLocales } },
         });
       }
-      return tx.branch.update({
+      const row = await tx.branch.update({
         where: { id: input.branchId },
         data,
         select: {
@@ -484,8 +568,22 @@ export class BranchesService {
           whatsappNumber: true,
         },
       });
+      return { kind: 'done', row, restaurantNumber } as const;
     });
-    const restaurantNumber = await this.restaurantWhatsappNumber(input.restaurantId);
-    return { outcome: 'updated', data: withWhatsappRouting(updated, restaurantNumber) };
+    if (result.kind === 'confirm') {
+      return {
+        outcome: 'destinationConfirmationRequired',
+        current: result.current,
+        next: result.next,
+      };
+    }
+    const restaurantNumber =
+      result.restaurantNumber !== undefined
+        ? result.restaurantNumber
+        : await this.restaurantWhatsappNumber(input.restaurantId);
+    return {
+      outcome: 'updated',
+      data: withWhatsappRouting(result.row, restaurantNumber),
+    };
   }
 }

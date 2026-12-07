@@ -68,6 +68,8 @@ export const branchesMessages = defineMessages({
     'branches.form.whatsappConfirmBody':
       'WhatsApp orders from this branch will go to {to} instead of {from}. Check the number carefully: a wrong number sends your customers\' orders to someone else.',
     'branches.form.whatsappConfirmSubmit': 'Confirm and save',
+    'branches.form.whatsappConfirmChanged':
+      'This branch\'s WhatsApp destination changed while you were editing. Review the numbers below and confirm again.',
   },
   ar: {
     'settings.tab.profile': 'الملف التعريفي',
@@ -135,5 +137,7 @@ export const branchesMessages = defineMessages({
     'branches.form.whatsappConfirmBody':
       'ستذهب طلبات واتساب من هذا الفرع إلى {to} بدلًا من {from}. راجع الرقم جيدًا: الرقم الخاطئ يرسل طلبات عملائك إلى شخص آخر.',
     'branches.form.whatsappConfirmSubmit': 'تأكيد وحفظ',
+    'branches.form.whatsappConfirmChanged':
+      'تغيّرت وجهة واتساب لهذا الفرع أثناء التعديل. راجع الأرقام أدناه وأكّد مرة أخرى.',
   },
 });

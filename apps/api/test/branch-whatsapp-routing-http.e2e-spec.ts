@@ -12,6 +12,7 @@ import { PasswordHasherService } from './../src/auth/password/password-hasher.se
 import type { StarterRoleKind } from './../src/auth/permission/role-permissions';
 import { validationExceptionFactory } from './../src/common/http/validation-exception.factory';
 import { PrismaService } from './../src/database/prisma.service';
+import type { Prisma } from './../src/generated/prisma/client';
 import { ensureStarterRole } from './fixtures/ensure-starter-role';
 
 /**
@@ -264,8 +265,10 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
     `/api/v1/restaurants/${restaurantId}/branches${branchId ? `/${branchId}` : ''}`;
 
   /**
-   * `confirm` (default true) adds the explicit DEC-078 destination confirmation to any request that
-   * carries `whatsappNumber`, so fixtures can set numbers; the confirmation tests pass `confirm: false`.
+   * `confirm` (default true) follows the Staff flow for any request that carries `whatsappNumber`: send it
+   * unconfirmed; if the Backend answers 409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED, resend with the exact
+   * current -> next pair it returned (what the "Confirm and save" click does). Fixtures use it to set
+   * numbers; the confirmation tests pass `confirm: false` to see the raw behaviour.
    */
   async function patchBranch(
     staff: Staff,
@@ -274,17 +277,29 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
     body: Record<string, unknown>,
     { confirm = true }: { confirm?: boolean } = {},
   ) {
-    const payload =
+    const send = async (payload: Record<string, unknown>) =>
+      request(app.getHttpServer())
+        .patch(branchPath(restaurantId, branchId))
+        .set('Cookie', await login(staff))
+        .set('Origin', origin)
+        .send(payload);
+    const first = await send(body);
+    if (
       confirm &&
       'whatsappNumber' in body &&
-      !('confirmWhatsappDestinationChange' in body)
-        ? { ...body, confirmWhatsappDestinationChange: true }
-        : body;
-    return request(app.getHttpServer())
-      .patch(branchPath(restaurantId, branchId))
-      .set('Cookie', await login(staff))
-      .set('Origin', origin)
-      .send(payload);
+      first.status === 409 &&
+      first.body.error.code === 'WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED'
+    ) {
+      const { currentNumber, nextNumber } = first.body.error.details as {
+        currentNumber: string | null;
+        nextNumber: string | null;
+      };
+      return send({
+        ...body,
+        confirmedWhatsappDestination: { currentNumber, nextNumber },
+      });
+    }
+    return first;
   }
 
   async function listBranches(staff: Staff, restaurantId: string) {
@@ -356,6 +371,86 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
       }),
     ).toBe(0);
   };
+
+  // ------------------------------------------------- deterministic concurrency harness
+
+  /**
+   * Resolves once at least `count` backend statements matching the ILIKE `pattern` are blocked on a lock.
+   * Polls on the shared autocommit client: inside a transaction pg_stat_activity is a frozen snapshot.
+   */
+  async function waitForBlocked(pattern: string, count: number): Promise<void> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const rows = await prisma.$queryRaw<{ blocked: bigint }[]>`
+        SELECT count(*) AS blocked FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'
+           AND query ILIKE ${pattern}`;
+      if (Number(rows[0].blocked) >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`fewer than ${count} statements blocked on the row locks`);
+  }
+
+  const waitForBlockedWriters = (count: number) =>
+    waitForBlocked('%whatsapp_number%FOR %SHARE%', count);
+
+  /**
+   * Holds row locks in a test transaction, starts the given requests (they BLOCK on those locks inside
+   * the Backend's own transaction), waits until they are provably blocked, lets the "other editor" change the
+   * data and commit, then releases them. No sleeps decide the outcome: the interleaving is forced.
+   */
+  async function interleave<T>(
+    lockAndChange: (tx: Prisma.TransactionClient) => Promise<void>,
+    requests: (() => PromiseLike<T>)[],
+  ): Promise<T[]> {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked: () => void = () => undefined;
+    const lockTaken = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const held = prisma.$transaction(
+      async (tx) => {
+        await lockAndChange(tx);
+        locked();
+        await gate;
+      },
+      { timeout: 60_000 },
+    );
+    await lockTaken;
+    const started = requests.map((start) => Promise.resolve(start()));
+    try {
+      await waitForBlockedWriters(requests.length);
+    } finally {
+      release();
+    }
+    await held;
+    return Promise.all(started);
+  }
+
+  const patchWithPair = (
+    staff: Staff,
+    world: World,
+    branchId: string,
+    whatsappNumber: string | null,
+    currentNumber: string | null,
+    nextNumber: string | null,
+  ) =>
+    patchBranch(
+      staff,
+      world.restaurantId,
+      branchId,
+      {
+        whatsappNumber,
+        confirmedWhatsappDestination: { currentNumber, nextNumber },
+      },
+      { confirm: false },
+    );
+
+  const storedNumber = async (branchId: string) =>
+    (await prisma.branch.findUniqueOrThrow({ where: { id: branchId } }))
+      .whatsappNumber;
 
   // ================================================================== tests
 
@@ -475,7 +570,10 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
         name: 'New',
         timezone: 'Africa/Cairo',
         whatsappNumber: BRANCH_B_NUMBER,
-        confirmWhatsappDestinationChange: true,
+        confirmedWhatsappDestination: {
+          currentNumber: RESTAURANT_NUMBER,
+          nextNumber: BRANCH_B_NUMBER,
+        },
       });
     expect(created.status).toBe(201);
     expect(created.body.data.whatsappRouting.source).toBe('BRANCH');
@@ -522,7 +620,12 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
       { whatsappNumber: BRANCH_B_NUMBER },
       { whatsappNumber: null },
       { whatsappNumber: BRANCH_A_NUMBER },
-      { confirmWhatsappDestinationChange: true },
+      {
+        confirmedWhatsappDestination: {
+          currentNumber: RESTAURANT_NUMBER,
+          nextNumber: BRANCH_B_NUMBER,
+        },
+      },
     ]) {
       const refused = await patchBranch(
         manager,
@@ -920,18 +1023,49 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
       },
     });
     expect(await stored(world.a.id)).toBeNull();
-    // A literal false is not a confirmation.
-    const falseFlag = await patchBranch(
+    // The removed boolean flag confirms nothing (unknown fields are stripped).
+    const legacyFlag = await patchBranch(
       owner,
       world.restaurantId,
       world.a.id,
       {
         whatsappNumber: BRANCH_A_NUMBER,
-        confirmWhatsappDestinationChange: false,
+        confirmWhatsappDestinationChange: true,
       },
       noConfirm,
     );
-    expect(falseFlag.status).toBe(409);
+    expect(legacyFlag.status).toBe(409);
+    // A confirmation for a different pair confirms nothing either, and the answer is the REAL pair.
+    const wrongPair = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      {
+        whatsappNumber: BRANCH_A_NUMBER,
+        confirmedWhatsappDestination: {
+          currentNumber: BRANCH_B_NUMBER,
+          nextNumber: BRANCH_A_NUMBER,
+        },
+      },
+      noConfirm,
+    );
+    expect(wrongPair.status).toBe(409);
+    expect(wrongPair.body.error.details).toEqual({
+      currentNumber: RESTAURANT_NUMBER,
+      nextNumber: BRANCH_A_NUMBER,
+    });
+    // A malformed confirmation is a validation error, never an implied confirmation.
+    const malformed = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      {
+        whatsappNumber: BRANCH_A_NUMBER,
+        confirmedWhatsappDestination: { nextNumber: BRANCH_A_NUMBER },
+      },
+      noConfirm,
+    );
+    expect(malformed.status).toBe(400);
     expect(await stored(world.a.id)).toBeNull();
     // Orders still go to the Restaurant number while it is unconfirmed.
     expect(
@@ -1040,7 +1174,10 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
       (
         await post({
           whatsappNumber: BRANCH_B_NUMBER,
-          confirmWhatsappDestinationChange: true,
+          confirmedWhatsappDestination: {
+            currentNumber: RESTAURANT_NUMBER,
+            nextNumber: BRANCH_B_NUMBER,
+          },
         })
       ).status,
     ).toBe(201);
@@ -1175,5 +1312,238 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
       (await prisma.branch.findUniqueOrThrow({ where: { id: world.a.id } }))
         .whatsappNumber,
     ).toBe(BRANCH_A_NUMBER);
+  });
+  it('DEC-078 atomic: a confirmation is bound to the exact pair; a concurrent editor forces a fresh confirmation (no stale-dialog loop)', async () => {
+    const world = await seedWorld('wa-concurrent-editor');
+    const owner = await addStaff(world.restaurantId, 'OWNER');
+    await login(owner);
+
+    // The first Save: Backend answers with the authoritative pair (Restaurant -> A).
+    const first = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      { whatsappNumber: BRANCH_A_NUMBER },
+      { confirm: false },
+    );
+    expect(first.status).toBe(409);
+    expect(first.body.error.details).toEqual({
+      currentNumber: RESTAURANT_NUMBER,
+      nextNumber: BRANCH_A_NUMBER,
+    });
+
+    // The user clicks "Confirm and save" for (Restaurant -> A) -- but ANOTHER editor, holding the Branch lock,
+    // has just given this Branch number B. The in-flight confirmation must NOT be applied.
+    const [stale] = await interleave(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM branches WHERE id = ${world.a.id}::uuid FOR UPDATE`;
+        await tx.$executeRaw`UPDATE branches SET whatsapp_number = ${BRANCH_B_NUMBER} WHERE id = ${world.a.id}::uuid`;
+      },
+      [
+        () =>
+          patchWithPair(
+            owner,
+            world,
+            world.a.id,
+            BRANCH_A_NUMBER,
+            RESTAURANT_NUMBER,
+            BRANCH_A_NUMBER,
+          ),
+      ],
+    );
+    expect(stale.status).toBe(409);
+    // The 409 carries the AUTHORITATIVE pair (B -> A), not the original snapshot.
+    expect(stale.body.error.details).toEqual({
+      currentNumber: BRANCH_B_NUMBER,
+      nextNumber: BRANCH_A_NUMBER,
+    });
+    expect(await storedNumber(world.a.id)).toBe(BRANCH_B_NUMBER);
+
+    // Confirming the pair the 409 returned is what finally saves: the loop ends after ONE fresh confirmation.
+    const fresh = await patchWithPair(
+      owner,
+      world,
+      world.a.id,
+      BRANCH_A_NUMBER,
+      BRANCH_B_NUMBER,
+      BRANCH_A_NUMBER,
+    );
+    expect(fresh.status).toBe(200);
+    expect(await storedNumber(world.a.id)).toBe(BRANCH_A_NUMBER);
+  });
+
+  it("DEC-078 atomic: two editors confirming at the same moment -> exactly one write; the loser is told the winner's pair", async () => {
+    const world = await seedWorld('wa-two-editors');
+    const owner = await addStaff(world.restaurantId, 'OWNER');
+    const other = await addStaff(world.restaurantId, 'OWNER');
+    await login(owner);
+    await login(other);
+
+    // Both confirmed the same snapshot (Restaurant -> X) / (Restaurant -> Y). The Branch row is held, so
+    // both Backend transactions are provably queued behind it before either may run.
+    const results = await interleave(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM branches WHERE id = ${world.a.id}::uuid FOR UPDATE`;
+      },
+      [
+        () =>
+          patchWithPair(
+            owner,
+            world,
+            world.a.id,
+            BRANCH_A_NUMBER,
+            RESTAURANT_NUMBER,
+            BRANCH_A_NUMBER,
+          ),
+        () =>
+          patchWithPair(
+            other,
+            world,
+            world.a.id,
+            BRANCH_B_NUMBER,
+            RESTAURANT_NUMBER,
+            BRANCH_B_NUMBER,
+          ),
+      ],
+    );
+    const statuses = results.map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 409]);
+    const winner = results.find((r) => r.status === 200)!;
+    const loser = results.find((r) => r.status === 409)!;
+    const winnerNumber = winner.body.data.whatsappNumber as string;
+    expect([BRANCH_A_NUMBER, BRANCH_B_NUMBER]).toContain(winnerNumber);
+    expect(await storedNumber(world.a.id)).toBe(winnerNumber);
+    // The loser's 409 reports the real current destination (the winner's number), never the stale snapshot.
+    expect(loser.body.error.details.currentNumber).toBe(winnerNumber);
+    expect(loser.body.error.details.nextNumber).not.toBe(winnerNumber);
+  });
+
+  it('DEC-078 atomic: a stale Restaurant FALLBACK invalidates a confirmation (reset, then create)', async () => {
+    const world = await seedWorld('wa-stale-fallback');
+    const owner = await addStaff(world.restaurantId, 'OWNER');
+    await login(owner);
+    const NEW_PRIMARY = '+201666666666';
+    await prisma.branch.update({
+      where: { id: world.a.id },
+      data: { whatsappNumber: BRANCH_A_NUMBER },
+    });
+
+    // Reset confirmed as (A -> Restaurant R); the Restaurant number changes while the request is in flight
+    // (a contact edit holds the Restaurant row). The Backend must not clear the Branch on the stale pair.
+    const [reset] = await interleave(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM restaurants WHERE id = ${world.restaurantId}::uuid FOR UPDATE`;
+        await tx.$executeRaw`UPDATE restaurants SET whatsapp_number = ${NEW_PRIMARY} WHERE id = ${world.restaurantId}::uuid`;
+      },
+      [
+        () =>
+          patchWithPair(
+            owner,
+            world,
+            world.a.id,
+            null,
+            BRANCH_A_NUMBER,
+            RESTAURANT_NUMBER,
+          ),
+      ],
+    );
+    expect(reset.status).toBe(409);
+    expect(reset.body.error.details).toEqual({
+      currentNumber: BRANCH_A_NUMBER,
+      nextNumber: NEW_PRIMARY,
+    });
+    expect(await storedNumber(world.a.id)).toBe(BRANCH_A_NUMBER);
+    // Confirming the pair that 409 returned saves it.
+    const ok = await patchWithPair(
+      owner,
+      world,
+      world.a.id,
+      null,
+      BRANCH_A_NUMBER,
+      NEW_PRIMARY,
+    );
+    expect(ok.status).toBe(200);
+    expect(await storedNumber(world.a.id)).toBeNull();
+
+    // Create: confirmed as (R2 -> X); the Restaurant number changes again in flight -> nothing is created.
+    const before = await prisma.branch.count({
+      where: { restaurantId: world.restaurantId },
+    });
+    const LATEST_PRIMARY = '+201777777777';
+    const [created] = await interleave(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM restaurants WHERE id = ${world.restaurantId}::uuid FOR UPDATE`;
+        await tx.$executeRaw`UPDATE restaurants SET whatsapp_number = ${LATEST_PRIMARY} WHERE id = ${world.restaurantId}::uuid`;
+      },
+      [
+        async () =>
+          request(app.getHttpServer())
+            .post(branchPath(world.restaurantId))
+            .set('Cookie', await login(owner))
+            .set('Origin', origin)
+            .send({
+              name: 'Late',
+              timezone: 'Africa/Cairo',
+              whatsappNumber: BRANCH_B_NUMBER,
+              confirmedWhatsappDestination: {
+                currentNumber: NEW_PRIMARY,
+                nextNumber: BRANCH_B_NUMBER,
+              },
+            }),
+      ],
+    );
+    expect(created.status).toBe(409);
+    expect(created.body.error.details).toEqual({
+      currentNumber: LATEST_PRIMARY,
+      nextNumber: BRANCH_B_NUMBER,
+    });
+    expect(
+      await prisma.branch.count({
+        where: { restaurantId: world.restaurantId },
+      }),
+    ).toBe(before);
+  });
+
+  it('DEC-078 atomic: the Restaurant fallback cannot change between the comparison and the write', async () => {
+    const world = await seedWorld('wa-fallback-lock');
+    const owner = await addStaff(world.restaurantId, 'OWNER');
+    const cookie = await login(owner);
+    // A Restaurant contact edit that arrives while a Branch save holds its locks must WAIT for that
+    // transaction (the save takes FOR SHARE on the Restaurant row), so the fallback the pair was compared
+    // against is the one that is current when the Branch row is written.
+    let contactDone = false;
+    let contact: Promise<number> = Promise.resolve(0);
+    await prisma.$transaction(
+      async (tx) => {
+        // The exact statement shape of the Branch save's lock phase.
+        await tx.$queryRaw`SELECT b.whatsapp_number FROM branches b
+            JOIN restaurants r ON r.id = b.restaurant_id
+           WHERE b.id = ${world.a.id}::uuid
+             FOR UPDATE OF b FOR SHARE OF r`;
+        contact = request(app.getHttpServer())
+          .patch(`/api/v1/restaurants/${world.restaurantId}/contact`)
+          .set('Cookie', cookie)
+          .set('Origin', origin)
+          .send({ whatsapp: '+201888888888' })
+          .then((response) => {
+            contactDone = true;
+            return response.status;
+          });
+        // Provably blocked on our lock, not a timing guess: the UPDATE is waiting in pg_stat_activity.
+        // Polled on a separate autocommit connection (inside a transaction the view is a frozen snapshot).
+        await waitForBlocked('%UPDATE%restaurants%', 1);
+        expect(contactDone).toBe(false);
+      },
+      { timeout: 60_000 },
+    );
+    // Once the Branch transaction ends, the contact edit proceeds and succeeds.
+    expect(await contact).toBe(200);
+    expect(
+      (
+        await prisma.restaurant.findUniqueOrThrow({
+          where: { id: world.restaurantId },
+        })
+      ).whatsappNumber,
+    ).toBe('+201888888888');
   });
 });

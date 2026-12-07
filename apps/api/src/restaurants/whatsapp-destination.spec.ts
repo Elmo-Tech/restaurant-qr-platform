@@ -4,6 +4,7 @@ import {
   isTrackableDestination,
   resolveWhatsappDestination,
   sameWhatsappDestination,
+  decideDestinationChange,
 } from './whatsapp-destination';
 
 const RESTAURANT = '+201000000000';
@@ -210,5 +211,56 @@ describe('effective destination comparison (confirmation rule)', () => {
     expect(sameWhatsappDestination(null, null)).toBe(true);
     expect(sameWhatsappDestination(null, RESTAURANT)).toBe(false);
     expect(sameWhatsappDestination(RESTAURANT, null)).toBe(false);
+  });
+});
+
+describe('decideDestinationChange (pair-bound confirmation)', () => {
+  const A = '+201000000000';
+  const B = '+201111111111';
+  const C = '+201222222222';
+
+  it('no change needs nothing, whatever was supplied', () => {
+    expect(decideDestinationChange({ current: A, next: '+20 100 000 0000' })).toEqual({ status: 'unchanged' });
+    expect(decideDestinationChange({ current: null, next: null })).toEqual({ status: 'unchanged' });
+    expect(
+      decideDestinationChange({ current: A, next: A, confirmed: { currentNumber: C, nextNumber: B } }),
+    ).toEqual({ status: 'unchanged' });
+  });
+
+  it('a change is refused without confirmation and carries the authoritative pair', () => {
+    expect(decideDestinationChange({ current: A, next: B })).toEqual({
+      status: 'confirmation_required',
+      current: A,
+      next: B,
+    });
+    expect(decideDestinationChange({ current: A, next: B, confirmed: null })).toMatchObject({
+      status: 'confirmation_required',
+    });
+  });
+
+  it('only the exact current AND next pair confirms (by digits, null is a real side)', () => {
+    expect(
+      decideDestinationChange({ current: A, next: B, confirmed: { currentNumber: '+20 100 000 0000', nextNumber: B } }),
+    ).toEqual({ status: 'confirmed' });
+    expect(
+      decideDestinationChange({ current: A, next: null, confirmed: { currentNumber: A, nextNumber: null } }),
+    ).toEqual({ status: 'confirmed' });
+    expect(
+      decideDestinationChange({ current: null, next: B, confirmed: { currentNumber: null, nextNumber: B } }),
+    ).toEqual({ status: 'confirmed' });
+  });
+
+  it('a confirmation whose current OR next differs from the authoritative pair is refused with the fresh pair', () => {
+    const cases: [string | null, string | null][] = [
+      [C, B], // current changed (concurrent editor / fallback changed)
+      [A, C], // next changed
+      [null, B],
+      [A, null],
+    ];
+    for (const [currentNumber, nextNumber] of cases) {
+      expect(
+        decideDestinationChange({ current: A, next: B, confirmed: { currentNumber, nextNumber } }),
+      ).toEqual({ status: 'confirmation_required', current: A, next: B });
+    }
   });
 });

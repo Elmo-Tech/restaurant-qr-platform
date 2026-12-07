@@ -178,4 +178,48 @@ describe('UpdateBranchDto', () => {
       expect((await validateBody({ whatsappNumber: '+'.padEnd(80, '1') })).errors.some((e) => e.property === 'whatsappNumber')).toBe(true);
     });
   });
+  describe('confirmedWhatsappDestination (DEC-078 pair-bound confirmation)', () => {
+    const errorsFor = async (body: Record<string, unknown>) =>
+      (await validateBody(body)).errors.filter((e) => e.property === 'confirmedWhatsappDestination');
+
+    it('omitted -> undefined', async () => {
+      const { instance, errors } = await validateBody({});
+      expect(errors).toHaveLength(0);
+      expect(instance.confirmedWhatsappDestination).toBeUndefined();
+    });
+
+    it('accepts an explicit pair; null (and blank) mean "no destination"', async () => {
+      const ok = await validateBody({
+        confirmedWhatsappDestination: { currentNumber: ' +201000000000 ', nextNumber: null },
+      });
+      expect(ok.errors).toHaveLength(0);
+      expect(ok.instance.confirmedWhatsappDestination).toMatchObject({
+        currentNumber: '+201000000000',
+        nextNumber: null,
+      });
+      const blank = await validateBody({
+        confirmedWhatsappDestination: { currentNumber: '  ', nextNumber: '+201000000000' },
+      });
+      expect(blank.errors).toHaveLength(0);
+      expect(blank.instance.confirmedWhatsappDestination?.currentNumber).toBeNull();
+    });
+
+    it('requires BOTH keys, so a confirmation can never be implied', async () => {
+      expect(await errorsFor({ confirmedWhatsappDestination: {} })).not.toHaveLength(0);
+      expect(await errorsFor({ confirmedWhatsappDestination: { currentNumber: null } })).not.toHaveLength(0);
+      expect(await errorsFor({ confirmedWhatsappDestination: { nextNumber: '+201000000000' } })).not.toHaveLength(0);
+    });
+
+    it('rejects a boolean (the removed flag), wrong types and absurd lengths', async () => {
+      expect(await errorsFor({ confirmedWhatsappDestination: true })).not.toHaveLength(0);
+      expect(
+        await errorsFor({ confirmedWhatsappDestination: { currentNumber: 1, nextNumber: null } }),
+      ).not.toHaveLength(0);
+      expect(
+        await errorsFor({
+          confirmedWhatsappDestination: { currentNumber: '+'.padEnd(80, '1'), nextNumber: null },
+        }),
+      ).not.toHaveLength(0);
+    });
+  });
 });

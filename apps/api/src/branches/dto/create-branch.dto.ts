@@ -1,6 +1,5 @@
 import { Transform } from 'class-transformer';
 import {
-  IsBoolean,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -8,6 +7,10 @@ import {
   MaxLength,
 } from 'class-validator';
 import { NameTranslationDto, NameTranslationsProperty } from '../../common/name-translations';
+import {
+  ConfirmedWhatsappDestinationDto,
+  ConfirmedWhatsappDestinationProperty,
+} from './confirmed-whatsapp-destination.dto';
 
 /** Trims a string value; leaves non-string values untouched for @IsString() to reject. */
 function trim(value: unknown): unknown {
@@ -72,10 +75,10 @@ export class CreateBranchDto {
   whatsappNumber?: string | null;
 
   /**
-   * Explicit confirmation that saving `whatsappNumber` changes (or clears) the number this Branch's orders go
-   * to (DEC-078). Without it a changing save is answered `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED`.
+   * Explicit confirmation of the exact current -> next effective destination pair (DEC-078). A changing
+   * save without a matching pair is answered `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED` with the
+   * authoritative pair.
    */
-  @IsOptional()
-  @IsBoolean()
-  confirmWhatsappDestinationChange?: boolean;
+  @ConfirmedWhatsappDestinationProperty()
+  confirmedWhatsappDestination?: ConfirmedWhatsappDestinationDto;
 }

@@ -41,6 +41,9 @@ export interface BranchFormValues {
   address: string;
   /** Omitted = leave unchanged; `null` = clear (use the Restaurant number); a string = the normalized "+digits" number. */
   whatsappNumber?: string | null;
-  /** DEC-078: explicit confirmation that saving `whatsappNumber` changes or clears the Branch's effective destination. */
-  confirmWhatsappDestinationChange?: boolean;
+  /**
+   * DEC-078: the exact effective destination pair the Staff member confirmed (`null` = no destination). The
+   * Backend accepts it only while it equals the authoritative pair; otherwise it answers 409 with the fresh one.
+   */
+  confirmedWhatsappDestination?: { currentNumber: string | null; nextNumber: string | null };
 }

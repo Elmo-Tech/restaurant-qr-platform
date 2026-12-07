@@ -28,11 +28,11 @@ test('the Branch number reuses the existing international phone field, validatio
 
 test('only an edited number is sent; clearing or Reset sends null so the Restaurant number applies', () => {
   assert.match(dialog, /whatsapp\.edited\)/);
-  assert.match(dialog, /whatsappNumber === undefined\s*\? values\s*: \{ \.\.\.values, whatsappNumber/);
+  assert.match(dialog, /whatsappNumber === undefined\s*\? values\s*: \{\s*\.\.\.values,\s*whatsappNumber,/);
   assert.match(dialog, /setWhatsapp\(\{ country: DEFAULT_PHONE_COUNTRY, national: '', edited: true \}\)/);
   assert.match(dialog, /branches\.form\.whatsappReset/);
   assert.match(api, /values\.whatsappNumber !== undefined/);
-  assert.match(api, /confirmWhatsappDestinationChange: true/);
+  assert.match(api, /confirmedWhatsappDestination: values\.confirmedWhatsappDestination/);
   // create and update both carry it
   assert.equal(api.match(/whatsappNumber: values\.whatsappNumber/g)?.length, 2);
 });
@@ -84,13 +84,31 @@ test('DEC-078: only all-branches managers get the WhatsApp field; branch-scoped 
 
 test('DEC-078: a changed or cleared effective destination is saved only after an explicit second action', () => {
   assert.match(dialog, /digitsOf\(from\) !== digitsOf\(to\)/);
-  assert.match(dialog, /setPendingConfirm\(\{ from, to \}\);\s*return;/);
-  assert.match(dialog, /confirmWhatsappDestinationChange: true/);
+  assert.match(dialog, /setPendingConfirm\(\{ from, to, refreshed: false \}\);\s*return;/);
   assert.match(dialog, /branches\.form\.whatsappConfirmSubmit/);
   assert.match(dialog, /data-testid="branch-whatsapp-confirm"/);
   // Editing or resetting withdraws a pending confirmation; the Backend 409 reopens it.
   assert.equal(dialog.match(/setPendingConfirm\(null\)/g)?.length, 2);
   assert.match(dialog, /WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED/);
+});
+
+test('DEC-078: the confirmation is bound to the exact pair and a 409 pair is authoritative (no stale-dialog loop)', () => {
+  // The confirmation sent is the PENDING pair (form snapshot or Backend 409), never recomputed from the snapshot.
+  assert.match(
+    dialog,
+    /if \(pendingConfirm\) \{\s*confirmedPair = \{ currentNumber: pendingConfirm\.from, nextNumber: pendingConfirm\.to \};\s*\} else \{/,
+  );
+  // The local snapshot comparison only runs when nothing is pending.
+  assert.match(dialog, /\} else \{\s*const from = isCreate/);
+  // A Backend 409 replaces the pending pair with ITS current/next and flags it refreshed.
+  assert.match(dialog, /from: typeof details\.currentNumber === 'string' \? details\.currentNumber : null/);
+  assert.match(dialog, /to: typeof details\.nextNumber === 'string' \? details\.nextNumber : null,\s*refreshed: true/);
+  assert.match(dialog, /confirmedWhatsappDestination: confirmedPair/);
+  // No boolean flag and no automatic resend anywhere.
+  assert.doesNotMatch(dialog, /confirmWhatsappDestinationChange/);
+  assert.doesNotMatch(api, /confirmWhatsappDestinationChange/);
+  assert.equal(dialog.match(/branchesApi\.(createBranch|updateBranch)\(/g)?.length, 2);
+  assert.match(dialog, /whatsappConfirmChanged/);
 });
 
 test('Tracking labels follow the number: an override equal to the Restaurant number is the connected, trackable number', () => {

@@ -616,7 +616,7 @@ describe('BranchesController', () => {
         ['a number', { whatsappNumber: '+201012345678' }],
         ['a reset (null)', { whatsappNumber: null }],
         ['the unchanged-looking empty string value', { whatsappNumber: '' }],
-        ['only a confirmation flag', { confirmWhatsappDestinationChange: true }],
+        ['only a confirmation', { confirmedWhatsappDestination: { currentNumber: null, nextNumber: '+201012345678' } }],
       ])(
         'refuses %s from a Branch-scoped Membership with the generic denial and does no work',
         async (_label, dto) => {
@@ -637,18 +637,24 @@ describe('BranchesController', () => {
         const forwarded = branchesService.updateBranch.mock.calls[0][0] as Record<string, unknown>;
         expect(forwarded).toMatchObject({ name: 'Maadi', address: '1 Nile Street', branchId: 'branch-1' });
         expect(forwarded.whatsappNumber).toBeUndefined();
-        expect(forwarded.confirmWhatsappDestinationChange).toBeUndefined();
+        expect(forwarded.confirmedWhatsappDestination).toBeUndefined();
       });
 
-      it('allows an all-Branches Membership, forwarding the explicit confirmation', async () => {
+      it('allows an all-Branches Membership, forwarding the exact confirmed pair', async () => {
         await controller.updateBranch(
-          { whatsappNumber: '+201012345678', confirmWhatsappDestinationChange: true },
+          {
+            whatsappNumber: '+201012345678',
+            confirmedWhatsappDestination: { currentNumber: '+201000000000', nextNumber: '+201012345678' },
+          },
           buildActivateRequest({ restaurantId: 'restaurant-1', branchId: 'branch-1' }),
         );
         expect(branchesService.updateBranch).toHaveBeenCalledWith(
           expect.objectContaining({
             whatsappNumber: '+201012345678',
-            confirmWhatsappDestinationChange: true,
+            confirmedWhatsappDestination: {
+              currentNumber: '+201000000000',
+              nextNumber: '+201012345678',
+            },
           }),
         );
       });

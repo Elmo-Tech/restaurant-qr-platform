@@ -24,7 +24,7 @@ export async function createBranch(restaurantId: string, values: BranchFormValue
       ...(values.whatsappNumber !== undefined
         ? {
             whatsappNumber: values.whatsappNumber,
-            ...(values.confirmWhatsappDestinationChange ? { confirmWhatsappDestinationChange: true } : {}),
+            ...(values.confirmedWhatsappDestination ? { confirmedWhatsappDestination: values.confirmedWhatsappDestination } : {}),
           }
         : {}),
     },
@@ -48,7 +48,7 @@ export async function updateBranch(
       ...(values.whatsappNumber !== undefined
         ? {
             whatsappNumber: values.whatsappNumber,
-            ...(values.confirmWhatsappDestinationChange ? { confirmWhatsappDestinationChange: true } : {}),
+            ...(values.confirmedWhatsappDestination ? { confirmedWhatsappDestination: values.confirmedWhatsappDestination } : {}),
           }
         : {}),
     },

@@ -163,7 +163,7 @@ export class BranchesController {
       phone: dto.phone ?? null,
       address: dto.address ?? null,
       whatsappNumber: dto.whatsappNumber ?? null,
-      confirmWhatsappDestinationChange: dto.confirmWhatsappDestinationChange,
+      confirmedWhatsappDestination: dto.confirmedWhatsappDestination,
     });
     if (result.outcome === 'defaultNameRequired') {
       throw new BadRequestException(DEFAULT_NAME_REQUIRED_RESPONSE);
@@ -291,7 +291,7 @@ export class BranchesController {
     // work; every other field of this route stays available to it.
     if (
       (dto.whatsappNumber !== undefined ||
-        dto.confirmWhatsappDestinationChange !== undefined) &&
+        dto.confirmedWhatsappDestination !== undefined) &&
       request.restaurantAccess.allBranches !== true
     ) {
       throw new ForbiddenException(WHATSAPP_ALL_BRANCHES_REQUIRED_RESPONSE);
@@ -305,7 +305,7 @@ export class BranchesController {
       phone: dto.phone,
       address: dto.address,
       whatsappNumber: dto.whatsappNumber,
-      confirmWhatsappDestinationChange: dto.confirmWhatsappDestinationChange,
+      confirmedWhatsappDestination: dto.confirmedWhatsappDestination,
     });
     if (result.outcome === 'defaultNameRequired') {
       throw new BadRequestException(DEFAULT_NAME_REQUIRED_RESPONSE);

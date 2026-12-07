@@ -77,8 +77,15 @@ function BranchForm({
     phoneDraftFromStored(isCreate ? null : target.whatsappNumber),
   );
   const [whatsappError, setWhatsappError] = useState<string | null>(null);
-  /** The changed destination waiting for the explicit "Confirm and save" (DEC-078); null = nothing pending. */
-  const [pendingConfirm, setPendingConfirm] = useState<{ from: string | null; to: string | null } | null>(null);
+  /**
+   * The destination pair waiting for the explicit "Confirm and save" (DEC-078); null = nothing pending. After a
+   * Backend 409 it holds the Backend's AUTHORITATIVE pair (`refreshed`), never the form's original snapshot.
+   */
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    from: string | null;
+    to: string | null;
+    refreshed: boolean;
+  } | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [timezoneError, setTimezoneError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -112,20 +119,25 @@ function BranchForm({
     setFormError(null);
     if (nextNameError || nextTimezoneError || nextWhatsappError) return;
 
-    // DEC-078: a changed or cleared effective destination is saved only after a second, explicit action.
-    // Comparing effective numbers (not the typed field) means re-typing the same number, or typing the
-    // Restaurant number into a Branch that already uses it, never asks.
-    let confirmed = false;
+    // DEC-078: a changed or cleared effective destination is saved only after a second, explicit action, and
+    // the confirmation names the exact current -> next pair that was shown. Comparing effective numbers (not
+    // the typed field) means re-typing the same number, or typing the Restaurant number into a Branch that
+    // already uses it, never asks. While a pair is pending (set by this form's own check OR by a Backend
+    // 409), the next submit confirms exactly that pair -- the form's possibly stale snapshot is never used
+    // to decide it, so a 409 can never loop; if the Backend sees a different pair it answers 409 again and
+    // the user confirms the fresh pair.
+    let confirmedPair: { currentNumber: string | null; nextNumber: string | null } | undefined;
     if (whatsappNumber !== undefined) {
-      const from = isCreate ? (restaurantWhatsappNumber ?? null) : target.whatsappRouting.effectiveNumber;
-      const fallback = restaurantWhatsappNumber ?? (isCreate ? null : target.whatsappRouting.restaurantNumber);
-      const to = whatsappNumber ?? fallback;
-      if (digitsOf(from) !== digitsOf(to)) {
-        if (!pendingConfirm || digitsOf(pendingConfirm.to) !== digitsOf(to)) {
-          setPendingConfirm({ from, to });
+      if (pendingConfirm) {
+        confirmedPair = { currentNumber: pendingConfirm.from, nextNumber: pendingConfirm.to };
+      } else {
+        const from = isCreate ? (restaurantWhatsappNumber ?? null) : target.whatsappRouting.effectiveNumber;
+        const fallback = restaurantWhatsappNumber ?? (isCreate ? null : target.whatsappRouting.restaurantNumber);
+        const to = whatsappNumber ?? fallback;
+        if (digitsOf(from) !== digitsOf(to)) {
+          setPendingConfirm({ from, to, refreshed: false });
           return;
         }
-        confirmed = true;
       }
     }
 
@@ -134,7 +146,11 @@ function BranchForm({
       const payload =
         whatsappNumber === undefined
           ? values
-          : { ...values, whatsappNumber, ...(confirmed ? { confirmWhatsappDestinationChange: true } : {}) };
+          : {
+              ...values,
+              whatsappNumber,
+              ...(confirmedPair ? { confirmedWhatsappDestination: confirmedPair } : {}),
+            };
       const saved = isCreate
         ? await branchesApi.createBranch(restaurantId, payload)
         : await branchesApi.updateBranch(restaurantId, target.id, payload);
@@ -154,6 +170,7 @@ function BranchForm({
         setPendingConfirm({
           from: typeof details.currentNumber === 'string' ? details.currentNumber : null,
           to: typeof details.nextNumber === 'string' ? details.nextNumber : null,
+          refreshed: true,
         });
       } else {
         setFormError(describeError(error));
@@ -306,6 +323,7 @@ function BranchForm({
             <Alert variant="warning">
               <div data-testid="branch-whatsapp-confirm" className="flex flex-col gap-1">
                 <p className="font-semibold">{t('branches.form.whatsappConfirmTitle')}</p>
+                {pendingConfirm.refreshed ? <p>{t('branches.form.whatsappConfirmChanged')}</p> : null}
                 <p>
                   {t('branches.form.whatsappConfirmBody', {
                     from: pendingConfirm.from ?? t('branches.whatsapp.none'),

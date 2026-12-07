@@ -160,3 +160,53 @@ export function sameWhatsappDestination(
   if (a === null || b === null) return a === b;
   return whatsappDigits(a) === whatsappDigits(b);
 }
+
+/**
+ * The exact current -> next effective destination pair a Staff member confirmed (DEC-078). `null` = no
+ * destination. A confirmation is bound to this pair, never to "any change".
+ */
+export interface ConfirmedWhatsappDestination {
+  currentNumber: string | null;
+  nextNumber: string | null;
+}
+
+export type DestinationChangeDecision =
+  | { status: 'unchanged' }
+  | { status: 'confirmed' }
+  | {
+      status: 'confirmation_required';
+      /** The authoritative pair, read under lock, for the caller to show and re-confirm. */
+      current: string | null;
+      next: string | null;
+    };
+
+/**
+ * Decides whether saving may proceed, comparing the AUTHORITATIVE effective destinations (read under lock
+ * in the same transaction as the write):
+ * - no change (compared by digits) -> `unchanged`: nothing to confirm, any supplied confirmation is ignored;
+ * - a change whose confirmation names exactly this current AND next pair -> `confirmed`;
+ * - anything else, including a confirmation for a pair that has since changed (another editor, or the
+ *   Restaurant fallback changed) -> `confirmation_required` with the fresh pair.
+ */
+export function decideDestinationChange(input: {
+  current: string | null;
+  next: string | null;
+  confirmed?: ConfirmedWhatsappDestination | null;
+}): DestinationChangeDecision {
+  if (sameWhatsappDestination(input.current, input.next)) {
+    return { status: 'unchanged' };
+  }
+  const confirmed = input.confirmed;
+  if (
+    confirmed &&
+    sameWhatsappDestination(confirmed.currentNumber, input.current) &&
+    sameWhatsappDestination(confirmed.nextNumber, input.next)
+  ) {
+    return { status: 'confirmed' };
+  }
+  return {
+    status: 'confirmation_required',
+    current: input.current,
+    next: input.next,
+  };
+}

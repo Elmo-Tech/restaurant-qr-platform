@@ -71,20 +71,34 @@ column can stay in place. Dropping it is only needed to fully revert and only af
   `whatsappRouting { override, restaurantNumber, effectiveNumber, source: BRANCH|RESTAURANT|NONE,
   tracking: RESTAURANT_CONNECTION|NOT_CONNECTED|NONE }`.
 - **Authority (DEC-078).** Setting, changing or clearing the number needs `branches.manage` **and** all-branches scope.
-  Create already required it (`AllBranchesRequiredGuard`). On `PATCH`, any request carrying `whatsappNumber` (or the
-  confirmation flag) from a Branch-scoped Membership is answered `403 PERMISSION_DENIED`
+  Create already required it (`AllBranchesRequiredGuard`). On `PATCH`, any request carrying `whatsappNumber` (or a
+  confirmation) from a Branch-scoped Membership is answered `403 PERMISSION_DENIED`
   (`details.field = whatsappNumber`) before any work, even if the value is unchanged. A Branch-scoped manager keeps
   every other field of their assigned Branches (`BranchManagementAccessGuard` and the route Branch id behaviour are
   unchanged; another Tenant gets 403/404). The UI hides the field and reset for those users and shows the effective
   number read-only with an explanation; an unedited form never sends the field.
-- **Explicit confirmation (DEC-078).** A save that changes or clears the Branch's *effective* destination is answered
-  `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED` with `details { currentNumber, nextNumber }` (null = no
-  destination) unless `confirmWhatsappDestinationChange: true`; only a literal `true` confirms. Applies to set,
-  replace and reset on update, and to create with a number that differs from the inherited one. No change (same
-  number in any format, the Restaurant number typed on a Branch already using it, clearing an override equal to the
-  Restaurant number, omitting the field) asks nothing. The form shows the change (from -> to, plus the untracked
-  note) and needs a second "Confirm and save" action; editing or resetting withdraws a pending confirmation and a
-  server 409 reopens it.
+- **Explicit, pair-bound, atomic confirmation (DEC-078).** A save that changes or clears the Branch's *effective*
+  destination is answered `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED` with
+  `details { currentNumber, nextNumber }` (the AUTHORITATIVE pair, null = no destination) unless the request carries
+  `confirmedWhatsappDestination: { currentNumber, nextNumber }` that equals it (digits compare; both keys required;
+  the earlier boolean flag no longer exists and is ignored). Applies to set, replace and reset on update, and to
+  create with a number that differs from the inherited one. No change (same number in any format, the Restaurant
+  number typed on a Branch already using it, clearing an override equal to the Restaurant number, omitting the field)
+  asks nothing and ignores any supplied confirmation.
+  - **Atomicity.** The comparison and the write share one transaction. Update takes
+    `SELECT ... FROM branches b JOIN restaurants r ... WHERE b.id = :branch AND b.restaurant_id = :restaurant
+    FOR UPDATE OF b FOR SHARE OF r` before any write: a concurrent editor of the same Branch waits and then sees our
+    result (so its stale confirmation is refused), and a Restaurant contact edit waits for us (so the fallback
+    compared against is the one current at the write). Create locks the Restaurant row `FOR SHARE` the same way and
+    inserts in the same transaction. The returned routing view uses the locked Restaurant number. No migration, no
+    new table. A Branch of another Restaurant cannot be read (both ids in the statement).
+  - **Binding.** If the Branch's current effective number or the resulting one differs from what was confirmed, the
+    save is refused with the fresh pair and nothing is written; confirming that pair is a new, explicit action.
+  - **Form.** The form shows from -> to and needs a second "Confirm and save". While a pair is pending (set by its own
+    check or by a Backend 409) the next submit confirms exactly that pair; a Backend 409 replaces the pending pair with
+    the Backend's (with a "changed while you were editing" note), nothing is re-sent automatically, and editing or
+    resetting withdraws the pending pair. A form that believed "no change" but gets a 409 is confirmed once, not
+    looped.
 
 ### Guest API
 
@@ -137,7 +151,7 @@ switch turned off after the first eligibility check never receives a message (`P
 
 Backend unit (`whatsapp-destination`, `branches.service/controller/dto`, `whatsapp-tracking`), real-PostgreSQL
 e2e (`test/branch-whatsapp-routing-http.e2e-spec.ts`: column/CHECK, set/normalize/reset, all-branches authority and
-tenancy, explicit confirmation, same-number labelling, Pickup/Delivery routing and fallback, inactive/foreign Branch,
+tenancy, explicit pair-bound confirmation, deterministic concurrent-editor and stale-fallback races (forced with held row locks), same-number labelling, Pickup/Delivery routing and fallback, inactive/foreign Branch,
 missing/unusable numbers, primary-number requirement and Guest contact preserved, APP ordering preserved, tracking
 untouched), web contract test, and a disposable browser-to-API suite (`apps/web/e2e/whatsapp-routing/run.sh`: Staff
 EN/AR settings with the confirmation step, reset, same-number, all-branches-only authority and tenancy, Guest
@@ -154,10 +168,10 @@ RTL screenshots.
 - The Branch settings API response shape gained two fields (additive; four existing exact-shape e2e assertions were
   updated).
 - A mistyped but valid-looking number routes orders to a stranger. Mitigations: strict international validation,
-  explicit confirmation of every change/clear (DEC-078), visible effective number, one-click reset. No test-message
+  explicit, pair-bound confirmation of every change/clear (DEC-078), visible effective number, one-click reset. No test-message
   confirmation exists; the confirmation is read-and-confirm, not proof of ownership of the number.
-- The confirmation compare-and-save is not atomic across concurrent editors (the Backend re-reads the stored number
-  just before the check): a race can at worst skip one prompt, never bypass authorization.
+- Under concurrent editing the pair binding can ask a Staff member to confirm again (by design); the Branch row is
+  locked only for the duration of one short transaction.
 
 ## 7. Tenant-safe multi-number connection design (for the customer-management work)
 
