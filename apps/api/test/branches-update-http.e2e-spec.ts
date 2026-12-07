@@ -462,6 +462,7 @@ describeSandbox(SUITE_TITLE, () => {
           restaurantNumber: null,
           effectiveNumber: null,
           source: 'NONE',
+          matchesRestaurantNumber: false,
           tracking: 'NONE',
         },
       });
