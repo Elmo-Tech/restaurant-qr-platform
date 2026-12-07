@@ -93,3 +93,15 @@ test('Makkboz stacks offer cards only on phones, without carousel overflow or ar
  assert.match(strip,/snap-x snap-mandatory[^"]*overflow-x-auto/,'the shared desktop rail is unchanged');
  assert.match(css.slice(0,css.indexOf('@media(max-width:700px){')),/\[data-offer-card\]\{[^}]*width:430px;max-width:88vw;/);
 });
+
+test('Makkboz photo-free status badges have a real header row instead of covering the title',()=>{
+ const css=read('app/q/[publicCode]/makkboz/makkboz-approved.css');
+ const cards=css.split('\n').filter(line=>line.startsWith('.makkboz-experience[data-m-view="cards"] .m-card:not(.has-photo)'));
+ const header=cards.find(line=>line.includes('.m-card-media:has(> .m-card-tag){')) ?? '';
+ assert.match(header,/display:flex;align-items:center;justify-content:space-between;[^}]*height:auto;/);
+ assert.ok(cards.some(line=>/\.m-fav\{position:static;order:1;flex:none\}/.test(line)));
+ assert.ok(cards.some(line=>/\.m-card-tag\{position:static;/.test(line)));
+ assert.ok(cards.some(line=>/\+\.m-card-body\{padding-top:6px\}/.test(line)));
+ assert.ok(cards.some(line=>/\.m-card-body :is\(\.m-card-title,\.m-card-category\)\{padding-inline-end:0\}/.test(line)));
+ assert.match(css,/\[data-m-view="list"\][^\n]*\.m-card-tag\{display:none\}/,'compact list stays unchanged');
+});
