@@ -572,5 +572,39 @@ describe('BranchesController', () => {
 
       expect(body).toEqual({ data: updated });
     });
+    it('forwards an explicit whatsappNumber (set) and null (reset) to the service, never a body branch id', async () => {
+      const request = buildActivateRequest({ restaurantId: 'restaurant-1', branchId: 'authorized-branch' });
+
+      await controller.updateBranch({ whatsappNumber: '+201012345678' }, request);
+      await controller.updateBranch({ whatsappNumber: null }, request);
+
+      expect(branchesService.updateBranch).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ branchId: 'authorized-branch', whatsappNumber: '+201012345678' }),
+      );
+      expect(branchesService.updateBranch).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ branchId: 'authorized-branch', whatsappNumber: null }),
+      );
+    });
+
+    it('answers an invalid WhatsApp number with the standard VALIDATION_ERROR envelope (field whatsappNumber / INVALID_PHONE)', async () => {
+      branchesService.updateBranch.mockResolvedValue({ outcome: 'invalidWhatsappNumber' });
+
+      await expect(
+        controller.updateBranch(
+          { whatsappNumber: '0101' },
+          buildActivateRequest({ restaurantId: 'restaurant-1', branchId: 'branch-1' }),
+        ),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            details: { fields: [{ field: 'whatsappNumber', code: 'INVALID_PHONE' }] },
+          },
+        },
+      });
+    });
   });
 });

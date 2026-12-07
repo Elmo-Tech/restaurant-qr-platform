@@ -44,6 +44,18 @@ export interface WhatsappOrderView {
   whatsappUrl: string;
   total: string;
   currencyCode: string;
+  /**
+   * Routing is not tracking. `source` says whose number the order goes to. `tracking` says whether
+   * the message carries a signed reference that can later become a verified receipt:
+   * `NOT_VERIFIABLE` for any number the Restaurant has not connected (every Branch-specific number)
+   * and whenever the Restaurant's own connection is not currently verified. Neither value means
+   * the order was received: only the WhatsApp chat the Guest sends it in does that.
+   */
+  routing: {
+    source: 'BRANCH' | 'RESTAURANT';
+    tracking: 'VERIFIABLE' | 'NOT_VERIFIABLE';
+    trackingReason: 'DESTINATION_NOT_CONNECTED' | 'CONNECTION_NOT_VERIFIED' | null;
+  };
 }
 
 const WHATSAPP_ONLY_RESPONSE = {
@@ -59,6 +71,19 @@ const WHATSAPP_UNAVAILABLE_RESPONSE = {
     message: 'WhatsApp ordering is not available for this restaurant.',
   },
 };
+
+function whatsappDestinationUnavailableResponse(
+  reason: 'MISSING' | 'INVALID',
+  source: 'BRANCH' | 'RESTAURANT',
+) {
+  return {
+    error: {
+      code: 'WHATSAPP_DESTINATION_UNAVAILABLE',
+      message: 'This branch has no WhatsApp number to receive orders right now.',
+      details: { reason, source },
+    },
+  };
+}
 
 const BRANCH_CLOSED_RESPONSE = {
   error: {
@@ -254,7 +279,18 @@ export class PublicOrdersController {
     if (result.outcome !== 'quoted')
       throw new NotFoundException(QR_NOT_FOUND_RESPONSE);
     const message = buildWhatsappMessage(result.quote);
-    const proof = await this.whatsappTracking.prepare(result.quote.restaurantId, result.quote.branchId, result.quote, message);
+    // Tracking is only ever attempted for the Restaurant's own number, the single number the
+    // WhatsApp connection can verify. A Branch-specific number is never signed and never touches
+    // the provider: it is routed, explicitly unverifiable, and the unsigned message still works.
+    const trackable = result.quote.whatsappTrackable;
+    const proof = trackable
+      ? await this.whatsappTracking.prepare(
+          result.quote.restaurantId,
+          result.quote.branchId,
+          result.quote,
+          message,
+        )
+      : null;
     const outbound = proof?.message ?? message;
     return {
       data: {
@@ -262,6 +298,15 @@ export class PublicOrdersController {
         whatsappUrl: buildWhatsappUrl(result.quote.whatsappNumber, outbound),
         total: result.quote.total,
         currencyCode: result.quote.currencyCode,
+        routing: {
+          source: result.quote.whatsappRoute,
+          tracking: proof ? 'VERIFIABLE' : 'NOT_VERIFIABLE',
+          trackingReason: proof
+            ? null
+            : trackable
+              ? 'CONNECTION_NOT_VERIFIED'
+              : 'DESTINATION_NOT_CONNECTED',
+        },
       },
     };
   }
@@ -370,6 +415,11 @@ export class PublicOrdersController {
     }
     if (result.outcome === 'whatsappUnavailable') {
       throw new ConflictException(WHATSAPP_UNAVAILABLE_RESPONSE);
+    }
+    if (result.outcome === 'whatsappDestinationUnavailable') {
+      throw new ConflictException(
+        whatsappDestinationUnavailableResponse(result.reason, result.source),
+      );
     }
     if (result.outcome === 'branchClosed') {
       throw new ConflictException(BRANCH_CLOSED_RESPONSE);

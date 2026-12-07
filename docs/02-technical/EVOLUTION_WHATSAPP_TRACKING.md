@@ -86,3 +86,9 @@ work. Never delete a provider instance to remedy registration validation.
 - The `pairingCode` is returned only by that authorized POST, never by connection status; QR/code responses and status set `Cache-Control: no-store`. The code is ephemeral in browser component memory only: no persistent database record, URL/clipboard auto-copy, logs or analytics.
 - Operator approval criteria: verify generated code links the **same** stored WhatsApp number; test QR fallback after code failure, wrong-number refusal, provider outage, client mobile/desktop AR/EN, CSRF, branch-restricted member, and true `state=open` followed by one verified order receipt. Feature flag is off on failure. Existing wa.me ordering continues regardless.
 - No database migration, Evolution image patch, deployment, or change to received-only counting is included in this UI rollout.
+
+## Branch-specific numbers (draft, not approved)
+
+Branch WhatsApp numbers route orders but are **never connected or tracked**: this connection stays one per
+Restaurant and bound to the Restaurant number. See `BRANCH_WHATSAPP_ROUTING.md` for the routing/tracking split and the
+proposed tenant-safe multi-number connection design.

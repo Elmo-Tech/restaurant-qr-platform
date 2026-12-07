@@ -1,0 +1,133 @@
+import { ContactValidationError, normalizePhone } from './restaurant-contact';
+
+/**
+ * WHERE a Pickup / Delivery WhatsApp order is sent (routing). This is deliberately separate from
+ * WHETHER the Platform can verify that WhatsApp received it (tracking, `WhatsappTrackingService`):
+ * `WhatsappConnection` is one Evolution session per Restaurant, tied to the Restaurant's primary
+ * number, so a Branch-specific number is routable but never receipt-verifiable.
+ * See docs/02-technical/BRANCH_WHATSAPP_ROUTING.md.
+ */
+export type WhatsappRouteSource = 'BRANCH' | 'RESTAURANT';
+
+export type WhatsappDestination =
+  | { ok: true; number: string; source: WhatsappRouteSource }
+  /**
+   * No usable number. `source` says which number was consulted: a Branch number that exists but is
+   * unusable never silently falls back to the Restaurant number (that would misroute the order).
+   */
+  | { ok: false; reason: 'MISSING' | 'INVALID'; source: WhatsappRouteSource };
+
+export interface WhatsappDestinationInput {
+  /** `Branch.whatsappNumber`, as stored (null/blank = no override). */
+  branchNumber: string | null | undefined;
+  /** `Restaurant.whatsappNumber`, as stored. */
+  restaurantNumber: string | null | undefined;
+}
+
+/** Digits only, for comparing two numbers regardless of "+" or formatting. */
+export function whatsappDigits(value: string | null | undefined): string {
+  return (value ?? '').replace(/\D/g, '');
+}
+
+/** The same strict international validation the Restaurant contact uses; a Branch number must pass it. */
+function validBranchNumber(raw: string): string | null {
+  try {
+    return normalizePhone('whatsapp', raw);
+  } catch (error) {
+    if (error instanceof ContactValidationError) return null;
+    throw error;
+  }
+}
+
+/**
+ * The Restaurant's primary number was accepted before this feature and is used exactly as stored; it
+ * is only refused when it cannot be a wa.me target at all (no 6-15 digit number).
+ */
+function usablePrimaryNumber(raw: string): boolean {
+  return /^\d{6,15}$/.test(whatsappDigits(raw));
+}
+
+/**
+ * Branch number if one is set, otherwise the Restaurant number; never anything else. Pure: the
+ * caller supplies the values read from the authoritative, tenant-scoped Branch and Restaurant rows.
+ */
+export function resolveWhatsappDestination(
+  input: WhatsappDestinationInput,
+): WhatsappDestination {
+  const branchRaw = input.branchNumber?.trim() ?? '';
+  if (branchRaw !== '') {
+    const normalized = validBranchNumber(branchRaw);
+    return normalized
+      ? { ok: true, number: normalized, source: 'BRANCH' }
+      : { ok: false, reason: 'INVALID', source: 'BRANCH' };
+  }
+  const restaurantRaw = input.restaurantNumber?.trim() ?? '';
+  if (restaurantRaw === '')
+    return { ok: false, reason: 'MISSING', source: 'RESTAURANT' };
+  if (!usablePrimaryNumber(restaurantRaw)) {
+    return { ok: false, reason: 'INVALID', source: 'RESTAURANT' };
+  }
+  return { ok: true, number: restaurantRaw, source: 'RESTAURANT' };
+}
+
+/**
+ * Whether orders sent to this destination can be receipt-verified: only the Restaurant's own
+ * (connected) number can. A Branch number equal to the Restaurant number IS that number.
+ */
+export function isTrackableDestination(
+  destinationNumber: string,
+  restaurantNumber: string | null | undefined,
+): boolean {
+  const restaurantDigits = whatsappDigits(restaurantNumber);
+  return (
+    restaurantDigits !== '' &&
+    whatsappDigits(destinationNumber) === restaurantDigits
+  );
+}
+
+/** What Staff see for one Branch: the stored override and the number orders actually go to. */
+export interface BranchWhatsappRoutingView {
+  /** The Branch-specific number, or null when the Branch uses the Restaurant number. */
+  override: string | null;
+  /** The Restaurant's own number: what the Branch falls back to when its override is cleared. */
+  restaurantNumber: string | null;
+  /** The number a WhatsApp order from this Branch is sent to, or null when there is none. */
+  effectiveNumber: string | null;
+  source: WhatsappRouteSource | 'NONE';
+  /**
+   * `RESTAURANT_CONNECTION`: verified receipts are possible (when the Restaurant's WhatsApp
+   * connection is linked). `NOT_CONNECTED`: orders are routed but can never be receipt-verified.
+   * `NONE`: no destination.
+   */
+  tracking: 'RESTAURANT_CONNECTION' | 'NOT_CONNECTED' | 'NONE';
+}
+
+export function describeBranchWhatsappRouting(
+  input: WhatsappDestinationInput,
+): BranchWhatsappRoutingView {
+  const override = input.branchNumber?.trim()
+    ? input.branchNumber.trim()
+    : null;
+  const restaurantNumber = input.restaurantNumber?.trim()
+    ? input.restaurantNumber.trim()
+    : null;
+  const destination = resolveWhatsappDestination(input);
+  if (!destination.ok) {
+    return {
+      override,
+      restaurantNumber,
+      effectiveNumber: null,
+      source: 'NONE',
+      tracking: 'NONE',
+    };
+  }
+  return {
+    override,
+    restaurantNumber,
+    effectiveNumber: destination.number,
+    source: destination.source,
+    tracking: isTrackableDestination(destination.number, input.restaurantNumber)
+      ? 'RESTAURANT_CONNECTION'
+      : 'NOT_CONNECTED',
+  };
+}

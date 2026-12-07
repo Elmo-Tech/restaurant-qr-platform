@@ -11,6 +11,22 @@ export interface BranchItem {
   timezone: string;
   phone: string | null;
   address: string | null;
+  /** The Branch-specific WhatsApp order number; null = the Branch uses the Restaurant number. */
+  whatsappNumber: string | null;
+  whatsappRouting: BranchWhatsappRouting;
+}
+
+/**
+ * Where WhatsApp orders from a Branch go, resolved by the Backend (Branch number, else Restaurant number).
+ * `tracking` is NOT_CONNECTED for any number the Restaurant has not connected: such orders are routed but
+ * can never be counted as verified received orders.
+ */
+export interface BranchWhatsappRouting {
+  override: string | null;
+  restaurantNumber: string | null;
+  effectiveNumber: string | null;
+  source: 'BRANCH' | 'RESTAURANT' | 'NONE';
+  tracking: 'RESTAURANT_CONNECTION' | 'NOT_CONNECTED' | 'NONE';
 }
 
 export interface BranchFormValues {
@@ -21,4 +37,6 @@ export interface BranchFormValues {
   timezone: string;
   phone: string;
   address: string;
+  /** Omitted = leave unchanged; `null` = clear (use the Restaurant number); a string = the normalized "+digits" number. */
+  whatsappNumber?: string | null;
 }

@@ -20,6 +20,8 @@ it('shows legacy savings, named promotions, and free delivery without double-cou
     branchId: 'test-branch',
     restaurantName: 'Restaurant',
     whatsappNumber: '',
+    whatsappRoute: 'RESTAURANT',
+    whatsappTrackable: true,
     defaultLocale: 'en',
     currencyCode: 'EGP',
     orderType: 'DELIVERY',

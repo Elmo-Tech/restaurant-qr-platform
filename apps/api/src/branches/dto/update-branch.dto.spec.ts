@@ -160,4 +160,22 @@ describe('UpdateBranchDto', () => {
   // (branches-update-http.e2e-spec.ts, authority section). At the DTO
   // level, `name`/`timezone`/`phone`/`address` are the only declared/
   // validated properties -- `status` is not declared here at all.
+  describe('whatsappNumber', () => {
+    it('omitted -> undefined (leave unchanged)', async () => {
+      const { instance, errors } = await validateBody({});
+      expect(errors).toHaveLength(0);
+      expect(instance.whatsappNumber).toBeUndefined();
+    });
+
+    it('trims; empty or whitespace-only and explicit null both mean clear (null)', async () => {
+      expect((await validateBody({ whatsappNumber: '  +201012345678 ' })).instance.whatsappNumber).toBe('+201012345678');
+      expect((await validateBody({ whatsappNumber: '   ' })).instance.whatsappNumber).toBeNull();
+      expect((await validateBody({ whatsappNumber: null })).instance.whatsappNumber).toBeNull();
+    });
+
+    it('rejects a non-string value and an absurdly long value', async () => {
+      expect((await validateBody({ whatsappNumber: 123 })).errors.some((e) => e.property === 'whatsappNumber')).toBe(true);
+      expect((await validateBody({ whatsappNumber: '+'.padEnd(80, '1') })).errors.some((e) => e.property === 'whatsappNumber')).toBe(true);
+    });
+  });
 });

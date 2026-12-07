@@ -21,6 +21,7 @@ export async function createBranch(restaurantId: string, values: BranchFormValue
       timezone: values.timezone,
       phone: values.phone,
       address: values.address,
+      ...(values.whatsappNumber !== undefined ? { whatsappNumber: values.whatsappNumber } : {}),
     },
   });
   return body.data;
@@ -39,6 +40,7 @@ export async function updateBranch(
       timezone: values.timezone,
       phone: values.phone,
       address: values.address,
+      ...(values.whatsappNumber !== undefined ? { whatsappNumber: values.whatsappNumber } : {}),
     },
   });
   return body.data;

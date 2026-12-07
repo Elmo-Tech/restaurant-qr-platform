@@ -1347,6 +1347,10 @@ export function PublicMenuView({
       setSubmitError(copy.whatsappUnavailable);
       return;
     }
+    if (result.outcome === 'whatsappDestinationUnavailable') {
+      setSubmitError(copy.whatsappDestinationUnavailable);
+      return;
+    }
     if (result.outcome === 'branchClosed') {
       setSubmitError(copy.branchClosedHint);
       return;

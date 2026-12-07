@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+
+const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const read = path => readFileSync(resolve(sourceRoot, path), 'utf8');
+const settings = 'app/staff/restaurants/[restaurantId]/settings/branches';
+const dialog = read(`${settings}/BranchFormDialog.tsx`);
+const workspace = read(`${settings}/BranchesWorkspace.tsx`);
+const api = read('lib/branches/api.ts');
+const messages = read('lib/i18n/messages/branches.ts');
+const guestApi = read('lib/public-menu/orders-api.ts');
+const guestCopy = read('lib/public-menu/copy.ts');
+const guestView = read('app/q/[publicCode]/PublicMenuView.tsx');
+
+test('the Branch number reuses the existing international phone field, validation and normalization', () => {
+  assert.match(dialog, /import \{ InternationalPhoneField \} from '.*components\/staff\/InternationalPhoneField'/);
+  assert.match(dialog, /normalizePhoneDraft,\s*phoneDraftFromStored/);
+  assert.match(dialog, /normalizePhoneDraft\(whatsapp\)/);
+  assert.match(dialog, /contact\.error\.whatsapp/);
+  // No second phone parser or regex for the Branch number.
+  assert.doesNotMatch(dialog, /libphonenumber|parsePhoneNumber|\/\^\\\+/);
+});
+
+test('only an edited number is sent; clearing or Reset sends null so the Restaurant number applies', () => {
+  assert.match(dialog, /if \(whatsapp\.edited\)/);
+  assert.match(dialog, /whatsappNumber === undefined \? values : \{ \.\.\.values, whatsappNumber \}/);
+  assert.match(dialog, /setWhatsapp\(\{ country: DEFAULT_PHONE_COUNTRY, national: '', edited: true \}\)/);
+  assert.match(dialog, /branches\.form\.whatsappReset/);
+  assert.match(api, /values\.whatsappNumber !== undefined \? \{ whatsappNumber: values\.whatsappNumber \}/);
+  // create and update both carry it
+  assert.equal(api.match(/whatsappNumber: values\.whatsappNumber/g)?.length, 2);
+});
+
+test('the effective number and the tracking caveat are visible in the form and on each Branch card', () => {
+  assert.match(dialog, /data-testid="branch-whatsapp-effective"/);
+  assert.match(dialog, /branches\.form\.whatsappEffective/);
+  assert.match(dialog, /branches\.whatsapp\.untrackedHelp/);
+  assert.match(workspace, /branch\.whatsappRouting\.effectiveNumber/);
+  assert.match(workspace, /tracking === 'NOT_CONNECTED'/);
+  assert.match(workspace, /source === 'NONE'/);
+  assert.match(workspace, /data-testid=\{`branch-whatsapp-\$\{branch\.id\}`\}/);
+});
+
+test('every new Branch WhatsApp message exists in English and Arabic', () => {
+  const keys = [...messages.matchAll(/'(branches\.(?:whatsapp|form\.whatsapp)[A-Za-z.]*)':/g)].map(match => match[1]);
+  const unique = [...new Set(keys)];
+  assert.ok(unique.length >= 10);
+  for (const key of unique) {
+    assert.equal(keys.filter(candidate => candidate === key).length, 2, `${key} must be defined once per locale`);
+  }
+  const arabic = messages.slice(messages.indexOf('  ar: {'));
+  assert.match(arabic, /'branches\.form\.whatsapp':\s*'[^']*[\u0600-\u06FF]/);
+  assert.match(arabic, /'branches\.whatsapp\.untrackedHelp':\s*'[^']*[\u0600-\u06FF]/);
+});
+
+test('the Guest handles an unusable destination explicitly and never claims a WhatsApp order was received', () => {
+  assert.match(guestApi, /WHATSAPP_DESTINATION_UNAVAILABLE/);
+  assert.match(guestApi, /outcome: 'whatsappDestinationUnavailable'/);
+  assert.match(guestView, /result\.outcome === 'whatsappDestinationUnavailable'/);
+  assert.match(guestView, /copy\.whatsappDestinationUnavailable/);
+  const english = guestCopy.match(/whatsappDestinationUnavailable: '([^']*)'/g) ?? [];
+  assert.equal(english.length, 2);
+  for (const line of english) assert.doesNotMatch(line, /\b(received|confirmed|placed)\b/i);
+  // The handoff stays "prepare and open WhatsApp", never an order-confirmed state.
+  assert.match(guestCopy, /Opening the chat alone does not place an order/);
+});

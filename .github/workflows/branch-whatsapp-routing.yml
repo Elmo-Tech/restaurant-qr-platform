@@ -1,0 +1,151 @@
+name: Branch WhatsApp routing
+
+# Branch-level WhatsApp order number with Restaurant fallback: additive nullable migration, Staff Branch settings,
+# server-side destination resolution (routing) kept separate from receipt tracking, tenancy and Branch permissions,
+# plus a disposable PostgreSQL 18 browser-to-API suite. No secrets, no deployment, no external WhatsApp traffic.
+
+on:
+  pull_request:
+    paths:
+      - 'apps/api/**'
+      - 'apps/web/src/app/staff/restaurants/**/settings/branches/**'
+      - 'apps/web/src/lib/branches/**'
+      - 'apps/web/src/lib/public-menu/**'
+      - 'apps/web/src/lib/i18n/messages/branches.ts'
+      - 'apps/web/e2e/whatsapp-routing/**'
+      - 'docs/02-technical/BRANCH_WHATSAPP_ROUTING.md'
+      - 'package-lock.json'
+      - '.github/workflows/branch-whatsapp-routing.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-whatsapp-routing-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: restaurant_qr_it
+          POSTGRES_PASSWORD: ci_disposable_only
+          POSTGRES_DB: restaurant_qr_waroute_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U restaurant_qr_it -d restaurant_qr_waroute_ci_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      NODE_ENV: test
+      CORS_ORIGIN: http://localhost:3000
+      PLATFORM_ORIGIN: http://localhost:3001
+      DATABASE_URL: postgresql://restaurant_qr_it:ci_disposable_only@127.0.0.1:5432/restaurant_qr_waroute_ci_test?schema=public
+      TABLE_SESSION_IT_DATABASE_URL: postgresql://restaurant_qr_it:ci_disposable_only@127.0.0.1:5432/restaurant_qr_waroute_ci_test?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Mark disposable database as integration sandbox
+        run: |
+          node <<'NODE'
+          const { Client } = require('pg');
+          (async () => {
+            const db = new Client({ connectionString: process.env.DATABASE_URL });
+            await db.connect();
+            await db.query("COMMENT ON DATABASE restaurant_qr_waroute_ci_test IS 'restaurant-qr-integration-sandbox'");
+            await db.end();
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          NODE
+      - name: Generate client and deploy every migration from scratch
+        run: |
+          npm run db:generate
+          npm exec --workspace=apps/api -- prisma migrate deploy
+      - name: API TypeScript
+        run: npm exec --workspace=apps/api -- tsc --noEmit
+      - name: Routing, Branch, tracking and message units
+        run: >-
+          npm exec --workspace=apps/api -- jest --runInBand
+          src/restaurants/whatsapp-destination.spec.ts
+          src/branches
+          src/whatsapp-tracking
+          src/public/whatsapp-order-message.spec.ts
+          src/public/whatsapp-promotion-breakdown.spec.ts
+      - name: Branch WhatsApp routing and Branch contract PostgreSQL regressions
+        env:
+          NODE_OPTIONS: --experimental-vm-modules
+        run: >-
+          npm exec --workspace=apps/api -- jest --config ./test/jest-e2e.json --runInBand --runTestsByPath
+          test/branch-whatsapp-routing-http.e2e-spec.ts
+          test/branches-http.e2e-spec.ts
+          test/branches-create-http.e2e-spec.ts
+          test/branches-update-http.e2e-spec.ts
+          test/branches-activate-http.e2e-spec.ts
+          test/ordering-options.e2e-spec.ts
+          test/restaurant-contact-http.e2e-spec.ts
+          test/public-order-idempotency-reuse.e2e-spec.ts
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Branch routing, WhatsApp handoff, tracking and phone contracts
+        run: >-
+          node --test
+          apps/web/src/lib/branches/branch-whatsapp-routing.contract.test.mjs
+          apps/web/src/lib/public-menu/whatsapp-handoff.contract.test.mjs
+          apps/web/src/lib/whatsapp-tracking/dashboard-connection.contract.test.mjs
+          apps/web/src/lib/contact/international-phone.test.mjs
+      - name: Web TypeScript
+        run: npm run typecheck:web
+      - name: Targeted ESLint
+        run: >-
+          npm exec --workspace=apps/web -- eslint
+          src/app/staff/restaurants/\[restaurantId\]/settings/branches
+          src/lib/branches
+          src/lib/public-menu/orders-api.ts
+          src/lib/public-menu/copy.ts
+          src/lib/i18n/messages/branches.ts
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Install the pinned Playwright runner and Chromium
+        run: |
+          mkdir -p .tmp/wa-routing/tools
+          npm install --prefix .tmp/wa-routing/tools --no-audit --no-fund --no-save @playwright/test@1.65.1
+          PLAYWRIGHT_BROWSERS_PATH="$PWD/.tmp/wa-routing/browsers" \
+            node .tmp/wa-routing/tools/node_modules/@playwright/test/cli.js install --with-deps chromium --only-shell
+      - name: Disposable PostgreSQL 18 browser-to-API WhatsApp routing suite
+        env:
+          WR_SKIP_BROWSER_INSTALL: '1'
+        run: bash apps/web/e2e/whatsapp-routing/run.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: whatsapp-routing-browser-artifacts
+          path: .tmp/wa-routing/run.*/
+          retention-days: 7

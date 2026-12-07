@@ -213,6 +213,32 @@ export function BranchesWorkspace({
                         <dt className="sr-only">{t('branches.form.address')}</dt>
                         <dd dir="auto">{branch.address ?? t('branches.noAddress')}</dd>
                       </div>
+                      <div className="flex flex-wrap gap-x-2 gap-y-1" data-testid={`branch-whatsapp-${branch.id}`}>
+                        <dt className="font-medium text-foreground">{t('branches.whatsapp.label')}</dt>
+                        <dd className="flex flex-wrap items-center gap-2">
+                          {branch.whatsappRouting.effectiveNumber ? (
+                            <>
+                              <bdi dir="ltr">{branch.whatsappRouting.effectiveNumber}</bdi>
+                              <Badge variant="neutral">
+                                {branch.whatsappRouting.source === 'BRANCH'
+                                  ? t('branches.whatsapp.fromBranch')
+                                  : t('branches.whatsapp.fromRestaurant')}
+                              </Badge>
+                              {branch.whatsappRouting.tracking === 'NOT_CONNECTED' ? (
+                                <Badge variant="warning">{t('branches.whatsapp.notTracked')}</Badge>
+                              ) : null}
+                            </>
+                          ) : (
+                            <span>{t('branches.whatsapp.none')}</span>
+                          )}
+                        </dd>
+                        {branch.whatsappRouting.tracking === 'NOT_CONNECTED' ? (
+                          <dd className="basis-full text-xs">{t('branches.whatsapp.untrackedHelp')}</dd>
+                        ) : null}
+                        {branch.whatsappRouting.source === 'NONE' ? (
+                          <dd className="basis-full text-xs">{t('branches.whatsapp.noneHelp')}</dd>
+                        ) : null}
+                      </div>
                     </dl>
 
                     <div className="flex flex-wrap gap-2 border-t border-border pt-3">
@@ -278,6 +304,9 @@ export function BranchesWorkspace({
         defaultLocale={defaultLocale}
         target={formTarget}
         defaultTimezone={browserTimezone()}
+        restaurantWhatsappNumber={
+          branches && branches.length > 0 ? branches[0].whatsappRouting.restaurantNumber : undefined
+        }
         onClose={() => setFormTarget(null)}
         onSaved={(saved, mode) => {
           setFormTarget(null);

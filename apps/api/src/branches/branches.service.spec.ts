@@ -33,7 +33,20 @@ interface UpdateBranchArgs {
   select: Record<string, unknown>;
 }
 
-type BranchUpdateResult = ActivatedBranch | UpdatedBranch;
+/** What Prisma returns: the stored columns, before the service adds the effective `whatsappRouting`. */
+type Stored<T> = Omit<T, 'whatsappRouting'>;
+
+type BranchUpdateResult = ActivatedBranch | Stored<UpdatedBranch>;
+
+/** The Restaurant in these tests has its own WhatsApp number; a Branch without an override uses it. */
+const RESTAURANT_NUMBER = '+201000000000';
+const RESTAURANT_ROUTING = {
+  override: null,
+  restaurantNumber: RESTAURANT_NUMBER,
+  effectiveNumber: RESTAURANT_NUMBER,
+  source: 'RESTAURANT',
+  tracking: 'RESTAURANT_CONNECTION',
+} as const;
 
 const ALL_BRANCHES_SCOPE: AuthorizedBranchScope = {
   restaurantId: 'restaurant-1',
@@ -50,21 +63,21 @@ const SCOPED_MEMBERSHIP_SCOPE: AuthorizedBranchScope = {
 describe('BranchesService', () => {
   let prisma: {
     branch: {
-      findMany: jest.Mock<Promise<BranchListItem[]>, [FindManyBranchArgs]>;
+      findMany: jest.Mock<Promise<Stored<BranchListItem>[]>, [FindManyBranchArgs]>;
     };
     restaurantMembershipBranch: {
       findMany: jest.Mock<
-        Promise<{ branch: BranchListItem }[]>,
+        Promise<{ branch: Stored<BranchListItem> }[]>,
         [FindManyAssignmentArgs]
       >;
     };
   } & {
     branch: {
-      findMany: jest.Mock<Promise<BranchListItem[]>, [FindManyBranchArgs]>;
-      create: jest.Mock<Promise<CreatedBranch>, [CreateBranchArgs]>;
+      findMany: jest.Mock<Promise<Stored<BranchListItem>[]>, [FindManyBranchArgs]>;
+      create: jest.Mock<Promise<Stored<CreatedBranch>>, [CreateBranchArgs]>;
       update: jest.Mock<Promise<BranchUpdateResult>, [UpdateBranchArgs]>;
     };
-    restaurant: { findUniqueOrThrow: jest.Mock };
+    restaurant: { findUniqueOrThrow: jest.Mock; findUnique: jest.Mock };
     branchTranslation: { upsert: jest.Mock; deleteMany: jest.Mock };
     $transaction: jest.Mock;
   };
@@ -81,11 +94,12 @@ describe('BranchesService', () => {
     timezone: 'Africa/Cairo',
     phone: null,
     address: null,
+    whatsappNumber: null,
   };
 
   const ACTIVATE_INPUT: ActivateBranchInput = { branchId: 'branch-1' };
 
-  const UPDATED_BRANCH: UpdatedBranch = {
+  const UPDATED_BRANCH: Stored<UpdatedBranch> = {
     id: 'branch-1',
     name: 'Maadi',
     translations: [{ locale: 'en', name: 'Maadi' }],
@@ -93,16 +107,17 @@ describe('BranchesService', () => {
     timezone: 'Africa/Cairo',
     phone: null,
     address: null,
+    whatsappNumber: null,
   };
 
   beforeEach(() => {
     prisma = {
       branch: {
         findMany: jest
-          .fn<Promise<BranchListItem[]>, [FindManyBranchArgs]>()
+          .fn<Promise<Stored<BranchListItem>[]>, [FindManyBranchArgs]>()
           .mockResolvedValue([]),
         create: jest
-          .fn<Promise<CreatedBranch>, [CreateBranchArgs]>()
+          .fn<Promise<Stored<CreatedBranch>>, [CreateBranchArgs]>()
           .mockResolvedValue({
             id: 'new-branch-id',
             name: 'Maadi',
@@ -111,6 +126,7 @@ describe('BranchesService', () => {
             timezone: 'Africa/Cairo',
             phone: null,
             address: null,
+            whatsappNumber: null,
           }),
         update: jest
           .fn<Promise<BranchUpdateResult>, [UpdateBranchArgs]>()
@@ -118,11 +134,12 @@ describe('BranchesService', () => {
       },
       restaurantMembershipBranch: {
         findMany: jest
-          .fn<Promise<{ branch: BranchListItem }[]>, [FindManyAssignmentArgs]>()
+          .fn<Promise<{ branch: Stored<BranchListItem> }[]>, [FindManyAssignmentArgs]>()
           .mockResolvedValue([]),
       },
       restaurant: {
         findUniqueOrThrow: jest.fn().mockResolvedValue({ defaultLocale: 'en' }),
+        findUnique: jest.fn().mockResolvedValue({ whatsappNumber: RESTAURANT_NUMBER }),
       },
       branchTranslation: {
         upsert: jest.fn().mockResolvedValue({}),
@@ -157,6 +174,7 @@ describe('BranchesService', () => {
         timezone: true,
         phone: true,
         address: true,
+        whatsappNumber: true,
         translations: TRANSLATIONS_SELECT,
       });
       expect(args.orderBy).toEqual({ id: 'asc' });
@@ -169,16 +187,18 @@ describe('BranchesService', () => {
       expect(args.where).not.toHaveProperty('status');
     });
 
-    it('returns whatever Prisma resolves, unmodified', async () => {
-      const rows: BranchListItem[] = [
-        { id: 'b1', name: 'Maadi', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null },
-        { id: 'b2', name: 'Nasr City', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null },
+    it('returns what Prisma resolves plus each Branch effective WhatsApp routing', async () => {
+      const rows: Stored<BranchListItem>[] = [
+        { id: 'b1', name: 'Maadi', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null },
+        { id: 'b2', name: 'Nasr City', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null },
       ];
       prisma.branch.findMany.mockResolvedValue(rows);
 
       const result = await service.listBranches(ALL_BRANCHES_SCOPE);
 
-      expect(result).toEqual(rows);
+      expect(result).toEqual(
+        rows.map((row) => ({ ...row, whatsappRouting: RESTAURANT_ROUTING })),
+      );
     });
   });
 
@@ -213,6 +233,7 @@ describe('BranchesService', () => {
             timezone: true,
             phone: true,
             address: true,
+            whatsappNumber: true,
             translations: TRANSLATIONS_SELECT,
           },
         },
@@ -221,15 +242,15 @@ describe('BranchesService', () => {
 
     it('maps assignment rows to their branch objects', async () => {
       prisma.restaurantMembershipBranch.findMany.mockResolvedValue([
-        { branch: { id: 'b1', name: 'Maadi', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null } },
-        { branch: { id: 'b2', name: 'Nasr City', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null } },
+        { branch: { id: 'b1', name: 'Maadi', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null } },
+        { branch: { id: 'b2', name: 'Nasr City', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null } },
       ]);
 
       const result = await service.listBranches(SCOPED_MEMBERSHIP_SCOPE);
 
       expect(result).toEqual([
-        { id: 'b1', name: 'Maadi', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null },
-        { id: 'b2', name: 'Nasr City', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null },
+        { id: 'b1', name: 'Maadi', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null, whatsappRouting: RESTAURANT_ROUTING },
+        { id: 'b2', name: 'Nasr City', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null, whatsappRouting: RESTAURANT_ROUTING },
       ]);
     });
 
@@ -312,6 +333,7 @@ describe('BranchesService', () => {
           'status',
           'timezone',
           'translations',
+          'whatsappNumber',
         ].sort(),
       );
     });
@@ -328,11 +350,12 @@ describe('BranchesService', () => {
         timezone: true,
         phone: true,
         address: true,
+        whatsappNumber: true,
       });
     });
 
-    it('returns whatever Prisma resolves, unmodified', async () => {
-      const created: CreatedBranch = {
+    it('returns what Prisma resolves plus the effective WhatsApp routing', async () => {
+      const created: Stored<CreatedBranch> = {
         id: 'b1',
         name: 'Maadi',
         translations: [{ locale: 'en', name: 'Maadi' }],
@@ -340,12 +363,16 @@ describe('BranchesService', () => {
         timezone: 'Africa/Cairo',
         phone: null,
         address: null,
+        whatsappNumber: null,
       };
       prisma.branch.create.mockResolvedValue(created);
 
       const result = await service.createBranch(CREATE_INPUT);
 
-      expect(result).toEqual({ outcome: 'created', data: created });
+      expect(result).toEqual({
+        outcome: 'created',
+        data: { ...created, whatsappRouting: RESTAURANT_ROUTING },
+      });
     });
 
     it('writes the default-locale row from name and keeps other locales from translations', async () => {
@@ -593,7 +620,7 @@ describe('BranchesService', () => {
       expect(args.data).not.toHaveProperty('status');
     });
 
-    it('G. selects exactly id, name, status, timezone, phone, address', async () => {
+    it('G. selects exactly id, name, status, timezone, phone, address, whatsappNumber', async () => {
       await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1' });
 
       const args = prisma.branch.update.mock.calls[0][0];
@@ -605,6 +632,7 @@ describe('BranchesService', () => {
         timezone: true,
         phone: true,
         address: true,
+        whatsappNumber: true,
       });
     });
 
@@ -613,7 +641,10 @@ describe('BranchesService', () => {
 
       const args = prisma.branch.update.mock.calls[0][0];
       expect(args.data).toEqual({});
-      expect(result).toEqual({ outcome: 'updated', data: UPDATED_BRANCH });
+      expect(result).toEqual({
+        outcome: 'updated',
+        data: { ...UPDATED_BRANCH, whatsappRouting: RESTAURANT_ROUTING },
+      });
     });
 
     it('I. performs no Membership/authorization query', async () => {
@@ -651,7 +682,10 @@ describe('BranchesService', () => {
         name: 'Maadi',
       });
 
-      expect(result).toEqual({ outcome: 'updated', data: UPDATED_BRANCH });
+      expect(result).toEqual({
+        outcome: 'updated',
+        data: { ...UPDATED_BRANCH, whatsappRouting: RESTAURANT_ROUTING },
+      });
     });
 
     it('K. upserts supplied locale names and keeps the default-locale row in step with name', async () => {
@@ -711,6 +745,104 @@ describe('BranchesService', () => {
         where: { id: 'restaurant-1' },
         select: { defaultLocale: true },
       });
+    });
+  });
+  describe('Branch WhatsApp number (routing override)', () => {
+    const CREATED_ROW = {
+      id: 'b1',
+      name: 'Maadi',
+      translations: [{ locale: 'en', name: 'Maadi' }],
+      status: 'INACTIVE' as const,
+      timezone: 'Africa/Cairo',
+      phone: null,
+      address: null,
+    };
+
+    it('creates with a normalized international number and reports it as the effective, untracked destination', async () => {
+      prisma.branch.create.mockResolvedValue({ ...CREATED_ROW, whatsappNumber: '+201111111111' });
+
+      const result = await service.createBranch({ ...CREATE_INPUT, whatsappNumber: '+20 (111) 111-1111' });
+
+      expect(prisma.branch.create.mock.calls[0][0].data.whatsappNumber).toBe('+201111111111');
+      expect(result).toMatchObject({
+        outcome: 'created',
+        data: {
+          whatsappNumber: '+201111111111',
+          whatsappRouting: {
+            override: '+201111111111',
+            restaurantNumber: RESTAURANT_NUMBER,
+            effectiveNumber: '+201111111111',
+            source: 'BRANCH',
+            tracking: 'NOT_CONNECTED',
+          },
+        },
+      });
+    });
+
+    it('creating without a number stores NULL (inherits the Restaurant number)', async () => {
+      await service.createBranch(CREATE_INPUT);
+      expect(prisma.branch.create.mock.calls[0][0].data.whatsappNumber).toBeNull();
+    });
+
+    it.each(['01012345678', '+12', 'call me', '+20 1012 abc', '+1234567890123456'])(
+      'refuses the invalid number %p with the Restaurant contact rules and writes nothing',
+      async (bad) => {
+        expect(await service.createBranch({ ...CREATE_INPUT, whatsappNumber: bad })).toEqual({
+          outcome: 'invalidWhatsappNumber',
+        });
+        expect(
+          await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', whatsappNumber: bad }),
+        ).toEqual({ outcome: 'invalidWhatsappNumber' });
+        expect(prisma.branch.create).not.toHaveBeenCalled();
+        expect(prisma.branch.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('update: omitted leaves the number untouched, a value sets it, null clears it (reset)', async () => {
+      prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: null });
+      await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', name: 'Maadi' });
+      expect(prisma.branch.update.mock.calls[0][0].data).not.toHaveProperty('whatsappNumber');
+
+      await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', whatsappNumber: '+971 50 123 4567' });
+      expect(prisma.branch.update.mock.calls[1][0].data).toEqual({ whatsappNumber: '+971501234567' });
+
+      await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', whatsappNumber: null });
+      expect(prisma.branch.update.mock.calls[2][0].data).toEqual({ whatsappNumber: null });
+    });
+
+    it('reports no destination when neither the Branch nor the Restaurant has a number', async () => {
+      prisma.restaurant.findUnique.mockResolvedValue({ whatsappNumber: null });
+      prisma.branch.findMany.mockResolvedValue([
+        { id: 'b1', name: 'Maadi', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null },
+      ]);
+
+      const [branch] = await service.listBranches(ALL_BRANCHES_SCOPE);
+
+      expect(branch.whatsappRouting).toEqual({
+        override: null,
+        restaurantNumber: null,
+        effectiveNumber: null,
+        source: 'NONE',
+        tracking: 'NONE',
+      });
+    });
+
+    it('lists the number a Branch override shadows, and keeps scoping the Restaurant lookup to the caller', async () => {
+      prisma.branch.findMany.mockResolvedValue([
+        { id: 'b1', name: 'A', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: '+201222222222' },
+        { id: 'b2', name: 'B', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null },
+      ]);
+
+      const result = await service.listBranches(ALL_BRANCHES_SCOPE);
+
+      expect(prisma.restaurant.findUnique).toHaveBeenCalledWith({
+        where: { id: 'restaurant-1' },
+        select: { whatsappNumber: true },
+      });
+      expect(result.map((row) => [row.whatsappRouting.source, row.whatsappRouting.effectiveNumber])).toEqual([
+        ['BRANCH', '+201222222222'],
+        ['RESTAURANT', RESTAURANT_NUMBER],
+      ]);
     });
   });
 });

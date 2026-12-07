@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, IsTimeZone } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsTimeZone, MaxLength } from 'class-validator';
 import { NameTranslationDto, NameTranslationsProperty } from '../../common/name-translations';
 
 /** Trims a string value; leaves non-string values untouched for @IsString() to reject. */
@@ -52,4 +52,15 @@ export class CreateBranchDto {
   @IsOptional()
   @IsString()
   address?: string | null;
+
+  /**
+   * Optional Branch-specific WhatsApp order number. Omitted = unchanged; an empty string or explicit
+   * `null` clears it (the Branch falls back to the Restaurant number). Normalized and validated by
+   * `BranchesService` with the same international-number rules as the Restaurant WhatsApp contact.
+   */
+  @Transform(({ value }) => trimToNull(value))
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  whatsappNumber?: string | null;
 }

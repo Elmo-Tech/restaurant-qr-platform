@@ -30,6 +30,15 @@ import type {
 import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
 
+/** Same envelope as a DTO failure (API_CONVENTIONS.md #34): VALIDATION_ERROR plus one code per field. */
+const INVALID_WHATSAPP_NUMBER_RESPONSE = {
+  error: {
+    code: 'VALIDATION_ERROR',
+    message: 'The request contains invalid data.',
+    details: { fields: [{ field: 'whatsappNumber', code: 'INVALID_PHONE' }] },
+  },
+};
+
 const DEFAULT_NAME_REQUIRED_RESPONSE = {
   error: {
     code: 'DEFAULT_TRANSLATION_REQUIRED',
@@ -124,9 +133,13 @@ export class BranchesController {
       timezone: dto.timezone,
       phone: dto.phone ?? null,
       address: dto.address ?? null,
+      whatsappNumber: dto.whatsappNumber ?? null,
     });
     if (result.outcome === 'defaultNameRequired') {
       throw new BadRequestException(DEFAULT_NAME_REQUIRED_RESPONSE);
+    }
+    if (result.outcome === 'invalidWhatsappNumber') {
+      throw new BadRequestException(INVALID_WHATSAPP_NUMBER_RESPONSE);
     }
 
     return { data: result.data };
@@ -246,9 +259,13 @@ export class BranchesController {
       timezone: dto.timezone,
       phone: dto.phone,
       address: dto.address,
+      whatsappNumber: dto.whatsappNumber,
     });
     if (result.outcome === 'defaultNameRequired') {
       throw new BadRequestException(DEFAULT_NAME_REQUIRED_RESPONSE);
+    }
+    if (result.outcome === 'invalidWhatsappNumber') {
+      throw new BadRequestException(INVALID_WHATSAPP_NUMBER_RESPONSE);
     }
 
     return { data: result.data };

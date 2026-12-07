@@ -5,6 +5,11 @@ import {
   planNameTranslations,
   type NameTranslationView,
 } from '../common/name-translations';
+import { ContactValidationError, normalizePhone } from '../restaurants/restaurant-contact';
+import {
+  describeBranchWhatsappRouting,
+  type BranchWhatsappRoutingView,
+} from '../restaurants/whatsapp-destination';
 import { createBranchPublicId } from './branch-public-id';
 
 /**
@@ -27,6 +32,10 @@ export interface BranchListItem {
   timezone: string;
   phone: string | null;
   address: string | null;
+  /** The Branch-specific WhatsApp order number (null = uses the Restaurant number). */
+  whatsappNumber: string | null;
+  /** The number WhatsApp orders from this Branch actually go to, and whether receipts can be verified. */
+  whatsappRouting: BranchWhatsappRoutingView;
 }
 
 const BRANCH_TRANSLATIONS_SELECT = {
@@ -41,8 +50,34 @@ const BRANCH_LIST_SELECT = {
   timezone: true,
   phone: true,
   address: true,
+  whatsappNumber: true,
   translations: BRANCH_TRANSLATIONS_SELECT,
 } as const;
+
+/** Adds the effective WhatsApp routing (Branch number, else the Restaurant number) to a stored Branch row. */
+function withWhatsappRouting<T extends { whatsappNumber: string | null }>(
+  row: T,
+  restaurantNumber: string | null,
+): T & { whatsappRouting: BranchWhatsappRoutingView } {
+  return {
+    ...row,
+    whatsappRouting: describeBranchWhatsappRouting({
+      branchNumber: row.whatsappNumber,
+      restaurantNumber,
+    }),
+  };
+}
+
+/** Validates a Branch WhatsApp number exactly like the Restaurant WhatsApp contact; null = no override. */
+function normalizeBranchWhatsapp(value: string | null): { ok: true; value: string | null } | { ok: false } {
+  if (value === null) return { ok: true, value: null };
+  try {
+    return { ok: true, value: normalizePhone('whatsapp', value) };
+  } catch (error) {
+    if (error instanceof ContactValidationError) return { ok: false };
+    throw error;
+  }
+}
 
 /**
  * The minimum safe authorized scope this query needs -- exactly the fields
@@ -64,15 +99,19 @@ export interface CreatedBranch {
   timezone: string;
   phone: string | null;
   address: string | null;
+  whatsappNumber: string | null;
+  whatsappRouting: BranchWhatsappRoutingView;
 }
 
 export type CreateBranchResult =
   | { outcome: 'created'; data: CreatedBranch }
-  | { outcome: 'defaultNameRequired' };
+  | { outcome: 'defaultNameRequired' }
+  | { outcome: 'invalidWhatsappNumber' };
 
 export type UpdateBranchResult =
   | { outcome: 'updated'; data: UpdatedBranch }
-  | { outcome: 'defaultNameRequired' };
+  | { outcome: 'defaultNameRequired' }
+  | { outcome: 'invalidWhatsappNumber' };
 
 /**
  * Client-writable Create Branch input, already DTO-validated and
@@ -88,6 +127,8 @@ export interface CreateBranchInput {
   timezone: string;
   phone: string | null;
   address: string | null;
+  /** Optional Branch-specific WhatsApp order number; null / omitted = use the Restaurant number. */
+  whatsappNumber?: string | null;
 }
 
 /** The safe Branch shape returned by Activate (Business Foundation M). Exactly `id` and `status` -- never any other field. */
@@ -114,6 +155,8 @@ export interface UpdatedBranch {
   timezone: string;
   phone: string | null;
   address: string | null;
+  whatsappNumber: string | null;
+  whatsappRouting: BranchWhatsappRoutingView;
 }
 
 /**
@@ -138,6 +181,8 @@ export interface UpdateBranchInput {
   timezone?: string;
   phone?: string | null;
   address?: string | null;
+  /** `undefined` = leave unchanged; `null` = clear (back to the Restaurant number). */
+  whatsappNumber?: string | null;
 }
 
 /**
@@ -152,16 +197,27 @@ export interface UpdateBranchInput {
 export class BranchesService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** The Restaurant's primary WhatsApp number: the fallback every Branch without its own number uses. */
+  private async restaurantWhatsappNumber(restaurantId: string): Promise<string | null> {
+    const restaurant = await this.prisma.restaurant.findUnique({
+      where: { id: restaurantId },
+      select: { whatsappNumber: true },
+    });
+    return restaurant?.whatsappNumber ?? null;
+  }
+
   async listBranches(scope: AuthorizedBranchScope): Promise<BranchListItem[]> {
+    const restaurantNumber = await this.restaurantWhatsappNumber(scope.restaurantId);
     if (scope.allBranches) {
       // Explicitly Tenant-scoped by the query itself (AUTH_TENANCY_SPEC.md
       // #61A), not merely trusted from RestaurantAccessGuard having already
       // authorized this restaurantId -- defense in depth.
-      return this.prisma.branch.findMany({
+      const rows = await this.prisma.branch.findMany({
         where: { restaurantId: scope.restaurantId },
         orderBy: { id: 'asc' },
         select: BRANCH_LIST_SELECT,
       });
+      return rows.map((row) => withWhatsappRouting(row, restaurantNumber));
     }
 
     // AUTH_TENANCY_SPEC.md #61A: a RestaurantMembershipBranch row is a valid
@@ -181,7 +237,7 @@ export class BranchesService {
       },
     });
 
-    return rows.map((row) => row.branch);
+    return rows.map((row) => withWhatsappRouting(row.branch, restaurantNumber));
   }
 
   /**
@@ -210,8 +266,12 @@ export class BranchesService {
       return { outcome: 'defaultNameRequired' };
     }
     const { plan } = planned;
+    const whatsapp = normalizeBranchWhatsapp(input.whatsappNumber ?? null);
+    if (!whatsapp.ok) {
+      return { outcome: 'invalidWhatsappNumber' };
+    }
 
-    const data = await this.prisma.branch.create({
+    const row = await this.prisma.branch.create({
       data: {
         restaurantId: input.restaurantId,
         publicId: createBranchPublicId(),
@@ -220,6 +280,7 @@ export class BranchesService {
         timezone: input.timezone,
         phone: input.phone,
         address: input.address,
+        whatsappNumber: whatsapp.value,
         translations: { create: plan.upserts },
       },
       select: {
@@ -230,9 +291,11 @@ export class BranchesService {
         timezone: true,
         phone: true,
         address: true,
+        whatsappNumber: true,
       },
     });
-    return { outcome: 'created', data };
+    const restaurantNumber = await this.restaurantWhatsappNumber(input.restaurantId);
+    return { outcome: 'created', data: withWhatsappRouting(row, restaurantNumber) };
   }
 
   /**
@@ -314,7 +377,16 @@ export class BranchesService {
       timezone?: string;
       phone?: string | null;
       address?: string | null;
+      whatsappNumber?: string | null;
     } = {};
+
+    if (input.whatsappNumber !== undefined) {
+      const whatsapp = normalizeBranchWhatsapp(input.whatsappNumber);
+      if (!whatsapp.ok) {
+        return { outcome: 'invalidWhatsappNumber' };
+      }
+      data.whatsappNumber = whatsapp.value;
+    }
 
     if (plan.name !== undefined) {
       data.name = plan.name;
@@ -358,9 +430,11 @@ export class BranchesService {
           timezone: true,
           phone: true,
           address: true,
+          whatsappNumber: true,
         },
       });
     });
-    return { outcome: 'updated', data: updated };
+    const restaurantNumber = await this.restaurantWhatsappNumber(input.restaurantId);
+    return { outcome: 'updated', data: withWhatsappRouting(updated, restaurantNumber) };
   }
 }

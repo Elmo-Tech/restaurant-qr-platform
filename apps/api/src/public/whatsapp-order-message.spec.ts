@@ -29,6 +29,8 @@ const quote = (overrides: Partial<OrderQuote> = {}): OrderQuote => ({
   branchId: '22222222-2222-4222-8222-222222222222',
   restaurantName: 'Elmo Cafe',
   whatsappNumber: '+201012345678',
+  whatsappRoute: 'RESTAURANT',
+  whatsappTrackable: true,
   defaultLocale: 'en',
   currencyCode: 'EGP',
   orderType: 'DELIVERY',

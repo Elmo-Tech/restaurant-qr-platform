@@ -547,6 +547,10 @@ model Branch {
   timezone          String
   phone             String?
   address           String?
+  // Optional Branch-specific WhatsApp ORDER destination (international "+digits"). NULL = use the
+  // Restaurant's whatsappNumber. It only ROUTES Pickup / Delivery WhatsApp orders: it is never
+  // connected to WhatsappConnection, so orders sent to it are not receipt-verified.
+  whatsappNumber    String?         @map("whatsapp_number")
   // Opening hours (DEC-042): ALWAYS_OPEN keeps today's behavior; SCHEDULE follows
   // BranchOpeningHour rows. `temporarilyClosed` is a manual override in both modes.
   hoursMode         BranchHoursMode @default(ALWAYS_OPEN) @map("hours_mode")
