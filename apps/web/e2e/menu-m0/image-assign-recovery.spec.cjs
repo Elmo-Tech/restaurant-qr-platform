@@ -25,7 +25,6 @@ const patches = (stub) => stub.writes().filter((call) => call.method === 'PATCH'
 const categoryReads = (stub) => stub.reads(/\/products\?categoryId=/);
 
 const price = (page) => page.locator('#product-basePrice');
-const save = (page) => h.saveButton(page);
 const unsaved = (page, locale = 'en') => page.getByTestId('product-save-state').getByText(msg(locale, 'product.unsaved.header'), { exact: true });
 const cancelChoice = (page, locale = 'en') => page.getByRole('button', { name: msg(locale, 'menu.image.cancelChoice') });
 const feedback = (page) => page.locator('#product-image-feedback');
