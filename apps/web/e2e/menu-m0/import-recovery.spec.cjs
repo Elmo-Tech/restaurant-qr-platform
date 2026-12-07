@@ -310,4 +310,76 @@ test.describe('polling while the menu is being read', () => {
     await settle(page);
     expect(jobReads(stub).length).toBe(after);
   });
+
+  // Stabilization: the overall deadline is a timer of its own, so it holds even when a request never settles.
+  test('a request that never settles still ends at the deadline: Check again is offered, nothing more is asked, a late answer is ignored', async ({ page, context }) => {
+    const stub = await open(page, context);
+    await expect(page.getByText(msg('en', 'import.processing.title'))).toBeVisible();
+    const parked = stub.hold('GET', JOB); // the answer never comes
+    await page.clock.fastForward(3_000);
+    await expect.poll(() => parked.parked.length).toBe(1);
+    await page.clock.fastForward(11 * 60_000); // 11 min 3 s in: still within the 12 minutes
+    await settle(page);
+    await expect(page.locator('[data-poll-paused]')).toHaveCount(0);
+    await page.clock.fastForward(60_000); // the deadline passes while the request is still pending
+    const paused = page.locator('[data-poll-paused]');
+    await expect(paused).toBeVisible();
+    await expect(paused).toContainText(msg('en', 'import.poll.paused.timeout'));
+    await expect(paused.getByRole('button', { name: msg('en', 'import.poll.check') })).toBeVisible();
+    expect(jobReads(stub)).toHaveLength(1);
+
+    // The request finally answers -- the job is ready by now. The page that gave up does not act on it.
+    stub.setImportStatus(IMPORT_ID, 'READY_FOR_REVIEW');
+    parked.release();
+    await page.clock.fastForward(10 * 60_000);
+    await settle(page);
+    await expect(paused).toBeVisible();
+    await expect(page.locator('#import-footer')).toHaveCount(0);
+    expect(jobReads(stub)).toHaveLength(1); // no further request started on its own
+
+    // Check again is a fresh, explicit read: it finds the job ready.
+    await paused.getByRole('button', { name: msg('en', 'import.poll.check') }).click();
+    await expect(page.locator('#import-footer')).toBeVisible();
+  });
+
+  test('Check again after a timeout gets its own full deadline; the answer of the abandoned request is ignored', async ({ page, context }) => {
+    const stub = await open(page, context);
+    await expect(page.getByText(msg('en', 'import.processing.title'))).toBeVisible();
+    const first = stub.hold('GET', JOB);
+    await page.clock.fastForward(3_000);
+    await expect.poll(() => first.parked.length).toBe(1);
+    await page.clock.fastForward(12 * 60_000);
+    const paused = page.locator('[data-poll-paused]');
+    await expect(paused).toBeVisible();
+
+    // Restart while the first request is still parked, and keep the new one parked as well.
+    const second = stub.hold('GET', JOB);
+    first.release(); // answers the first request (processing) after it was abandoned
+    await paused.getByRole('button', { name: msg('en', 'import.poll.check') }).click();
+    await expect.poll(() => second.parked.length).toBe(1);
+    await expect(paused).toHaveCount(0);
+    await page.clock.fastForward(11 * 60_000);
+    await settle(page);
+    await expect(page.locator('[data-poll-paused]')).toHaveCount(0); // the new run is still within its own deadline
+    await page.clock.fastForward(61_000);
+    await expect(page.locator('[data-poll-paused]')).toBeVisible();
+    second.release();
+    await settle(page);
+  });
+
+  test('leaving the page while a request is pending: its late answer changes nothing and no timer fires afterwards', async ({ page, context }) => {
+    const stub = await open(page, context);
+    await expect(page.getByText(msg('en', 'import.processing.title'))).toBeVisible();
+    const parked = stub.hold('GET', JOB);
+    await page.clock.fastForward(3_000);
+    await expect.poll(() => parked.parked.length).toBe(1);
+    await page.getByRole('link', { name: msg('en', 'menuHub.backMenus') }).click();
+    await page.waitForURL(/\/menu$/);
+    const after = jobReads(stub).length;
+    parked.release();
+    await page.clock.fastForward(30 * 60_000);
+    await settle(page);
+    expect(jobReads(stub).length).toBe(after);
+    await expect(page.locator('[data-poll-paused]')).toHaveCount(0);
+  });
 });

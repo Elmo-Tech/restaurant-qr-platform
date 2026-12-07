@@ -13,6 +13,7 @@
  *   GET   /locales                                  { defaultLocale, locales[] }
  *   GET   /menus, /categories[?menuId], /products[?categoryId]          read (needs `menu.view`)
  *   POST  /menus, /categories                        create (Phase 6A-6 first-use journey)
+ *   PATCH /categories/:id, GET /categories/:id/translations   edit (name / description / status / displayOrder / menuId); the translations answer is empty (Phase 6A-8 stabilization)
  *   PUT   /categories/order                      { menuId, categoryIds }; 409 ORDER_MISMATCH when stale (Phase 6A-7)
  *   POST  /menus/start-fresh                         { expectedPrimaryMenuId, confirmation } -> { menuId, changed }
  *   POST  /products                                 create
@@ -25,7 +26,7 @@
  *   GET/PUT/DELETE /variants/:vid/translations[/:locale]
  *   GET   /products/:id/modifier-groups, /modifier-presets          always empty (not under test here)
  *   GET   /suggestions, GET/PUT /products/:id/suggestions
- *   POST  /food-image-suggestions                   answers with `state.foodImageCandidates` (none by default); PUT /food-image-suggestions/PRODUCT/:id assigns one.
+ *   POST  /food-image-suggestions                   answers with `state.foodImageCandidates` (none by default); PUT /food-image-suggestions/PRODUCT|CATEGORY/:id assigns one.
  *                                                   Smart Image Matching itself is not under test; only the Staff UI's staged choice is.
  *   GET   /menu-imports, /menu-imports/:id, /menu-imports/:id/draft        Menu Import (Phase 6A-8): jobs come from `seedImport(stub, options)`
  *   PATCH /menu-imports/:id/categories/:cid, /products/:pid               edit the draft (names, price, included, useExisting)
@@ -52,6 +53,7 @@
  *   writes()                                                   recorded POST / PUT / PATCH / DELETE calls
  *   reads(pattern)                                             recorded GET calls whose `path + query` match the regexp
  *   moveExternally(productId, patch)                           another user changed the row: no call recorded
+ *   category(id), moveCategoryExternally(categoryId, patch)    the same for a Category row
  */
 const http = require('node:http');
 const { authContext, RESTAURANT_ID } = require('../kitchen-k2/stub-api.cjs');
@@ -513,6 +515,23 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
       return data(clone(created), 201);
     }
 
+    const categoryRoute = rest.match(/^\/categories\/([^/]+)(\/translations)?$/);
+    if (categoryRoute && categoryRoute[1] !== 'order') {
+      const row = state.categories.find((candidate) => candidate.id === categoryRoute[1]);
+      if (categoryRoute[2]) {
+        if (method === 'GET') return !mayView ? denied() : row ? data([]) : error(404, 'CATEGORY_NOT_FOUND', 'Category not found.');
+      } else if (method === 'PATCH') {
+        if (!mayWrite) return denied();
+        if (!row) return error(404, 'CATEGORY_NOT_FOUND', 'Category not found.');
+        if (typeof body?.name === 'string') row.translation.name = body.name;
+        if (body && 'description' in body) row.translation.description = body.description;
+        if (body?.status) row.status = body.status;
+        if (Number.isInteger(body?.displayOrder)) row.displayOrder = body.displayOrder;
+        if (body?.menuId) row.menuId = body.menuId;
+        return data(clone(row));
+      }
+    }
+
     // ---- products
     if (method === 'GET' && rest === '/products') {
       if (!mayView) return denied();
@@ -695,13 +714,15 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     const assign = rest.match(/^\/food-image-suggestions\/(PRODUCT|CATEGORY)\/([^/]+)$/);
     if (method === 'PUT' && assign) {
       if (!mayWrite) return denied();
-      const target = assign[1] === 'PRODUCT' ? findProduct(assign[2]) : null;
+      const isCategory = assign[1] === 'CATEGORY';
+      const target = isCategory ? state.categories.find((row) => row.id === assign[2]) : findProduct(assign[2]);
       if (!target) return error(404, 'MENU_IMAGE_TARGET_NOT_FOUND', 'Menu item not found.');
+      const imageKey = isCategory ? 'imageAssetPath' : 'primaryImageAssetPath';
       const chosen = state.foodImageCandidates.find((candidate) => candidate.imageId === body?.imageId);
       if (!chosen) return error(409, 'FOOD_IMAGE_SELECTION_CHANGED', 'The image changed.');
       // The Backend's precondition: the image the caller saw must still be the current one.
-      if ((body?.expectedCurrentImageAssetPath ?? null) !== target.primaryImageAssetPath) return error(409, 'FOOD_IMAGE_SELECTION_CHANGED', 'The image changed.');
-      target.primaryImageAssetPath = chosen.assetPath;
+      if ((body?.expectedCurrentImageAssetPath ?? null) !== target[imageKey]) return error(409, 'FOOD_IMAGE_SELECTION_CHANGED', 'The image changed.');
+      target[imageKey] = chosen.assetPath;
       return data({ assetPath: chosen.assetPath });
     }
 
@@ -730,6 +751,8 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     product: (id) => findProduct(id),
     variants: (id) => variantsOf(id),
     moveExternally: (id, patch) => { Object.assign(findProduct(id), patch); },
+    category: (id) => state.categories.find((row) => row.id === id),
+    moveCategoryExternally: (id, patch) => { Object.assign(state.categories.find((row) => row.id === id), patch); },
     writes: () => state.calls.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method)),
     reads: (pattern) => state.calls.filter((call) => call.method === 'GET' && pattern.test(call.path + call.query)),
     listen: (port) => new Promise((resolve) => server.listen(port, '127.0.0.1', resolve)),

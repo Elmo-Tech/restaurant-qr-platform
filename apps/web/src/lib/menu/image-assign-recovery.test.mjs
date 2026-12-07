@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError } from '../api/errors.ts';
-import { isUncertainAssignFailure, reconcileImageAssignment } from './image-assign-recovery.ts';
+import {
+  isUncertainAssignFailure, reconcileImageAssignment, unresolvedAfter, isUnresolvedFor, preflightUnresolvedAssignment,
+} from './image-assign-recovery.ts';
 
 const apiError = (status, code) => new ApiError(status, { error: { code, message: 'refused' } });
 const CHOSEN = '/media/library-1.png';
@@ -48,4 +50,54 @@ test('when the Backend path cannot be read the choice is kept and the outcome st
     failure: new TypeError('Failed to fetch'), chosenAssetPath: CHOSEN, readServerAssetPath: async () => { throw new Error('offline'); },
   });
   assert.deepEqual(result, { outcome: 'kept', serverAssetPath: undefined, uncertain: true });
+});
+
+const attempt = { targetId: 'p-1', chosenAssetPath: CHOSEN, expectedAssetPath: null };
+
+test('only an uncertain, unreadable outcome leaves an unresolved assignment behind', () => {
+  assert.deepEqual(unresolvedAfter({ outcome: 'kept', serverAssetPath: undefined, uncertain: true }, attempt), attempt);
+  assert.equal(unresolvedAfter({ outcome: 'kept', serverAssetPath: null, uncertain: false }, attempt), null, 'read: not applied');
+  assert.equal(unresolvedAfter({ outcome: 'kept', serverAssetPath: undefined, uncertain: false }, attempt), null, 'definite refusal');
+  assert.equal(unresolvedAfter({ outcome: 'applied', assetPath: CHOSEN }, attempt), null);
+});
+
+test('an unresolved assignment applies only to the same target and the same chosen image', () => {
+  assert.equal(isUnresolvedFor(attempt, 'p-1', CHOSEN), true);
+  assert.equal(isUnresolvedFor(attempt, 'p-2', CHOSEN), false);
+  assert.equal(isUnresolvedFor(attempt, 'p-1', '/media/other.png'), false);
+  assert.equal(isUnresolvedFor(null, 'p-1', CHOSEN), false);
+});
+
+test('preflight: the Backend holds the chosen image -> applied (nothing is sent)', async () => {
+  assert.deepEqual(
+    await preflightUnresolvedAssignment({ unresolved: attempt, readServerAssetPath: async () => CHOSEN }),
+    { outcome: 'applied', assetPath: CHOSEN });
+});
+
+test('preflight: the Backend still holds what the attempt expected -> proceed with that precondition', async () => {
+  assert.deepEqual(
+    await preflightUnresolvedAssignment({ unresolved: attempt, readServerAssetPath: async () => null }),
+    { outcome: 'proceed', expectedAssetPath: null });
+  assert.deepEqual(
+    await preflightUnresolvedAssignment({
+      unresolved: { ...attempt, expectedAssetPath: '/media/old.png' }, readServerAssetPath: async () => '/media/old.png',
+    }),
+    { outcome: 'proceed', expectedAssetPath: '/media/old.png' });
+});
+
+test('preflight: a different image is confirmed -> conflict, carrying the path the next attempt must expect', async () => {
+  assert.deepEqual(
+    await preflightUnresolvedAssignment({ unresolved: attempt, readServerAssetPath: async () => '/media/someone-else.png' }),
+    { outcome: 'conflict', serverAssetPath: '/media/someone-else.png' });
+  assert.deepEqual(
+    await preflightUnresolvedAssignment({
+      unresolved: { ...attempt, expectedAssetPath: '/media/old.png' }, readServerAssetPath: async () => null,
+    }),
+    { outcome: 'conflict', serverAssetPath: null }, 'the image was removed elsewhere');
+});
+
+test('preflight: an unreadable Backend stays unresolved and decides nothing', async () => {
+  assert.deepEqual(
+    await preflightUnresolvedAssignment({ unresolved: attempt, readServerAssetPath: async () => { throw new Error('offline'); } }),
+    { outcome: 'unreadable' });
 });

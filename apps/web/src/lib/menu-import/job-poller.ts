@@ -4,8 +4,10 @@
  * One request at a time: the next one is scheduled only after the previous one has settled (an interval would stack
  * requests on a slow network). A failed read backs the next one off (3 s -> 6 s -> 12 s -> 24 s -> 30 s) and the loop
  * is bounded: after `maxFailures` failures in a row, a definite refusal (a missing or forbidden job), or `maxDurationMs`
- * of following, it stops and tells the screen so the person can recover explicitly. `stop()` ends everything at once
- * (navigation, a settled job) and drops any answer that is still on its way.
+ * of following, it stops and tells the screen so the person can recover explicitly. The time limit is a real timer, so
+ * it holds even when a request never settles: at the deadline the read in flight is aborted and its late answer is
+ * ignored. `stop()` ends everything at once (navigation, a settled job, a restart) -- timers cleared, read aborted,
+ * any answer that is still on its way dropped.
  */
 export const POLL_BASE_MS = 3_000;
 export const POLL_MAX_DELAY_MS = 30_000;
@@ -59,12 +61,33 @@ export function startJobPoller<Job>(options: JobPollerOptions<Job>): JobPoller {
   let stopped = false;
   let failures = 0;
   let timer: unknown = null;
+  let deadlineTimer: unknown = null;
   let controller: AbortController | null = null;
 
-  const pause = (reason: PollPauseReason, caught: unknown) => {
+  const clearTimers = () => {
+    if (timer !== null) timers.clearTimeout(timer);
+    timer = null;
+    if (deadlineTimer !== null) timers.clearTimeout(deadlineTimer);
+    deadlineTimer = null;
+  };
+
+  // Ends the loop for good: no timer survives, the read in flight is aborted, and every answer that still arrives is
+  // dropped (`stopped` is checked after each await).
+  const halt = () => {
     stopped = true;
+    clearTimers();
+    controller?.abort();
+  };
+
+  const pause = (reason: PollPauseReason, caught: unknown) => {
+    if (stopped) return;
+    halt();
     onPause(reason, caught);
   };
+
+  // The overall deadline is its own timer, so it holds even when a read never settles (the inter-read check in
+  // `schedule` is never reached then): at the deadline the read is aborted and the person is asked to act.
+  deadlineTimer = timers.setTimeout(() => { deadlineTimer = null; pause('timeout', null); }, maxDurationMs);
 
   const schedule = (ms: number) => {
     if (stopped) return;
@@ -83,7 +106,7 @@ export function startJobPoller<Job>(options: JobPollerOptions<Job>): JobPoller {
       const job = await read(own.signal);
       if (stopped || own.signal.aborted) return;
       if (isSettled(job)) {
-        stopped = true;
+        halt();
         onSettled(job);
         return;
       }
@@ -103,12 +126,5 @@ export function startJobPoller<Job>(options: JobPollerOptions<Job>): JobPoller {
   if (immediate) void tick();
   else schedule(baseMs);
 
-  return {
-    stop() {
-      stopped = true;
-      if (timer !== null) timers.clearTimeout(timer);
-      timer = null;
-      controller?.abort();
-    },
-  };
+  return { stop: halt };
 }

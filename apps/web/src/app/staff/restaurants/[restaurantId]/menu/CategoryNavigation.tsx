@@ -46,7 +46,13 @@ import { TranslationFields } from '../../../../../components/menu/TranslationFie
 import { ImageField } from '../../../../../components/menu/ImageField';
 import { useImageSuggestions, type ImageSuggestionsState } from '../../../../../lib/menu/use-image-suggestions';
 import { assignFoodImage } from '../../../../../lib/menu/food-image-api';
-import { reconcileImageAssignment } from '../../../../../lib/menu/image-assign-recovery';
+import {
+  isUnresolvedFor,
+  preflightUnresolvedAssignment,
+  reconcileImageAssignment,
+  unresolvedAfter,
+  type UnresolvedAssignment,
+} from '../../../../../lib/menu/image-assign-recovery';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 import { ALL_PRODUCTS } from '../../../../../lib/menu/all-products';
 import { validateImageFile } from '../../../../../lib/menu/image-validation';
@@ -195,6 +201,8 @@ export function CategoryNavigation({
   const lastCreateRequestRef = useRef(createRequest);
   // Phase 6A-8: the Category fields an edit already saved while its chosen image could not be applied (see handleSubmit).
   const savedFieldsRef = useRef<{ id: string; category: Category; form: CategoryFormState } | null>(null);
+  // Phase 6A-8: an assignment whose outcome could not be read; the next Save reads before it sends anything.
+  const unresolvedAssignRef = useRef<UnresolvedAssignment | null>(null);
 
   const secondaryLocales = useMemo(
     () => locales?.locales.filter((row) => !row.isDefault && row.isActive).map((row) => row.locale) ?? [],
@@ -221,6 +229,7 @@ export function CategoryNavigation({
 
   const startCreate = useCallback(() => {
     savedFieldsRef.current = null;
+    unresolvedAssignRef.current = null;
     suggestions.reset();
     setMode('create');
     setEditingId(null);
@@ -242,6 +251,7 @@ export function CategoryNavigation({
 
   function startEdit(category: Category) {
     savedFieldsRef.current = null;
+    unresolvedAssignRef.current = null;
     suggestions.reset();
     setMode('edit');
     setEditingId(category.id);
@@ -254,6 +264,7 @@ export function CategoryNavigation({
 
   function cancelForm() {
     savedFieldsRef.current = null;
+    unresolvedAssignRef.current = null;
     suggestions.reset();
     setMode('idle');
     setEditingId(null);
@@ -503,45 +514,89 @@ export function CategoryNavigation({
         let finalCategory = updated;
         if (suggestions.pending) {
           const chosen = suggestions.pending;
-          try {
-            const image = await assignFoodImage(restaurantId, 'CATEGORY', editingId, chosen, editingImageAssetPath);
-            finalCategory = { ...updated, imageAssetPath: image.assetPath };
-          } catch (error) {
-            if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
-            const recovery = await reconcileImageAssignment({
-              failure: error,
-              chosenAssetPath: chosen.assetPath,
-              readServerAssetPath: async () => {
-                const rows = await menuApi.listCategories(restaurantId);
-                const row = rows.find((candidate) => candidate.id === editingId);
-                if (!row) throw new Error('category not in the answer');
-                return row.imageAssetPath;
-              },
-            });
-            if (recovery.outcome === 'applied') {
-              // The write did commit; only its answer was lost. Nothing to repeat.
-              finalCategory = { ...updated, imageAssetPath: recovery.assetPath };
+          const readServerAssetPath = async () => {
+            const rows = await menuApi.listCategories(restaurantId);
+            const row = rows.find((candidate) => candidate.id === editingId);
+            if (!row) throw new Error('category not in the answer');
+            return row.imageAssetPath;
+          };
+          // The saved fields stand; the chosen image stays selected so Save can retry exactly that (and nothing else).
+          const keepChoice = (serverPath: string | null, imageMessage: string, formMessage: string) => {
+            const saved = { ...updated, imageAssetPath: serverPath };
+            setEditingImageAssetPath(serverPath);
+            setForm(toFormState(updated));
+            setImageError(imageMessage);
+            setFormError(formMessage);
+            // Moving is already committed; follow the existing moved-category flow (the dialog closes with the move).
+            if (isMoving) {
+              unresolvedAssignRef.current = null;
+              suggestions.reset();
+              setMode('idle');
+              setEditingId(null);
+              onMoved(saved);
             } else {
-              // The saved fields stand; the chosen image stays selected so Save can retry exactly that (and nothing else).
-              const serverPath = recovery.serverAssetPath === undefined ? updated.imageAssetPath : recovery.serverAssetPath;
-              const saved = { ...updated, imageAssetPath: serverPath };
-              setEditingImageAssetPath(serverPath);
-              setForm(toFormState(updated));
-              setImageError(recovery.uncertain ? t('menu.image.uncertain') : describeError(error));
-              setFormError(t(recovery.uncertain ? 'menu.image.uncertain' : 'menu.image.savedWithoutSuggested'));
-              // Moving is already committed; follow the existing moved-category flow (the dialog closes with the move).
-              if (isMoving) {
-                suggestions.reset();
-                setMode('idle');
-                setEditingId(null);
-                onMoved(saved);
-              } else {
-                savedFieldsRef.current = { id: editingId, category: updated, form: toFormState(updated) };
-                onUpdated(saved);
-              }
+              savedFieldsRef.current = { id: editingId, category: updated, form: toFormState(updated) };
+              onUpdated(saved);
+            }
+          };
+
+          let expectedAssetPath = editingImageAssetPath;
+          let assignmentSettled = false;
+          // Phase 6A-8 (stabilization): an earlier attempt of this same choice whose outcome could not be read is
+          // resolved by an authoritative read BEFORE any assignment is sent -- it may already be applied.
+          const unresolved = unresolvedAssignRef.current;
+          if (isUnresolvedFor(unresolved, editingId, chosen.assetPath)) {
+            const check = await preflightUnresolvedAssignment({ unresolved, readServerAssetPath });
+            if (check.outcome === 'applied') {
+              unresolvedAssignRef.current = null;
+              finalCategory = { ...updated, imageAssetPath: check.assetPath };
+              assignmentSettled = true;
+            } else if (check.outcome === 'unreadable') {
+              // Still unknown: the choice and the unresolved state are kept; nothing is written.
+              keepChoice(editingImageAssetPath, t('menu.image.uncertain'), t('menu.image.uncertain'));
               return;
+            } else if (check.outcome === 'conflict') {
+              // A different image is confirmed. Its path becomes the precondition of the next, deliberate Save.
+              unresolvedAssignRef.current = null;
+              keepChoice(check.serverAssetPath, t('menu.image.conflict'), t('menu.image.conflict'));
+              return;
+            } else {
+              unresolvedAssignRef.current = null;
+              expectedAssetPath = check.expectedAssetPath;
+            }
+          } else {
+            unresolvedAssignRef.current = null; // another target or another choice: the old state does not apply
+          }
+
+          if (!assignmentSettled) {
+            try {
+              const image = await assignFoodImage(restaurantId, 'CATEGORY', editingId, chosen, expectedAssetPath);
+              finalCategory = { ...updated, imageAssetPath: image.assetPath };
+            } catch (error) {
+              if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
+              const recovery = await reconcileImageAssignment({
+                failure: error,
+                chosenAssetPath: chosen.assetPath,
+                readServerAssetPath,
+              });
+              unresolvedAssignRef.current = unresolvedAfter(recovery, {
+                targetId: editingId, chosenAssetPath: chosen.assetPath, expectedAssetPath,
+              });
+              if (recovery.outcome === 'applied') {
+                // The write did commit; only its answer was lost. Nothing to repeat.
+                finalCategory = { ...updated, imageAssetPath: recovery.assetPath };
+              } else {
+                keepChoice(
+                  recovery.serverAssetPath === undefined ? updated.imageAssetPath : recovery.serverAssetPath,
+                  recovery.uncertain ? t('menu.image.uncertain') : describeError(error),
+                  t(recovery.uncertain ? 'menu.image.uncertain' : 'menu.image.savedWithoutSuggested'),
+                );
+                return;
+              }
             }
           }
+        } else {
+          unresolvedAssignRef.current = null;
         }
         suggestions.reset();
         setMode('idle');
