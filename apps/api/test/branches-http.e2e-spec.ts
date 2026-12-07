@@ -543,6 +543,8 @@ describeSandbox('GET /api/v1/restaurants/:restaurantId/branches (e2e)', () => {
         'status',
         'timezone',
         'translations',
+        'whatsappNumber',
+        'whatsappRouting',
       ]);
       const serialized = JSON.stringify(response.body);
       expect(serialized).not.toMatch(/restaurantId/i);

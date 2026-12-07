@@ -45,6 +45,31 @@ export const branchesMessages = defineMessages({
     'branches.deactivate.description':
       'The branch stops taking new orders and is hidden from guests. Its existing orders, tables, delivery areas and staff access are kept exactly as they are, and you can activate it again at any time.',
     'branches.deactivate.confirm': 'Deactivate branch',
+
+    'branches.whatsapp.label': 'WhatsApp orders',
+    'branches.whatsapp.fromBranch': 'Branch number',
+    'branches.whatsapp.fromRestaurant': 'Restaurant number',
+    'branches.whatsapp.none': 'No WhatsApp number',
+    'branches.whatsapp.notTracked': 'Not tracked',
+    'branches.whatsapp.noneHelp':
+      'Add a restaurant WhatsApp number (Settings > Profile) or a branch number. Until then WhatsApp orders from this branch cannot be sent.',
+    'branches.whatsapp.untrackedHelp':
+      'Orders sent to a branch number are routed there but are not tracked: only the restaurant WhatsApp number that is linked to Wayta can confirm received orders.',
+    'branches.form.whatsapp': 'WhatsApp orders number',
+    'branches.form.whatsappHint':
+      'Optional. Pickup and delivery WhatsApp orders from this branch go to this number. Leave it empty to use the restaurant number. It applies only while WhatsApp ordering is on.',
+    'branches.form.whatsappReset': 'Use the restaurant number',
+    'branches.form.whatsappEffective': 'Orders from this branch go to:',
+    'branches.form.whatsappRestaurantNone': 'The restaurant has no WhatsApp number yet.',
+    'branches.whatsapp.sameAsRestaurant': 'Same as the restaurant number',
+    'branches.form.whatsappRestricted':
+      'Only users with access to all branches can change the WhatsApp number that receives this branch\'s orders. Your other changes to this branch are still saved.',
+    'branches.form.whatsappConfirmTitle': 'Confirm the new WhatsApp destination',
+    'branches.form.whatsappConfirmBody':
+      'WhatsApp orders from this branch will go to {to} instead of {from}. Check the number carefully: a wrong number sends your customers\' orders to someone else.',
+    'branches.form.whatsappConfirmSubmit': 'Confirm and save',
+    'branches.form.whatsappConfirmChanged':
+      'This branch\'s WhatsApp destination changed while you were editing. Review the numbers below and confirm again.',
   },
   ar: {
     'settings.tab.profile': 'الملف التعريفي',
@@ -89,5 +114,30 @@ export const branchesMessages = defineMessages({
     'branches.deactivate.description':
       'يتوقف الفرع عن استقبال الطلبات الجديدة ويُخفى عن الضيوف. تبقى طلباته وطاولاته ومناطق التوصيل وصلاحيات الموظفين كما هي تمامًا، ويمكنك تفعيله مرة أخرى في أي وقت.',
     'branches.deactivate.confirm': 'تعطيل الفرع',
+
+    'branches.whatsapp.label': 'طلبات واتساب',
+    'branches.whatsapp.fromBranch': 'رقم الفرع',
+    'branches.whatsapp.fromRestaurant': 'رقم المطعم',
+    'branches.whatsapp.none': 'لا يوجد رقم واتساب',
+    'branches.whatsapp.notTracked': 'بدون تتبع',
+    'branches.whatsapp.noneHelp':
+      'أضف رقم واتساب للمطعم (الإعدادات > الملف التعريفي) أو رقمًا للفرع. حتى ذلك الحين لا يمكن إرسال طلبات واتساب من هذا الفرع.',
+    'branches.whatsapp.untrackedHelp':
+      'الطلبات المرسلة إلى رقم الفرع تُوجَّه إليه لكنها غير متتبَّعة: فقط رقم واتساب المطعم المربوط بوايتا يمكنه تأكيد الطلبات المستلمة.',
+    'branches.form.whatsapp': 'رقم واتساب للطلبات',
+    'branches.form.whatsappHint':
+      'اختياري. طلبات واتساب (استلام وتوصيل) من هذا الفرع تذهب إلى هذا الرقم. اتركه فارغًا لاستخدام رقم المطعم. يعمل فقط أثناء تشغيل الطلب عبر واتساب.',
+    'branches.form.whatsappReset': 'استخدام رقم المطعم',
+    'branches.form.whatsappEffective': 'طلبات هذا الفرع تذهب إلى:',
+    'branches.form.whatsappRestaurantNone': 'لا يوجد رقم واتساب للمطعم بعد.',
+    'branches.whatsapp.sameAsRestaurant': 'نفس رقم المطعم',
+    'branches.form.whatsappRestricted':
+      'فقط المستخدمون الذين لديهم وصول إلى كل الفروع يمكنهم تغيير رقم واتساب الذي يستقبل طلبات هذا الفرع. تُحفظ تعديلاتك الأخرى على الفرع كما هي.',
+    'branches.form.whatsappConfirmTitle': 'أكّد وجهة واتساب الجديدة',
+    'branches.form.whatsappConfirmBody':
+      'ستذهب طلبات واتساب من هذا الفرع إلى {to} بدلًا من {from}. راجع الرقم جيدًا: الرقم الخاطئ يرسل طلبات عملائك إلى شخص آخر.',
+    'branches.form.whatsappConfirmSubmit': 'تأكيد وحفظ',
+    'branches.form.whatsappConfirmChanged':
+      'تغيّرت وجهة واتساب لهذا الفرع أثناء التعديل. راجع الأرقام أدناه وأكّد مرة أخرى.',
   },
 });

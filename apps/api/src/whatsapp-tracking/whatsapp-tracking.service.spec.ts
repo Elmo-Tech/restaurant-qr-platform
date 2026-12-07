@@ -395,3 +395,50 @@ describe('WhatsApp webhook receipt ingress (no customer data in logs)', () => {
     expect(db.whatsappOrderReceipt.create).not.toHaveBeenCalled();
   });
 });
+
+describe('Routing is not tracking: a destination other than the connected number is never signed', () => {
+  const restaurantId = '95d0e44a-9eee-4fcb-811e-bc1e62e41643';
+  const branchId = '22222222-2222-4222-8222-222222222222';
+  const instanceName = 'wayta-95d0e44a9eee4fcb811ebc1e62e41643';
+
+  function subject() {
+    const db = {
+      whatsappConnection: { findUnique: jest.fn().mockResolvedValue({ restaurantId, instanceName }) },
+      restaurant: { findUnique: jest.fn().mockResolvedValue({
+        whatsappNumber: '+201000000000', whatsappOrderingEnabled: true, status: 'ACTIVE',
+      }) },
+    };
+    const config = { get: jest.fn((name: string) => ({
+      EVOLUTION_API_URL: 'https://evolution.example.com',
+      EVOLUTION_API_KEY: 'fake-key',
+      WAYTA_API_PUBLIC_URL: 'https://menu.example.com',
+      WHATSAPP_ORDER_SIGNING_KEY: Buffer.alloc(32, 42).toString('base64'),
+    })[name as 'EVOLUTION_API_URL']) };
+    const service = new WhatsappTrackingService(db as never, config as never, {
+      isEnabled: jest.fn().mockResolvedValue(true),
+    } as never);
+    jest.spyOn(service as unknown as { fetchProvider: (path: string) => Promise<unknown> }, 'fetchProvider')
+      .mockImplementation((path: string) => {
+        if (path.startsWith('/instance/connectionState')) return Promise.resolve({ instance: { state: 'open' } });
+        if (path.startsWith('/instance/fetchInstances')) return Promise.resolve([{
+          instanceName, ownerJid: '201000000000@s.whatsapp.net',
+        }]);
+        return Promise.reject(new Error('Unexpected provider operation'));
+      });
+    return service;
+  }
+
+  const quote = (whatsappNumber: string) => ({
+    restaurantId, branchId, orderType: 'PICKUP', total: '100.00', currencyCode: 'EGP', whatsappNumber,
+  }) as never;
+
+  it('signs a message for the Restaurant number that the live connection verifies (existing tracking unchanged)', async () => {
+    const proof = await subject().prepare(restaurantId, branchId, quote('+201000000000'), 'Order');
+    expect(proof?.message).toContain('Wayta-Ref:');
+  });
+
+  it('does not sign a message for a Branch-specific number, even with a verified Restaurant connection', async () => {
+    const proof = await subject().prepare(restaurantId, branchId, quote('+201111111111'), 'Order');
+    expect(proof).toBeNull();
+  });
+});

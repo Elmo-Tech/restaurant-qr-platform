@@ -1,6 +1,16 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, IsTimeZone } from 'class-validator';
+import {
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsTimeZone,
+  MaxLength,
+} from 'class-validator';
 import { NameTranslationDto, NameTranslationsProperty } from '../../common/name-translations';
+import {
+  ConfirmedWhatsappDestinationDto,
+  ConfirmedWhatsappDestinationProperty,
+} from './confirmed-whatsapp-destination.dto';
 
 /** Trims a string value; leaves non-string values untouched for @IsString() to reject. */
 function trim(value: unknown): unknown {
@@ -52,4 +62,23 @@ export class CreateBranchDto {
   @IsOptional()
   @IsString()
   address?: string | null;
+
+  /**
+   * Optional Branch-specific WhatsApp order number. Omitted = unchanged; an empty string or explicit
+   * `null` clears it (the Branch falls back to the Restaurant number). Normalized and validated by
+   * `BranchesService` with the same international-number rules as the Restaurant WhatsApp contact.
+   */
+  @Transform(({ value }) => trimToNull(value))
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  whatsappNumber?: string | null;
+
+  /**
+   * Explicit confirmation of the exact current -> next effective destination pair (DEC-078). A changing
+   * save without a matching pair is answered `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED` with the
+   * authoritative pair.
+   */
+  @ConfirmedWhatsappDestinationProperty()
+  confirmedWhatsappDestination?: ConfirmedWhatsappDestinationDto;
 }

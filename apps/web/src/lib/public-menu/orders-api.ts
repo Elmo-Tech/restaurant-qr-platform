@@ -37,6 +37,15 @@ export interface WhatsappOrderView {
   whatsappUrl: string;
   total: string;
   currencyCode: string;
+  /**
+   * Where the message goes and whether it can be receipt-verified. Informational only: the order is
+   * received only when the Guest sends the message in WhatsApp, never because this response exists.
+   */
+  routing?: {
+    source: 'BRANCH' | 'RESTAURANT';
+    tracking: 'VERIFIABLE' | 'NOT_VERIFIABLE';
+    trackingReason: 'DESTINATION_NOT_CONNECTED' | 'CONNECTION_NOT_VERIFIED' | null;
+  };
 }
 
 export type SubmitGuestOrderResult =
@@ -52,6 +61,8 @@ export type SubmitGuestOrderResult =
   | { outcome: 'whatsappUnavailable' }
   /** DEC-042: WhatsApp ordering is on, so the app takes no Pickup / Delivery order (409 ORDER_VIA_WHATSAPP_ONLY). */
   | { outcome: 'whatsappOnly' }
+  /** The selected Branch has no usable WhatsApp number to receive the order (409 WHATSAPP_DESTINATION_UNAVAILABLE). Nothing was sent. */
+  | { outcome: 'whatsappDestinationUnavailable' }
   /** DEC-042: the Branch is closed right now (409 BRANCH_CLOSED). Nothing was created. */
   | { outcome: 'branchClosed' }
   /** Table Sessions: staff closed ordering for this table (409 TABLE_ORDERING_UNAVAILABLE). Nothing was created. */
@@ -237,6 +248,9 @@ async function sendOrder(
       }
       if (error.code === 'WHATSAPP_ORDERING_UNAVAILABLE') {
         return { outcome: 'whatsappUnavailable' };
+      }
+      if (error.code === 'WHATSAPP_DESTINATION_UNAVAILABLE') {
+        return { outcome: 'whatsappDestinationUnavailable' };
       }
       if (error.code === 'PICKUP_UNAVAILABLE') {
         return { outcome: 'pickupUnavailable' };

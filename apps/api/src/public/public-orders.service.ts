@@ -8,6 +8,11 @@ import { resolveLocalizedName } from '../common/name-translations';
 import { isClosedNow } from '../branches/branch-hours';
 import { PrismaService } from '../database/prisma.service';
 import { effectiveOrdering } from '../entitlements/effective-ordering';
+import {
+  isTrackableDestination,
+  resolveWhatsappDestination,
+  type WhatsappRouteSource,
+} from '../restaurants/whatsapp-destination';
 import { EntitlementsService } from '../entitlements/entitlements.service';
 import { Prisma } from '../generated/prisma/client';
 import type { OrderStatus, OrderType } from '../generated/prisma/client';
@@ -147,8 +152,15 @@ export interface OrderQuote {
   restaurantId: string;
   branchId: string;
   restaurantName: string;
-  /** The Restaurant's WhatsApp number the message goes to (international, as stored). */
+  /**
+   * The number the message goes to: the selected Branch's own WhatsApp number when it has one,
+   * otherwise the Restaurant's (resolved on the Backend from the authoritative Branch row).
+   */
   whatsappNumber: string;
+  /** Which of the two `whatsappNumber` is. Routing only; it says nothing about receipt tracking. */
+  whatsappRoute: WhatsappRouteSource;
+  /** The number is the Restaurant's own, the only one its WhatsApp connection can verify receipts for. */
+  whatsappTrackable: boolean;
   defaultLocale: string;
   currencyCode: string;
   orderType: OrderType;
@@ -253,6 +265,12 @@ export type CreateGuestOrderResult =
   | { outcome: 'whatsappUnavailable' }
   /** DEC-042: WhatsApp ordering is on, so the app takes no Pickup / Delivery order (they go to WhatsApp). */
   | { outcome: 'whatsappOnly' }
+  /** WhatsApp ordering is on but the selected Branch (or, failing that, the Restaurant) has no usable number. */
+  | {
+      outcome: 'whatsappDestinationUnavailable';
+      reason: 'MISSING' | 'INVALID';
+      source: WhatsappRouteSource;
+    }
   | { outcome: 'qrNotFound' }
   | { outcome: 'itemsUnavailable' }
   | { outcome: 'duplicateItems' }
@@ -570,6 +588,30 @@ function allocationsByLine(snapshot: OrderPricingSnapshot) {
 class QuotedSignal extends Error {
   constructor(readonly quote: OrderQuote) {
     super('QUOTED');
+  }
+}
+
+/** Thrown inside the WhatsApp dry run when the selected Branch is no longer ACTIVE (it changed after eligibility). */
+class BranchNoLongerAvailableError extends Error {
+  constructor() {
+    super('BRANCH_NO_LONGER_AVAILABLE');
+  }
+}
+
+/** Thrown inside the WhatsApp dry run when WhatsApp ordering was switched off after the first check. */
+class WhatsappNoLongerEnabledError extends Error {
+  constructor() {
+    super('WHATSAPP_NO_LONGER_ENABLED');
+  }
+}
+
+/** Thrown inside the WhatsApp dry run when no usable destination exists for the selected Branch. */
+class WhatsappDestinationUnavailableError extends Error {
+  constructor(
+    readonly reason: 'MISSING' | 'INVALID',
+    readonly source: WhatsappRouteSource,
+  ) {
+    super('WHATSAPP_DESTINATION_UNAVAILABLE');
   }
 }
 
@@ -1043,10 +1085,16 @@ export class PublicOrdersService {
           }
 
           if (submission.dryRun) {
+            // The destination is resolved HERE, on the Backend, from the authoritative rows read
+            // inside this transaction -- never from the client, the cached QR row or the menu:
+            //  - the Branch must still be ACTIVE and belong to THIS QR's Restaurant (a Branch
+            //    deactivated since the eligibility check above never receives an order);
+            //  - the Restaurant must still have WhatsApp ordering on.
             const branch = await tx.branch.findFirst({
-              where: { id: branchId, restaurantId },
+              where: { id: branchId, restaurantId, status: 'ACTIVE' },
               select: {
                 name: true,
+                whatsappNumber: true,
                 translations: {
                   where: { locale: defaultLocale },
                   select: { name: true },
@@ -1054,16 +1102,36 @@ export class PublicOrdersService {
                 },
               },
             });
+            if (!branch) throw new BranchNoLongerAvailableError();
+            const restaurantNow = await tx.restaurant.findUnique({
+              where: { id: restaurantId },
+              select: { whatsappOrderingEnabled: true, whatsappNumber: true },
+            });
+            if (!restaurantNow?.whatsappOrderingEnabled) {
+              throw new WhatsappNoLongerEnabledError();
+            }
+            const destination = resolveWhatsappDestination({
+              branchNumber: branch.whatsappNumber,
+              restaurantNumber: restaurantNow.whatsappNumber,
+            });
+            if (!destination.ok) {
+              throw new WhatsappDestinationUnavailableError(destination.reason, destination.source);
+            }
             const allocations = allocationsByLine(snapshot);
             const quote: OrderQuote = {
               restaurantId,
               branchId,
               restaurantName: qr.restaurant.name,
-              whatsappNumber: qr.restaurant.whatsappNumber ?? '',
+              whatsappNumber: destination.number,
+              whatsappRoute: destination.source,
+              whatsappTrackable: isTrackableDestination(
+                destination.number,
+                restaurantNow.whatsappNumber,
+              ),
               defaultLocale,
               currencyCode,
               orderType,
-              branchName: branch?.translations[0]?.name ?? branch?.name ?? '',
+              branchName: branch.translations[0]?.name ?? branch.name,
               deliveryZoneName: deliveryZoneNameSnapshot,
               items: itemsData.map((line, index) => ({
                 kind:
@@ -1178,6 +1246,19 @@ export class PublicOrdersService {
     } catch (error) {
       if (error instanceof QuotedSignal) {
         return { outcome: 'quoted', quote: error.quote };
+      }
+      if (error instanceof WhatsappDestinationUnavailableError) {
+        return {
+          outcome: 'whatsappDestinationUnavailable',
+          reason: error.reason,
+          source: error.source,
+        };
+      }
+      if (error instanceof BranchNoLongerAvailableError) {
+        return { outcome: 'branchInvalid' };
+      }
+      if (error instanceof WhatsappNoLongerEnabledError) {
+        return { outcome: 'whatsappUnavailable' };
       }
       if (error instanceof ItemsUnavailableError) {
         return { outcome: 'itemsUnavailable' };

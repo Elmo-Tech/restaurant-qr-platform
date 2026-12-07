@@ -105,6 +105,7 @@ export interface PublicMenuCopy {
   whatsappCopied: string;
   whatsappMessageLabel: string;
   whatsappUnavailable: string;
+  whatsappDestinationUnavailable: string;
   whatsappOnlyError: string;
   /** Order tracking (DEC-042). */
   trackOrder: string;
@@ -417,6 +418,7 @@ const EN_COPY: PublicMenuCopy = {
   whatsappCopied: 'Message copied',
   whatsappMessageLabel: 'Your order message',
   whatsappUnavailable: 'Ordering on WhatsApp is not available right now.',
+  whatsappDestinationUnavailable: 'This branch cannot receive WhatsApp orders right now. Nothing was sent. Please choose another branch or try again later.',
   whatsappOnlyError: 'This restaurant now takes orders on WhatsApp. The page was refreshed: send your order again.',
   trackOrder: 'Track order',
   trackTitle: 'Track your order',
@@ -758,6 +760,7 @@ const AR_COPY: PublicMenuCopy = {
   whatsappCopied: 'تم نسخ الرسالة',
   whatsappMessageLabel: 'رسالة طلبك',
   whatsappUnavailable: 'الطلب عبر واتساب غير متاح الآن.',
+  whatsappDestinationUnavailable: 'هذا الفرع لا يستطيع استقبال طلبات واتساب الآن. لم يتم إرسال شيء. اختر فرعًا آخر أو حاول لاحقًا.',
   whatsappOnlyError: 'هذا المطعم يستقبل الطلبات الآن على واتساب. تم تحديث الصفحة: أرسل طلبك مرة أخرى.',
   trackOrder: 'تتبع الطلب',
   trackTitle: 'تتبع طلبك',

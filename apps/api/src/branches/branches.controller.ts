@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -29,6 +31,42 @@ import type {
 } from './branches.service';
 import { CreateBranchDto } from './dto/create-branch.dto';
 import { UpdateBranchDto } from './dto/update-branch.dto';
+
+/** Same envelope as a DTO failure (API_CONVENTIONS.md #34): VALIDATION_ERROR plus one code per field. */
+const INVALID_WHATSAPP_NUMBER_RESPONSE = {
+  error: {
+    code: 'VALIDATION_ERROR',
+    message: 'The request contains invalid data.',
+    details: { fields: [{ field: 'whatsappNumber', code: 'INVALID_PHONE' }] },
+  },
+};
+
+/**
+ * DEC-078: only a Membership with Restaurant-wide Branch scope may choose where a Branch's WhatsApp orders go.
+ * Same generic denial contract as `AllBranchesRequiredGuard`; a Branch-scoped manager keeps every other
+ * Branch field.
+ */
+const WHATSAPP_ALL_BRANCHES_REQUIRED_RESPONSE = {
+  error: {
+    code: 'PERMISSION_DENIED',
+    message: 'You do not have permission to perform this action.',
+    details: { field: 'whatsappNumber' },
+  },
+};
+
+function whatsappDestinationConfirmationResponse(
+  current: string | null,
+  next: string | null,
+) {
+  return {
+    error: {
+      code: 'WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED',
+      message:
+        'Confirm that orders from this branch should go to a different WhatsApp number.',
+      details: { currentNumber: current, nextNumber: next },
+    },
+  };
+}
 
 const DEFAULT_NAME_REQUIRED_RESPONSE = {
   error: {
@@ -124,9 +162,19 @@ export class BranchesController {
       timezone: dto.timezone,
       phone: dto.phone ?? null,
       address: dto.address ?? null,
+      whatsappNumber: dto.whatsappNumber ?? null,
+      confirmedWhatsappDestination: dto.confirmedWhatsappDestination,
     });
     if (result.outcome === 'defaultNameRequired') {
       throw new BadRequestException(DEFAULT_NAME_REQUIRED_RESPONSE);
+    }
+    if (result.outcome === 'invalidWhatsappNumber') {
+      throw new BadRequestException(INVALID_WHATSAPP_NUMBER_RESPONSE);
+    }
+    if (result.outcome === 'destinationConfirmationRequired') {
+      throw new ConflictException(
+        whatsappDestinationConfirmationResponse(result.current, result.next),
+      );
     }
 
     return { data: result.data };
@@ -238,6 +286,16 @@ export class BranchesController {
     @Body() dto: UpdateBranchDto,
     @Req() request: BranchAuthorizedRequest,
   ): Promise<UpdateBranchResponseBody> {
+    // DEC-078: choosing a Branch's WhatsApp destination is Restaurant-wide authority. Any present
+    // `whatsappNumber` (even the current value) from a Branch-scoped Membership is refused before any
+    // work; every other field of this route stays available to it.
+    if (
+      (dto.whatsappNumber !== undefined ||
+        dto.confirmedWhatsappDestination !== undefined) &&
+      request.restaurantAccess.allBranches !== true
+    ) {
+      throw new ForbiddenException(WHATSAPP_ALL_BRANCHES_REQUIRED_RESPONSE);
+    }
     const result = await this.branchesService.updateBranch({
       restaurantId: request.restaurantAccess.restaurantId,
       branchId: request.branchAccess.branchId,
@@ -246,9 +304,19 @@ export class BranchesController {
       timezone: dto.timezone,
       phone: dto.phone,
       address: dto.address,
+      whatsappNumber: dto.whatsappNumber,
+      confirmedWhatsappDestination: dto.confirmedWhatsappDestination,
     });
     if (result.outcome === 'defaultNameRequired') {
       throw new BadRequestException(DEFAULT_NAME_REQUIRED_RESPONSE);
+    }
+    if (result.outcome === 'invalidWhatsappNumber') {
+      throw new BadRequestException(INVALID_WHATSAPP_NUMBER_RESPONSE);
+    }
+    if (result.outcome === 'destinationConfirmationRequired') {
+      throw new ConflictException(
+        whatsappDestinationConfirmationResponse(result.current, result.next),
+      );
     }
 
     return { data: result.data };

@@ -3,6 +3,7 @@ import { getAuthSessionState } from '../../../../../../lib/auth/session';
 import { getStaffI18n } from '../../../../../../lib/i18n/server';
 import {
   canCreateBranch,
+  canEditBranchWhatsapp,
   canManageBranches,
   canViewBranches,
 } from '../../../../../../lib/branches/capabilities';
@@ -68,6 +69,7 @@ export default async function BranchesSettingsPage({ params }: BranchesSettingsP
       canManage={canManageBranches(membership)}
       canCreate={canCreateBranch(membership)}
       canViewDelivery={canViewRestaurantSettings(membership)}
+      canEditWhatsapp={canEditBranchWhatsapp(membership)}
     />
   );
 }
