@@ -8,7 +8,7 @@ module.exports = async function warmUp() {
   const stub = createStub();
   await stub.listen(Number(process.env.K2_API_PORT));
   try {
-    for (const suffix of ['/menu', '/menu/products/new', `/menu/products/${pid(1)}`]) {
+    for (const suffix of ['/menu', '/menu/products/new', `/menu/products/${pid(1)}`, '/menu/import']) {
       const started = Date.now();
       const response = await fetch(`${process.env.K2_WEB_ORIGIN}/staff/restaurants/${RESTAURANT_ID}${suffix}`, {
         signal: AbortSignal.timeout(600_000), redirect: 'manual',

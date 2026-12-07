@@ -37,6 +37,13 @@ import { TranslationFields } from '../../../../../../components/menu/Translation
 import { ImageField } from '../../../../../../components/menu/ImageField';
 import { useImageSuggestions } from '../../../../../../lib/menu/use-image-suggestions';
 import { assignFoodImage } from '../../../../../../lib/menu/food-image-api';
+import {
+  isUnresolvedFor,
+  preflightUnresolvedAssignment,
+  reconcileImageAssignment,
+  unresolvedAfter,
+  type UnresolvedAssignment,
+} from '../../../../../../lib/menu/image-assign-recovery';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
 import { validateImageFile } from '../../../../../../lib/menu/image-validation';
 import { ModifiersSection } from './ModifiersSection';
@@ -169,6 +176,8 @@ export function ProductEditor({
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Synchronous submit lock: `isSubmitting` is state and lags one render behind a fast double click / Enter + click.
   const submitLockRef = useRef(false);
+  // Phase 6A-8: an image assignment whose outcome could not be read; the next Save reads before it sends anything.
+  const unresolvedAssignRef = useRef<UnresolvedAssignment | null>(null);
   // Late-response protection: a save only applies its result while this page instance is mounted and no newer load
   // has replaced the snapshot it started from.
   const mountedRef = useRef(true);
@@ -793,19 +802,84 @@ export function ProductEditor({
       const confirmedImageAssetPath = updated ? updated.primaryImageAssetPath : (product?.primaryImageAssetPath ?? null);
       let finalImageAssetPath = confirmedImageAssetPath;
       let imageAssignmentFailed = false;
+      let imageAssignmentNotice: 'menu.image.uncertain' | 'menu.image.conflict' | 'menu.image.savedWithoutSuggested' =
+        'menu.image.savedWithoutSuggested';
       if (suggestions.pending) {
-        try {
-          const image = await assignFoodImage(
-            restaurantId, 'PRODUCT', productId, suggestions.pending, confirmedImageAssetPath,
-          );
-          finalImageAssetPath = image.assetPath;
-          if (isCurrent()) setImageError(null);
-        } catch (error) {
-          if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
-          imageAssignmentFailed = true;
-          if (isCurrent()) setImageError(describeError(error));
+        const chosen = suggestions.pending;
+        const readServerAssetPath = async () => {
+          const rows = await menuApi.listProducts(restaurantId, updated?.categoryId ?? product?.categoryId);
+          const row = rows.find((candidate) => candidate.id === productId);
+          if (!row) throw new Error('product not in the answer');
+          return row.primaryImageAssetPath;
+        };
+        let expectedAssetPath = confirmedImageAssetPath;
+        let assignmentSettled = false;
+
+        // Phase 6A-8 (stabilization): an earlier attempt of this same choice whose outcome could not be read is
+        // resolved by an authoritative read BEFORE any assignment is sent -- it may already be applied.
+        const unresolved = unresolvedAssignRef.current;
+        if (isUnresolvedFor(unresolved, productId, chosen.assetPath)) {
+          const check = await preflightUnresolvedAssignment({ unresolved, readServerAssetPath });
+          if (check.outcome === 'applied') {
+            unresolvedAssignRef.current = null;
+            finalImageAssetPath = check.assetPath;
+            if (isCurrent()) { setImageError(null); suggestions.reset(); }
+            assignmentSettled = true;
+          } else if (check.outcome === 'unreadable') {
+            // Still unknown: keep the choice and the unresolved state; nothing is written.
+            imageAssignmentFailed = true;
+            imageAssignmentNotice = 'menu.image.uncertain';
+            if (isCurrent()) setImageError(t('menu.image.uncertain'));
+            assignmentSettled = true;
+          } else if (check.outcome === 'conflict') {
+            // A different image is confirmed. Its path becomes the precondition of the next, deliberate Save.
+            unresolvedAssignRef.current = null;
+            finalImageAssetPath = check.serverAssetPath;
+            imageAssignmentFailed = true;
+            imageAssignmentNotice = 'menu.image.conflict';
+            if (isCurrent()) setImageError(t('menu.image.conflict'));
+            assignmentSettled = true;
+          } else {
+            unresolvedAssignRef.current = null;
+            expectedAssetPath = check.expectedAssetPath;
+          }
+        } else if (unresolved !== null) {
+          unresolvedAssignRef.current = null; // another target or another choice: the old state does not apply
         }
-        if (isCurrent()) suggestions.reset();
+
+        if (!assignmentSettled) {
+          try {
+            const image = await assignFoodImage(restaurantId, 'PRODUCT', productId, chosen, expectedAssetPath);
+            finalImageAssetPath = image.assetPath;
+            if (isCurrent()) setImageError(null);
+            if (isCurrent()) suggestions.reset();
+          } catch (error) {
+            if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
+            // Phase 6A-8: a failed assignment never drops the choice. The Backend's own image path settles whether it
+            // did happen after all (a lost answer); otherwise the choice stays selected, Save retries only the image
+            // (the fields above are already the new baseline) and the path the Backend holds becomes its precondition.
+            // An answer that cannot be read leaves the assignment unresolved, to be read first by the next Save.
+            const recovery = await reconcileImageAssignment({
+              failure: error,
+              chosenAssetPath: chosen.assetPath,
+              readServerAssetPath,
+            });
+            unresolvedAssignRef.current = unresolvedAfter(recovery, {
+              targetId: productId, chosenAssetPath: chosen.assetPath, expectedAssetPath,
+            });
+            if (recovery.outcome === 'applied') {
+              finalImageAssetPath = recovery.assetPath;
+              if (isCurrent()) { setImageError(null); suggestions.reset(); }
+            } else {
+              imageAssignmentFailed = true;
+              if (recovery.uncertain) imageAssignmentNotice = 'menu.image.uncertain';
+              if (recovery.serverAssetPath !== undefined) finalImageAssetPath = recovery.serverAssetPath;
+              if (isCurrent()) setImageError(recovery.uncertain ? t('menu.image.uncertain') : describeError(error));
+            }
+          }
+        }
+      } else {
+        unresolvedAssignRef.current = null; // the choice is gone (cancelled): nothing is unresolved any more
       }
 
       // 3. Late response: the user left, or a reload replaced the snapshot this save started from.
@@ -841,7 +915,7 @@ export function ProductEditor({
         availabilityWarning
           ? t('product.availabilityFailed', { reason: availabilityWarning })
           : imageAssignmentFailed
-            ? t('menu.image.savedWithoutSuggested')
+            ? t(imageAssignmentNotice)
             : reconciled.availabilityChangedElsewhere
               ? t('product.savedAvailabilityElsewhere', {
                   state: reconciled.baseline.availability === 'SOLD_OUT' ? t('menu.badge.soldOut') : t('menu.badge.available'),

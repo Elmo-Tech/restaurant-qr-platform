@@ -135,6 +135,30 @@ export const menuImportMessages = defineMessages({
     'import.approve.viewMenu': 'View the menu',
     'import.approve.another': 'Import another file',
 
+    // Phase 6A-8: recovery after a failed or uncertain approval, and while a reading is being followed.
+    'import.error.alreadyApproved': 'This import was already added to your menu. Open the menu to see the items.',
+    'import.error.notReady': 'This import is no longer waiting for review, so nothing more can be added from it.',
+    'import.approve.alreadyDone': 'This import was added to your menu. Open the menu to see the items.',
+    'import.recovery.title': "We couldn't confirm that the import was added",
+    'import.recovery.body':
+      'Your draft and image choices are kept. Check the status first, so nothing is added twice.',
+    'import.recovery.refresh': 'Refresh status',
+    'import.recovery.refreshing': 'Checking…',
+    'import.recovery.retry': 'Try adding again',
+    'import.recovery.statusFailed': "We couldn't check the status. Check your connection and try again.",
+    'import.recovery.stillReady': 'The import was not added. Your draft and image choices are kept, and you can try again.',
+    'import.recovery.closed.title': 'This import can no longer be added',
+    'import.recovery.closed.DISCARDED': 'The draft was discarded, so nothing was added to your menu.',
+    'import.recovery.closed.default': 'This import is no longer waiting for review. Nothing more can be added from it.',
+    'import.recovery.back': 'Back to menu',
+    'import.poll.paused.title': 'We lost touch with the import',
+    'import.poll.paused.failures':
+      "We couldn't check the progress. The reading continues on its own and nothing is lost.",
+    'import.poll.paused.timeout':
+      'This is taking longer than expected. The reading may still finish. Check again, or come back later.',
+    'import.poll.check': 'Check again',
+    'import.poll.checking': 'Checking…',
+
     'import.discard': 'Discard draft',
     'import.discard.title': 'Discard this draft?',
     'import.discard.body': 'The draft and your edits are deleted. Nothing was added to your menu.',
@@ -293,6 +317,29 @@ export const menuImportMessages = defineMessages({
     'import.approve.doneCategories.other': 'أُنشئ {count} قسم جديد.',
     'import.approve.viewMenu': 'عرض المنيو',
     'import.approve.another': 'استيراد ملف آخر',
+
+    'import.error.alreadyApproved': 'تمت إضافة هذا الاستيراد إلى المنيو بالفعل. افتح المنيو لرؤية الأصناف.',
+    'import.error.notReady': 'لم يعد هذا الاستيراد في انتظار المراجعة، لذا لا يمكن إضافة المزيد منه.',
+    'import.approve.alreadyDone': 'تمت إضافة هذا الاستيراد إلى المنيو. افتح المنيو لرؤية الأصناف.',
+    'import.recovery.title': 'تعذّر التأكد من إضافة الاستيراد',
+    'import.recovery.body':
+      'مسودتك واختيارات الصور محفوظة. تحقق من الحالة أولًا حتى لا تُضاف الأصناف مرتين.',
+    'import.recovery.refresh': 'تحديث الحالة',
+    'import.recovery.refreshing': 'جارٍ التحقق…',
+    'import.recovery.retry': 'حاول الإضافة مرة أخرى',
+    'import.recovery.statusFailed': 'تعذّر التحقق من الحالة. تأكد من الاتصال وحاول مرة أخرى.',
+    'import.recovery.stillReady': 'لم تتم إضافة الاستيراد. مسودتك واختيارات الصور محفوظة ويمكنك المحاولة مرة أخرى.',
+    'import.recovery.closed.title': 'لم يعد بالإمكان إضافة هذا الاستيراد',
+    'import.recovery.closed.DISCARDED': 'تم تجاهل المسودة، لذلك لم يُضف أي شيء إلى المنيو.',
+    'import.recovery.closed.default': 'لم يعد هذا الاستيراد في انتظار المراجعة. لا يمكن إضافة المزيد منه.',
+    'import.recovery.back': 'العودة إلى المنيو',
+    'import.poll.paused.title': 'انقطع الاتصال بالاستيراد',
+    'import.poll.paused.failures':
+      'تعذّرت متابعة التقدّم. القراءة تستمر من تلقاء نفسها ولم يضِع شيء.',
+    'import.poll.paused.timeout':
+      'يستغرق هذا وقتًا أطول من المتوقع. قد تنتهي القراءة بعد قليل. تحقق مرة أخرى أو عُد لاحقًا.',
+    'import.poll.check': 'تحقق مرة أخرى',
+    'import.poll.checking': 'جارٍ التحقق…',
 
     'import.discard': 'تجاهل المسودة',
     'import.discard.title': 'تجاهل هذه المسودة؟',

@@ -6,6 +6,8 @@ import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as importApi from '../../../../../../lib/menu-import/api';
 import { menuImportErrorKey } from '../../../../../../lib/menu-import/access';
+import { startJobPoller, type PollPauseReason } from '../../../../../../lib/menu-import/job-poller';
+import { ApiError } from '../../../../../../lib/api/errors';
 import {
   addToSelection,
   formatFileSize,
@@ -36,14 +38,14 @@ import { AiPromptHelp } from './AiPromptHelp';
 import { ImportReview } from './ImportReview';
 import { MenuReadingAnimation } from './MenuReadingAnimation';
 
-const POLL_INTERVAL_MS = 3_000;
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls';
 
 type Stage =
   | { kind: 'loading' }
   | { kind: 'upload' }
   | { kind: 'job'; job: ImportJob }
-  | { kind: 'done'; result: ApproveResult };
+  /** `result` is `null` when the approval was confirmed from the job's status and its counts are not known. */
+  | { kind: 'done'; result: ApproveResult | null };
 
 export function MenuImportWorkspace({
   restaurantId,
@@ -98,20 +100,36 @@ export function MenuImportWorkspace({
     };
   }, [restaurantId, fail]);
 
-  // While a job is being read, ask for its status until it settles.
+  // While a job is being read, follow its status until it settles: one request at a time, backing off after failures,
+  // bounded, and stopped on navigation or a settled job (Phase 6A-8). `pollNonce` restarts it after an explicit check.
   const processingId = stage.kind === 'job' && stage.job.status === 'PROCESSING' ? stage.job.publicId : null;
+  const [pollNonce, setPollNonce] = useState(0);
+  const [pollPause, setPollPause] = useState<{ key: string; reason: PollPauseReason } | null>(null);
+  const pollKey = `${processingId}:${pollNonce}`;
   useEffect(() => {
     if (!processingId) return;
-    const timer = window.setInterval(() => {
-      importApi
-        .getImport(restaurantId, processingId)
-        .then((job) => {
-          if (job.status !== 'PROCESSING') setStage({ kind: 'job', job });
-        })
-        .catch(fail);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [restaurantId, processingId, fail]);
+    const key = `${processingId}:${pollNonce}`;
+    const poller = startJobPoller<ImportJob>({
+      read: (signal) => importApi.getImport(restaurantId, processingId, signal),
+      isSettled: (job) => job.status !== 'PROCESSING',
+      onSettled: (job) => setStage({ kind: 'job', job }),
+      // A 401 sends the user to sign in; a missing or forbidden job will not appear by asking again.
+      isFatal: (caught) => caught instanceof ApiError && (caught.status === 401 || (caught.status >= 400 && caught.status < 500 && caught.status !== 408 && caught.status !== 429)),
+      onPause: (reason, caught) => {
+        if (isUnauthenticatedError(caught)) { redirectToLogin(); return; }
+        if (caught) { const text = menuImportErrorKey(caught); setError(text ? t(text) : describeError(caught)); }
+        setPollPause({ key, reason });
+      },
+      immediate: pollNonce > 0,
+    });
+    return () => poller.stop();
+  }, [restaurantId, processingId, pollNonce, t]);
+  const pausedReason = pollPause?.key === pollKey ? pollPause.reason : null;
+
+  function checkAgain() {
+    setError(null);
+    setPollNonce((value) => value + 1);
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -234,7 +252,7 @@ export function MenuImportWorkspace({
                       {t('import.upload.selected', { count: files.length, max: MAX_IMPORT_FILES })}
                     </p>
                     {files.length > 1 ? (
-                      <Button type="button" variant="ghost" size="sm" onClick={clearFiles}>
+                      <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={clearFiles}>
                         {t('import.upload.clear')}
                       </Button>
                     ) : null}
@@ -243,7 +261,7 @@ export function MenuImportWorkspace({
                     {files.map((file, index) => (
                       <li
                         key={`${file.name}|${file.size}|${file.lastModified}`}
-                        className="flex items-center justify-between gap-3 px-3 py-2"
+                        className="flex items-center justify-between gap-3 px-3 py-1"
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm text-foreground" dir="auto">
@@ -257,6 +275,7 @@ export function MenuImportWorkspace({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          className="min-h-11"
                           onClick={() => removeFile(index)}
                           aria-label={t('import.upload.removeNamed', { name: file.name })}
                         >
@@ -312,6 +331,24 @@ export function MenuImportWorkspace({
               {t('import.processing.file', { name: stage.job.sourceFileName })}
             </p>
           </div>
+          {pausedReason ? (
+            <div data-poll-paused className="mt-2 flex flex-col items-stretch gap-3 border-t border-border pt-4">
+              <Alert variant="warning">
+                <span className="block font-medium">{t('import.poll.paused.title')}</span>
+                <span className="block">
+                  {t(pausedReason === 'timeout' ? 'import.poll.paused.timeout' : 'import.poll.paused.failures')}
+                </span>
+              </Alert>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Button type="button" className="min-h-11 sm:flex-1" onClick={checkAgain}>
+                  {t('import.poll.check')}
+                </Button>
+                <Button asChild variant="secondary" className="min-h-11 sm:flex-1">
+                  <Link href={menuHref}>{t('import.recovery.back')}</Link>
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </Card>
       ) : null}
 
@@ -336,8 +373,10 @@ export function MenuImportWorkspace({
           restaurantId={restaurantId}
           publicId={stage.job.publicId}
           currencyCode={currencyCode}
+          menuHref={menuHref}
           onApproved={(result) => setStage({ kind: 'done', result })}
           onDiscarded={backToUpload}
+          onBack={backToUpload}
         />
       ) : null}
 
@@ -349,10 +388,16 @@ export function MenuImportWorkspace({
         <Card>
           <div className="flex flex-col items-start gap-3">
             <Alert variant="success" className="w-full">
-              {tp('import.approve.done', stage.result.productsCreated)}
-              {stage.result.categoriesCreated > 0
-                ? ` ${tp('import.approve.doneCategories', stage.result.categoriesCreated)}`
-                : ''}
+              {stage.result ? (
+                <>
+                  {tp('import.approve.done', stage.result.productsCreated)}
+                  {stage.result.categoriesCreated > 0
+                    ? ` ${tp('import.approve.doneCategories', stage.result.categoriesCreated)}`
+                    : ''}
+                </>
+              ) : (
+                t('import.approve.alreadyDone')
+              )}
             </Alert>
             <div className="flex flex-wrap gap-2">
               <Button asChild>

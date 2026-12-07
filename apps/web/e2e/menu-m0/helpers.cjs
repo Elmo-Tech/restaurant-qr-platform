@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
-const { createStub, pid, ID, RESTAURANT_ID } = require('./stub-api.cjs');
+const { createStub, seedImport, pid, ID, RESTAURANT_ID } = require('./stub-api.cjs');
 
 /* ---------------------------------------------------------------- copy */
 
@@ -45,6 +45,7 @@ function msg(locale, key, params = {}) {
 const PAGE = `/staff/restaurants/${RESTAURANT_ID}/menu`;
 const NEW_PRODUCT = `${PAGE}/products/new`;
 const EDIT = (productId) => `${PAGE}/products/${productId}`;
+const IMPORT = `${PAGE}/import`;
 
 let stub = null;
 /** The running stub of the current test (set by `start`). */
@@ -88,6 +89,24 @@ async function openNew(page, context, { query = '', wait = true, ...options } = 
   return stub;
 }
 
+/**
+ * The Menu Import workspace (Phase 6A-8) with one seeded job (`importOptions`, see `seedImport`; `status: null` seeds none).
+ * Waits for the review's sticky footer when the job is waiting for review, for the processing card when it is being read.
+ */
+async function openImport(page, context, { importOptions = {}, wait = 'review', before, prepare, ...options } = {}) {
+  await start(context, {
+    permissions: ['menu.view', 'menu.manage'],
+    restaurant: { features: { MENU_IMPORT: true } },
+    ...options,
+    before: (s) => { if (importOptions.status !== null) seedImport(s, importOptions); before?.(s); },
+  });
+  if (prepare) await prepare(page);
+  await page.goto(IMPORT);
+  await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' });
+  if (wait === 'review') await page.locator('#import-footer').waitFor();
+  return stub;
+}
+
 /* ---------------------------------------------------------------- selectors */
 
 /** Every product row of the list (the real `<li data-product-row>`; a read-only member's row has a static indicator, not a switch). */
@@ -121,7 +140,7 @@ const shot = async (page, name, options = {}) => {
 };
 
 module.exports = {
-  expect, msg, PAGE, NEW_PRODUCT, EDIT, ID, pid, RESTAURANT_ID, current, start, stopStub, openMenu, openEditor, openNew,
+  expect, msg, PAGE, NEW_PRODUCT, EDIT, IMPORT, ID, pid, RESTAURANT_ID, current, start, stopStub, openMenu, openEditor, openNew, openImport,
   rows, row, rowNames, availabilitySwitch, editLink, categoryButton, allProductsButton, searchBox, statusFilter,
   availabilityFilter, saveButton, createButton, alerts, noOverflow, saved, shot,
 };
