@@ -5,6 +5,8 @@ interface StaffTopbarProps {
   restaurantName: string;
   restaurantLogoUrl: string | null;
   currentPageLabel: string;
+  /** An optional control at the inline-end of the bar (the help entry on phones). */
+  endSlot?: ReactNode;
 }
 
 /**
@@ -13,7 +15,7 @@ interface StaffTopbarProps {
  * belongs to the always-available bottom dock, not a hidden hamburger.
  */
 export function StaffTopbar({
-  breadcrumb, restaurantName, restaurantLogoUrl, currentPageLabel,
+  breadcrumb, restaurantName, restaurantLogoUrl, currentPageLabel, endSlot = null,
 }: StaffTopbarProps) {
   return (
     <header className="flex min-h-14 min-w-0 items-center justify-between gap-4 border-b border-border bg-card px-4 py-2.5 sm:px-6 lg:px-8 lg:py-3">
@@ -32,6 +34,7 @@ export function StaffTopbar({
         </div>
       </div>
       <div className="hidden min-w-0 lg:block">{breadcrumb}</div>
+      {endSlot}
     </header>
   );
 }

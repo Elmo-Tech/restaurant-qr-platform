@@ -11,6 +11,7 @@ import { sherbinyDesignMessages } from './sherbiny-design';
 import { makkbozDesignMessages } from './makkboz-design';
 import { meatLoversDesignMessages } from './meat-lovers-design';
 import { entitlementsMessages } from './entitlements';
+import { helpMessages } from './help';
 import { hoursMessages } from './hours';
 import { suggestionsMessages } from './suggestions';
 import { kitchenMessages } from './kitchen';
@@ -56,6 +57,7 @@ const en = {
   ...makkbozDesignMessages.en,
   ...meatLoversDesignMessages.en,
   ...entitlementsMessages.en,
+  ...helpMessages.en,
   ...hoursMessages.en,
   ...suggestionsMessages.en,
   ...kitchenMessages.en,
@@ -97,6 +99,7 @@ const ar = {
   ...makkbozDesignMessages.ar,
   ...meatLoversDesignMessages.ar,
   ...entitlementsMessages.ar,
+  ...helpMessages.ar,
   ...hoursMessages.ar,
   ...suggestionsMessages.ar,
   ...kitchenMessages.ar,

@@ -43,3 +43,22 @@ export function usesTableOrdering(membership: AuthContextMembership): boolean {
 export function offersPickupAndDelivery(membership: AuthContextMembership): boolean {
   return featureOn(membership, 'DASHBOARD_ORDERING') || featureOn(membership, 'WHATSAPP_ORDERING');
 }
+
+/** WhatsApp ordering (DEC-042): the Guest menu hands pickup and delivery orders to WhatsApp. A package feature. */
+export function usesWhatsappOrdering(membership: AuthContextMembership): boolean {
+  return featureOn(membership, 'WHATSAPP_ORDERING');
+}
+
+/** Receiving pickup and delivery orders in the dashboard (as opposed to WhatsApp). A package feature. */
+export function usesDashboardOrdering(membership: AuthContextMembership): boolean {
+  return featureOn(membership, 'DASHBOARD_ORDERING');
+}
+
+/**
+ * Whether the package leaves the Restaurant with a single Guest menu design (Classic is always allowed, DEC-051).
+ * Uses the Backend's own allowed list when present, else the `MENU_TEMPLATES` feature.
+ */
+export function hasSingleMenuDesign(membership: AuthContextMembership): boolean {
+  const allowed = membership.restaurant.allowedTemplates;
+  return allowed ? allowed.length <= 1 : !featureOn(membership, 'MENU_TEMPLATES');
+}
