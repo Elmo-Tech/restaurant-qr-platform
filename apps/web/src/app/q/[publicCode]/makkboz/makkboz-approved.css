@@ -93,6 +93,14 @@
 .makkboz-experience .m-chapter-photo img{width:100%;height:100%;object-fit:cover}
 .makkboz-experience .m-empty h3,.makkboz-experience .m-empty p{color:#fff6e2}
 
+/* A text-only card has no image area. Give its status badge and favorite their own row,
+   so neither can cover the dish name. Photo cards and compact list rows stay unchanged. */
+.makkboz-experience[data-m-view="cards"] .m-card:not(.has-photo) .m-card-media:has(> .m-card-tag){display:flex;align-items:center;justify-content:space-between;gap:8px;height:auto;padding:12px 14px 0}
+.makkboz-experience[data-m-view="cards"] .m-card:not(.has-photo) .m-card-media:has(> .m-card-tag) .m-fav{position:static;order:1;flex:none}
+.makkboz-experience[data-m-view="cards"] .m-card:not(.has-photo) .m-card-tag{position:static;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.makkboz-experience[data-m-view="cards"] .m-card:not(.has-photo) .m-card-media:has(> .m-card-tag)+.m-card-body{padding-top:6px}
+.makkboz-experience[data-m-view="cards"] .m-card:not(.has-photo) .m-card-media:has(> .m-card-tag)+.m-card-body :is(.m-card-title,.m-card-category){padding-inline-end:0}
+
 /* Compact product rows keep the existing choice, favorite and cart actions. */
 .makkboz-experience[data-m-view="list"] .m-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 40px;border-top:1px solid rgba(245,222,169,.23)}
 .makkboz-experience[data-m-view="list"] .m-card,.makkboz-experience[data-m-view="list"] .m-card.has-photo{display:flex;flex-direction:row;align-items:center;min-width:0;min-height:66px;border:0;border-bottom:1px solid rgba(245,222,169,.23);border-radius:0;background:transparent;box-shadow:none;overflow:visible}
