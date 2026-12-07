@@ -130,6 +130,13 @@ jobs:
           apps/web/src/lib/dashboard/d3-*.test.mjs
           apps/web/src/lib/staff/setup-d1-source.test.mjs
 
+      # F2: the Staff help assistant's pure rules (access flattening, destinations pinned to the sidebar contract,
+      # FAQ content invariants, deterministic search, permission / Branch scope / package aware answers) and its source contract.
+      - name: Staff help assistant rules and contract (F2, unit)
+        run: >-
+          node --experimental-strip-types --test
+          apps/web/src/lib/help/*.test.mjs
+
       - name: Tables session recovery and branch safety (T1)
         run: >-
           node --experimental-strip-types --test
@@ -471,6 +478,12 @@ jobs:
         env:
           K2_SKIP_BROWSER_INSTALL: '1'
           K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/dashboard-d3
+        run: bash apps/web/e2e/kitchen-k2/run.sh
+      - name: Staff help assistant (F2) browser regressions
+        if: ${{ !cancelled() }}
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+          K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/help-f2
         run: bash apps/web/e2e/kitchen-k2/run.sh
       - name: Keep the browser run logs, traces and RTL / LTR screenshots
         if: always()

@@ -15,6 +15,7 @@ import { canViewStaff } from '../../../../lib/staff/capabilities';
 import { resolveAssetUrl } from '../../../../lib/media/asset-url';
 import { Alert } from '../../../../components/ui/Alert';
 import { StaffShell } from '../../../../components/staff/StaffShell';
+import { buildHelpAccess } from '../../../../lib/help/access';
 import { getStaffI18n } from '../../../../lib/i18n/server';
 
 interface RestaurantWorkspaceLayoutProps {
@@ -87,6 +88,7 @@ export default async function RestaurantWorkspaceLayout({
       canViewRestaurantSettings={canViewRestaurantSettings(membership)}
       canViewSubscription={hasRestaurantManagePermission(membership)}
       demoExpiresAt={membership.restaurant.demoExpiresAt ?? null}
+      helpAccess={buildHelpAccess(membership)}
     >
       {children}
     </StaffShell>

@@ -12,6 +12,9 @@ import { useStaffI18n } from '../../lib/i18n/client';
 import { isMenuOwnedSettingsPath, resolveStaffSection } from '../../lib/staff/staff-sections';
 import { GuestMenuLinkProvider } from '../menu/GuestMenuLink';
 import { GuestMenuFab } from '../menu/GuestMenuFab';
+import { HelpAssistantProvider, HelpHeaderEntry } from '../help/HelpAssistant';
+import { hasStickyMobileActions } from '../../lib/help/page-context';
+import type { HelpAccess } from '../../lib/help/types';
 
 interface StaffShellProps {
   restaurantId: string;
@@ -30,6 +33,8 @@ interface StaffShellProps {
   canViewSubscription?: boolean;
   /** Set only for a temporary demo restaurant (DEC-060): when it ends. */
   demoExpiresAt?: string | null;
+  /** F2: what this Membership can do, for the help assistant's context-aware answers (`buildHelpAccess`). */
+  helpAccess: HelpAccess;
   children: ReactNode;
 }
 
@@ -57,6 +62,7 @@ export function StaffShell({
   canViewRestaurantSettings,
   canViewSubscription = false,
   demoExpiresAt = null,
+  helpAccess,
   children,
 }: StaffShellProps) {
   const pathname = usePathname();
@@ -130,6 +136,7 @@ export function StaffShell({
     // make the page scroll sideways. The content column itself is `min-w-0 flex-1`, so it can
     // only ever take the width left beside the sidebar.
     <GuestMenuLinkProvider restaurantId={restaurantId}>
+    <HelpAssistantProvider restaurantId={restaurantId} access={helpAccess}>
     <div className="flex min-h-screen w-full max-w-full overflow-x-clip bg-background">
       <RestaurantSidebar
         restaurantId={restaurantId}
@@ -159,6 +166,8 @@ export function StaffShell({
           restaurantLogoUrl={restaurantLogoUrl}
           currentPageLabel={breadcrumbItems[breadcrumbItems.length - 1].label}
           breadcrumb={<Breadcrumbs items={breadcrumbItems} />}
+          // Phones: pages with their own sticky action bar get the help entry here instead of the floating button.
+          endSlot={hasStickyMobileActions(pathname, base) ? <HelpHeaderEntry /> : null}
         />
         {/* UX-2 geometry fix: no `mx-auto` -- centering a capped max-width
             inside the space that already sits to the right of a persistent
@@ -188,6 +197,7 @@ export function StaffShell({
       </div>
       <GuestMenuFab restaurantId={restaurantId} />
     </div>
+    </HelpAssistantProvider>
     </GuestMenuLinkProvider>
   );
 }

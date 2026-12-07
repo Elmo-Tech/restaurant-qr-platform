@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import * as settingsApi from '../../../../../../lib/settings/api';
@@ -49,6 +50,7 @@ export function OrderingOptionsCard({
   canManage: boolean;
 }) {
   const { t } = useStaffI18n();
+  const router = useRouter();
   const [pickupEnabled, setPickupEnabled] = useState(initialPickupEnabled);
   const [deliveryEnabled, setDeliveryEnabled] = useState(initialDeliveryEnabled);
   const [tableOrderingEnabled, setTableOrderingEnabled] = useState(initialTableOrderingEnabled);
@@ -99,6 +101,8 @@ export function OrderingOptionsCard({
       setDeliveryEnabled(saved.deliveryEnabled);
       setTableOrderingEnabled(saved.tableOrderingEnabled);
       setWhatsappOrderingEnabled(saved.whatsappOrderingEnabled);
+      // Re-read the Membership the shell was built from (the help assistant describes these switches).
+      router.refresh();
     } catch (caught) {
       if (isUnauthenticatedError(caught)) {
         redirectToLogin();

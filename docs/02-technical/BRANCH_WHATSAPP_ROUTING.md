@@ -1,6 +1,9 @@
 # Branch-Level WhatsApp Routing With Restaurant Fallback
 
-**Status:** Implemented on the Draft PR #133 branch. Not merged, not deployed. The behavior below is recorded as
+**Status:** **Merged, not deployed** (F1). PR #133, merge commit `5a614b855a6431355a8ecf9b0be9f2269685f13a` (parents:
+`95a53729…` and the approved head `341238ae18d3676e35133b18034bdde03cd112bf`). The migration
+`20261207130000_branch_whatsapp_number` is merged; applying it to production, like any release, needs a backup and a
+separate, explicit approval. The behavior below is recorded as
 **DEC-078** in `PROJECT_DECISIONS.md` (owner-approved decisions). The multi-number connection design in section 7 is
 **deferred to the Customer Management work** and is not approved for implementation.
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as settingsApi from '../../../../../../lib/settings/api';
@@ -60,6 +61,7 @@ export function ContactCard({
 }) {
   const { t } = useStaffI18n();
   const formRef = useRef<HTMLFormElement>(null);
+  const router = useRouter();
   const [feedback, setFeedback] = useState<{ variant: StaffFeedbackVariant; message: string } | null>(null);
   const [saved, setSaved] = useState<Record<ContactField, string>>(() => toDraft(initialContact));
   const [draft, setDraft] = useState<Record<ContactField, string>>(() => toDraft(initialContact));
@@ -130,6 +132,8 @@ export function ContactCard({
       setPhoneDrafts(phoneDraftsFromContact(nextDraft));
       setNotice(t('contact.saved'));
       setFeedback({ variant: 'success', message: t('contact.saved') });
+      // Re-read the Membership the shell was built from (the help assistant knows about the WhatsApp number).
+      router.refresh();
     } catch (caught) {
       if (isUnauthenticatedError(caught)) {
         redirectToLogin();
