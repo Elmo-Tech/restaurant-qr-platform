@@ -77,8 +77,8 @@ export const subscriptionEntries: readonly HelpFaqEntry[] = [
     question: L('Why is a page or feature missing for me?', 'لماذا تغيب صفحة أو ميزة عندي؟'),
     answer: [
       L(
-        'There are three possible reasons. Your package may not include the feature. Your account may lack the permission for it. Or your account may be limited to specific branches while the feature affects the whole restaurant.',
-        'هناك ثلاثة أسباب محتملة. قد لا تشمل باقتك الميزة. أو قد تفتقر حسابك إلى الصلاحية اللازمة. أو قد يكون حسابك محدودًا بفروع محددة بينما الميزة تخص المطعم كله.',
+        'There are four possible reasons. Your package may not include the feature. Your account may lack the permission for it. Your account may be limited to specific branches while the feature affects the whole restaurant. Or the restaurant itself may be inactive or suspended, which closes most pages to staff.',
+        'هناك أربعة أسباب محتملة. قد لا تشمل باقتك الميزة. وقد يفتقر حسابك إلى الصلاحية اللازمة. وقد يكون حسابك محدودًا بفروع محددة بينما الميزة تخص المطعم كله. أو قد يكون المطعم نفسه غير مفعّل أو موقوفًا، وهذا يغلق معظم الصفحات أمام الموظفين.',
       ),
       L(
         'The pages you cannot open are left out of the navigation on purpose, instead of being shown disabled.',

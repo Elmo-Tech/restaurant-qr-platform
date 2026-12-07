@@ -1,4 +1,5 @@
 import type { MessageKey } from '../i18n/messages';
+import { isRestaurantOperational } from './types.ts';
 import type {
   HelpAccess,
   HelpDestinationAvailability,
@@ -151,6 +152,9 @@ export function destinationAvailability(
   id: HelpDestinationId,
   access: HelpAccess,
 ): HelpDestinationAvailability {
+  // A Restaurant that is not ACTIVE closes every page below except the Dashboard (each page's own guard answers
+  // "not operational"), so nothing else is offered whatever the permissions or the package say.
+  if (id !== 'dashboard' && !isRestaurantOperational(access)) return { available: false, reason: 'restaurantStatus' };
   const reason = DEFINITIONS[id].blockedBy(access);
   return reason === null ? { available: true } : { available: false, reason };
 }

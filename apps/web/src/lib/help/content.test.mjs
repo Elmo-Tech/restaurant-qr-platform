@@ -92,3 +92,11 @@ test('notes functions return plain localized text and never throw for any access
     }
   }
 });
+
+test('the "missing page" answer names a non-operational restaurant as a possible reason, in both languages', () => {
+  const entry = helpEntryById('subscription.access');
+  assert.match(entry.answer[0].en, /four possible reasons/);
+  assert.match(entry.answer[0].en, /inactive or suspended/);
+  assert.match(entry.answer[0].ar, /أربعة أسباب/);
+  assert.match(entry.answer[0].ar, /موقوفًا/);
+});

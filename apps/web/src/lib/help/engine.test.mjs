@@ -141,3 +141,71 @@ test('a category lists only its own questions, ones the user can act on first', 
   assert.ok(list.length >= 2 && list.every((entry) => entry.category === 'qr'));
   assert.equal(list[0].id, 'qr.restaurant');
 });
+
+const statusContext = (status, extra = {}, locale = 'en') => contextFor({ restaurant: { status }, ...extra }, { locale });
+const statusAnswer = (id, status, extra, locale) => resolveAnswer(helpEntryById(id), statusContext(status, extra, locale), 'r1', names);
+
+test('a suspended or inactive Restaurant: the answer says the actual restriction once and offers no closed page', () => {
+  for (const [status, word] of [['SUSPENDED', 'suspended'], ['INACTIVE', 'inactive']]) {
+    for (const id of ['products.add', 'qr.restaurant', 'branches.add', 'whatsapp.ordering', 'subscription.upgrade', 'orders.flow']) {
+      const result = statusAnswer(id, status);
+      assert.equal(result.notes.length, 1, `${status} ${id}`);
+      assert.match(result.notes[0].text, new RegExp(`currently ${word} and not operational`));
+      assert.match(result.notes[0].text, /Contact your Restaurant owner/);
+      assert.equal(result.notes[0].tone, 'warning');
+      assert.deepEqual(result.unavailable, [], `${id}: the status is not repeated page by page`);
+      assert.ok(result.actions.every((action) => action.destination === 'dashboard'), `${status} ${id}: ${result.actions.map((a) => a.destination)}`);
+      assert.equal(result.paragraphs.length, helpEntryById(id).answer.length, 'the explanation itself is kept');
+    }
+  }
+});
+
+test('the status replaces permission, package and settings notes: nothing suggests a fix that would open nothing', () => {
+  // A view-only, branch-scoped member of a package without WhatsApp would normally get three notes.
+  const normal = resolveAnswer(helpEntryById('whatsapp.branch-number'), contextFor({ permissions: ['menu.view'], allBranches: false, features: { WHATSAPP_ORDERING: false } }), 'r1', names);
+  assert.ok(normal.notes.length >= 2);
+  const suspended = statusAnswer('whatsapp.branch-number', 'SUSPENDED', { permissions: ['menu.view'], allBranches: false, features: { WHATSAPP_ORDERING: false } });
+  assert.equal(suspended.notes.length, 1);
+  assert.doesNotMatch(suspended.notes[0].text, /package|permission|branch management/i);
+  // Settings situation notes (delivery off, no WhatsApp number) are not shown either.
+  assert.equal(statusAnswer('branches.delivery', 'INACTIVE').notes.length, 1);
+  assert.equal(statusAnswer('whatsapp.ordering', 'INACTIVE', { restaurant: { status: 'INACTIVE', contact: { whatsapp: null } } }).notes.length, 1);
+});
+
+test('the Dashboard stays offered (it still opens), with its own label', () => {
+  const result = statusAnswer('whatsapp.where', 'SUSPENDED');
+  assert.deepEqual(result.actions.map((action) => action.destination), ['dashboard']);
+  assert.equal(result.actions[0].href, '/staff/restaurants/r1');
+});
+
+test('the restriction is stated in Arabic in the Arabic UI', () => {
+  const result = statusAnswer('products.add', 'SUSPENDED', {}, 'ar');
+  assert.match(result.notes[0].text, /موقوف حاليًا وغير قيد التشغيل/);
+  assert.match(result.notes[0].text, /تواصل مع مالك المطعم/);
+  assert.match(statusAnswer('products.add', 'INACTIVE', {}, 'ar').notes[0].text, /غير مفعّل حاليًا/);
+});
+
+test('an ACTIVE Restaurant is unchanged by the status rules', () => {
+  const result = answer('products.add', {});
+  assert.deepEqual(result.actions.map((action) => action.destination), ['newProduct', 'menus']);
+  assert.deepEqual(result.notes, []);
+});
+
+test('suggestions for a non-operational Restaurant do not lead with questions whose pages are closed', () => {
+  const context = statusContext('SUSPENDED');
+  const picked = suggestedQuestions(HELP_ENTRIES, context, 4);
+  assert.equal(picked.length, 4);
+  // Everything that does need a page ranks behind the questions that need none, but the list is still full and stable.
+  assert.deepEqual(picked.map((entry) => entry.id), suggestedQuestions(HELP_ENTRIES, context, 4).map((entry) => entry.id));
+});
+
+test('a link is never offered to a closed page for a non-operational Restaurant', () => {
+  for (const status of ['INACTIVE', 'SUSPENDED']) {
+    const context = statusContext(status);
+    for (const entry of HELP_ENTRIES) {
+      const result = resolveAnswer(entry, context, 'r1', names);
+      for (const action of result.actions) assert.equal(destinationAvailability(action.destination, context.access).available, true, `${status} ${entry.id}`);
+      assert.equal(result.notes.length, 1, `${status} ${entry.id}`);
+    }
+  }
+});

@@ -1,7 +1,7 @@
 import type { MessageKey } from '../i18n/messages';
 import { destinationAvailability, destinationHref, destinationLabel } from './destinations.ts';
 import { NEEDS } from './needs.ts';
-import { HELP_CATEGORY_IDS } from './types.ts';
+import { HELP_CATEGORY_IDS, isRestaurantOperational } from './types.ts';
 import type {
   HelpCategoryId,
   HelpContext,
@@ -61,7 +61,22 @@ const UNAVAILABLE_TEXT: Record<HelpUnavailableReason, (page: string, locale: Hel
     locale === 'ar'
       ? `${page}: غير متاحة في المطعم التجريبي.`
       : `${page}: not available in a demo restaurant.`,
+  // Never listed page by page: the answer carries one note that says it once (see `restaurantStatusNote`).
+  restaurantStatus: (page, locale) =>
+    locale === 'ar' ? `${page}: مغلقة لأن المطعم غير قيد التشغيل.` : `${page}: closed because the restaurant is not operational.`,
 };
+
+/**
+ * The actual restriction of a Restaurant that is INACTIVE or SUSPENDED: its pages answer "not operational" for every
+ * permission and package, so this replaces the permission / package / settings notes (they would point at things the
+ * user could fix but that would not open anything).
+ */
+export function restaurantStatusNote(status: 'INACTIVE' | 'SUSPENDED' | string, locale: HelpLocale): string {
+  const suspended = status === 'SUSPENDED';
+  return locale === 'ar'
+    ? `هذا المطعم ${suspended ? 'موقوف' : 'غير مفعّل'} حاليًا وغير قيد التشغيل، لذلك صفحاته مغلقة أمام الموظفين ما عدا لوحة التحكم وصفحة حسابك. تواصل مع مالك المطعم لمعرفة التفاصيل.`
+    : `This restaurant is currently ${suspended ? 'suspended' : 'inactive'} and not operational, so its pages are closed to staff except the Dashboard and your account. Contact your Restaurant owner for details.`;
+}
 
 export function resolveAnswer(
   entry: HelpFaqEntry,
@@ -70,21 +85,29 @@ export function resolveAnswer(
   pageName: (key: MessageKey) => string,
 ): ResolvedAnswer {
   const { locale, access } = context;
+  const operational = isRestaurantOperational(access);
   const notes: ResolvedNote[] = [];
   const explainedReasons = new Set<HelpUnavailableReason>();
 
-  // Package gaps first (they decide whether the feature exists at all), then permission / Branch scope gaps.
-  const unmet = (entry.needs ?? [])
-    .map((need) => ({ need, reason: NEEDS[need].unmet(access) }))
-    .filter((item): item is { need: (typeof item)['need']; reason: HelpUnavailableReason } => item.reason !== null)
-    .sort((a, b) => Number(b.reason === 'package') - Number(a.reason === 'package'));
-  for (const { need, reason } of unmet) {
-    const text = NEEDS[need].text[reason];
-    if (!text) continue;
-    explainedReasons.add(reason);
-    notes.push({ tone: 'warning', text: pick(text, locale) });
+  if (!operational) {
+    // The status is the real restriction: say it once, and do not add notes about permissions, Branch scope, the
+    // package or settings that would suggest a change which would not open anything.
+    notes.push({ tone: 'warning', text: restaurantStatusNote(access.restaurantStatus, locale) });
+    explainedReasons.add('restaurantStatus');
+  } else {
+    // Package gaps first (they decide whether the feature exists at all), then permission / Branch scope gaps.
+    const unmet = (entry.needs ?? [])
+      .map((need) => ({ need, reason: NEEDS[need].unmet(access) }))
+      .filter((item): item is { need: (typeof item)['need']; reason: HelpUnavailableReason } => item.reason !== null)
+      .sort((a, b) => Number(b.reason === 'package') - Number(a.reason === 'package'));
+    for (const { need, reason } of unmet) {
+      const text = NEEDS[need].text[reason];
+      if (!text) continue;
+      explainedReasons.add(reason);
+      notes.push({ tone: 'warning', text: pick(text, locale) });
+    }
+    for (const note of entry.notes?.(context) ?? []) notes.push({ tone: note.tone, text: pick(note.text, locale) });
   }
-  for (const note of entry.notes?.(context) ?? []) notes.push({ tone: note.tone, text: pick(note.text, locale) });
 
   const actions: ResolvedAction[] = [];
   const unavailable: ResolvedAnswer['unavailable'] = [];

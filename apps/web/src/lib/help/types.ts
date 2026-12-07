@@ -1,4 +1,5 @@
 import type { MessageKey } from '../i18n/messages';
+import type { RestaurantStatus } from '../auth/types';
 
 /**
  * F2 -- the Staff help assistant. Everything here is plain data and pure functions: no React, no network, no
@@ -40,6 +41,11 @@ export interface HelpAccess {
   branchCount: number;
   /** A temporary demo restaurant (DEC-060). */
   isDemo: boolean;
+  /**
+   * The Restaurant's operational status. Every Staff page except the Dashboard and the account page answers
+   * "not operational" while it is not `ACTIVE`, whatever the permissions or the package say.
+   */
+  restaurantStatus: RestaurantStatus;
 
   /** `menu.view`. */
   canViewMenu: boolean;
@@ -101,6 +107,11 @@ export interface HelpAccess {
   hasWhatsappNumber: boolean;
 }
 
+/** `true` only for an ACTIVE Restaurant (the pages' own `status !== 'ACTIVE'` guard). */
+export function isRestaurantOperational(access: Pick<HelpAccess, 'restaurantStatus'>): boolean {
+  return access.restaurantStatus === 'ACTIVE';
+}
+
 /** Which Staff page the user is on, as far as the assistant cares. */
 export interface HelpPageContext {
   /** The page's own heading key, for the "you are here" line; `null` when the page has none. */
@@ -149,7 +160,7 @@ export const HELP_DESTINATION_IDS = [
 export type HelpDestinationId = (typeof HELP_DESTINATION_IDS)[number];
 
 /** Why a page is not offered to this user. The message tells the user the true reason instead of hiding it. */
-export type HelpUnavailableReason = 'permission' | 'package' | 'branchScope' | 'demo';
+export type HelpUnavailableReason = 'permission' | 'package' | 'branchScope' | 'demo' | 'restaurantStatus';
 
 export type HelpDestinationAvailability =
   | { available: true }

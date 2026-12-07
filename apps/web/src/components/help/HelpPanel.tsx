@@ -21,7 +21,7 @@ import { HELP_CATEGORIES, HELP_ENTRIES, helpEntryById } from '../../lib/help/con
 import { entriesOfCategory, resolveAnswer, suggestedQuestions } from '../../lib/help/engine';
 import { resolveHelpPage } from '../../lib/help/page-context';
 import { searchFaq } from '../../lib/help/search';
-import type { HelpAccess, HelpCategoryId, HelpContext, HelpFaqEntry } from '../../lib/help/types';
+import { isRestaurantOperational, type HelpAccess, type HelpCategoryId, type HelpContext, type HelpFaqEntry } from '../../lib/help/types';
 import type { ChatMessage } from './conversation';
 
 const FOCUSABLE =
@@ -229,6 +229,13 @@ export function HelpPanel({ panelId, restaurantId, access, pathname, messages, s
             <p className="mt-0.5 text-xs text-muted-foreground">{t('help.subtitle')}</p>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {pageName ? <Badge variant="primary">{t('help.here', { page: pageName })}</Badge> : null}
+              {isRestaurantOperational(access) ? null : (
+                <span data-help-restaurant-status={access.restaurantStatus}>
+                  <Badge variant="warning">
+                    {t(access.restaurantStatus === 'SUSPENDED' ? 'help.status.SUSPENDED' : 'help.status.INACTIVE')}
+                  </Badge>
+                </span>
+              )}
               <Badge variant="neutral">{access.allBranches ? t('help.scope.all') : t('help.scope.limited')}</Badge>
             </div>
           </div>

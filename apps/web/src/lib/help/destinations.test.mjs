@@ -100,3 +100,25 @@ test('with no permissions only the Dashboard is offered', () => {
   const open = HELP_DESTINATION_IDS.filter((id) => reason(id, { permissions: [] }) === null);
   assert.deepEqual(open, ['dashboard']);
 });
+
+test('a Restaurant that is not ACTIVE closes every page except the Dashboard, for every permission and package', () => {
+  const accounts = [
+    {}, { permissions: [] }, { allBranches: false }, { permissions: ['restaurant.view', 'restaurant.manage', 'tables.view'] },
+    { features: { OFFERS: false } },
+  ];
+  for (const status of ['INACTIVE', 'SUSPENDED']) {
+    for (const account of accounts) {
+      for (const id of HELP_DESTINATION_IDS) {
+        const result = destinationAvailability(id, accessFor({ ...account, restaurant: { status } }));
+        if (id === 'dashboard') assert.deepEqual(result, { available: true }, `${status} dashboard`);
+        else assert.deepEqual(result, { available: false, reason: 'restaurantStatus' }, `${status} ${id}`);
+      }
+    }
+  }
+});
+
+test('an ACTIVE Restaurant is unchanged: the status never blocks, and the reasons stay permission / package / scope', () => {
+  assert.equal(reason('menus', { restaurant: { status: 'ACTIVE' } }), null);
+  assert.equal(reason('offers', { features: { OFFERS: false }, restaurant: { status: 'ACTIVE' } }), 'package');
+  assert.equal(reason('newProduct', { allBranches: false, restaurant: { status: 'ACTIVE' } }), 'branchScope');
+});

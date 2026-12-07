@@ -68,3 +68,13 @@ test('a cashier-like account has no management access', () => {
   assert.equal(access.canAcceptOrders, true);
   assert.ok(!OWNER_PERMISSIONS.includes('x'));
 });
+
+test('the Restaurant status is flattened so the assistant can respect it', () => {
+  assert.equal(accessFor().restaurantStatus, 'ACTIVE');
+  assert.equal(accessFor({ restaurant: { status: 'INACTIVE' } }).restaurantStatus, 'INACTIVE');
+  assert.equal(accessFor({ restaurant: { status: 'SUSPENDED' } }).restaurantStatus, 'SUSPENDED');
+  // Permissions and package are reported as they are: the status does not rewrite them (the destinations apply it).
+  const suspended = accessFor({ restaurant: { status: 'SUSPENDED' } });
+  assert.equal(suspended.canManageMenu, true);
+  assert.equal(suspended.features.whatsappOrdering, true);
+});

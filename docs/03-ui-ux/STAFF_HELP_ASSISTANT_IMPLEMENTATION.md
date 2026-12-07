@@ -49,7 +49,16 @@ shell as plain booleans. Nothing is inferred from role names or package names.
   Offers, Promotions, one design only) is explained and its page is not offered. Menu import is opt-in and never offered
   in a demo restaurant, each with its own reason.
 - **Current settings** — pickup / delivery / table / WhatsApp switches and a missing restaurant WhatsApp number from
-  `/auth/me` shape the relevant answers.
+  `/auth/me` shape the relevant answers. They stay current without a full reload: the Contact card and the ordering
+  switches call the existing `router.refresh()` after a **successful** save (as the Profile page already did), which
+  re-renders the server layout and hands the shell a fresh `HelpAccess`. A refused save changes nothing and refreshes
+  nothing. There is no polling and no new endpoint.
+- **Restaurant status** — while a Restaurant is `INACTIVE` or `SUSPENDED` every Staff page except the Dashboard and the
+  account page answers "not operational" (each page's own guard), whatever the permissions or package say. The assistant
+  mirrors that: `destinationAvailability` closes every destination but the Dashboard (`restaurantStatus`), the header
+  shows a status badge, and each answer carries **one** note naming the actual restriction (and "contact your Restaurant
+  owner"), instead of the permission / package / settings notes, which would suggest fixes that would open nothing. The
+  how-to explanation itself is kept. The "missing page" answer lists a non-operational restaurant as a fourth reason.
 
 `destinations.test.mjs` pins the section roots (Orders, Tables, Kitchen, Menu, Staff, Settings, Subscription) to
 `buildDesktopNavigation` for every permission × package combination, so the assistant and the sidebar cannot disagree.
@@ -105,7 +114,10 @@ Browser (`apps/web/e2e/help-f2/run.sh`, the shared K2 runner against the Menu su
 UI, no database): launcher, focus trap, Escape / backdrop / close, keyboard-only use, persistence, chat, fallback,
 hostile text, "no request is sent", permission-aware navigation (view-only, no permissions, Branch-scoped, package
 off, demo), page-ranked suggestions, 320 / 360 / 390 / 430 px and 1365 px in English LTR and Arabic RTL, sticky-action
-pages, light / dark token contrast.
+pages, light / dark token contrast; and (stabilization) `settings.spec.cjs` (a saved WhatsApp number / order-type switch
+is visible in the next answer with no reload, a failed save refreshes nothing, no polling, Arabic, in-app navigation)
+and `status.spec.cjs` (INACTIVE and SUSPENDED, English and Arabic, 360 px). The menu suite's stub gained two additive
+routes (`PATCH /contact`, `PATCH /ordering-options`) whose saved values come back through `/auth/me`.
 
 ## 7. Not done / limits
 

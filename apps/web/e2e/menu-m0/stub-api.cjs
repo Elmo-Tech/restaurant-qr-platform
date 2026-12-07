@@ -31,6 +31,8 @@
  *   GET   /menu-imports, /menu-imports/:id, /menu-imports/:id/draft        Menu Import (Phase 6A-8): jobs come from `seedImport(stub, options)`
  *   PATCH /menu-imports/:id/categories/:cid, /products/:pid               edit the draft (names, price, included, useExisting)
  *   POST  /menu-imports/:id/suggest-images, /approve, /discard            approve: 409 IMPORT_ALREADY_APPROVED / IMPORT_NOT_READY, 422 IMPORT_DRAFT_INCOMPLETE
+ *   PATCH /contact, /ordering-options               Restaurant settings (F2 stabilization): the stored values are what the NEXT `GET /auth/me` returns,
+ *                                                   so a test can prove that a save is visible without a full page reload. Needs `restaurant.manage` AND `allBranches`.
  *   Every other route answers 404 NOT_FOUND and is recorded in `state.unknown`.
  *   Writes need `menu.manage` AND `allBranches` (answered 403 PERMISSION_DENIED otherwise), like the Backend guards.
  *
@@ -217,6 +219,13 @@ function seedImport(stub, { status = 'READY_FOR_REVIEW', fileName = 'menu.pdf', 
 }
 
 /* ------------------------------------------------------------------ the stub */
+
+/** The four ordering switches of a Restaurant, only those that are present and boolean. */
+function pickBooleans(source) {
+  const out = {};
+  for (const key of ['pickupEnabled', 'deliveryEnabled', 'tableOrderingEnabled', 'whatsappOrderingEnabled']) if (typeof source[key] === 'boolean') out[key] = source[key];
+  return out;
+}
 
 /**
  * @param {{ permissions?: string[], allBranches?: boolean, restaurant?: object, membership?: object, locales?: object, catalogue?: object }} options
@@ -731,6 +740,21 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     if (importRoute) {
       if (!mayWrite) return denied();
       return importApi(importRoute[1], importRoute[2] ?? '', method, body, { data, error });
+    }
+
+    // ---- Restaurant settings (F2): the saved values come back through /auth/me
+    const settingsRoute = /^\/(contact|ordering-options)$/.exec(rest);
+    if (method === 'PATCH' && settingsRoute) {
+      if (!state.permissions.includes('restaurant.manage') || !state.allBranches) return denied();
+      const NO_CONTACT = { phone: null, whatsapp: null, hotline: null, facebookUrl: null, instagramUrl: null, tiktokUrl: null, telegramUrl: null, youtubeUrl: null, xUrl: null, snapchatUrl: null, mapsUrl: null, websiteUrl: null };
+      if (settingsRoute[1] === 'contact') {
+        state.restaurant = { ...state.restaurant, contact: { ...NO_CONTACT, ...(state.restaurant.contact ?? {}), ...(body ?? {}) } };
+        return data(clone(state.restaurant.contact));
+      }
+      const current = { pickupEnabled: true, deliveryEnabled: true, tableOrderingEnabled: true, whatsappOrderingEnabled: false, ...pickBooleans(state.restaurant) };
+      const next = { ...current, ...pickBooleans(body ?? {}) };
+      state.restaurant = { ...state.restaurant, ...next };
+      return data(next);
     }
 
     state.unknown.push(`${method} ${path}`);

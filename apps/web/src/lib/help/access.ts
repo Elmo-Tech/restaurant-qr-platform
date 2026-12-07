@@ -38,6 +38,7 @@ export function buildHelpAccess(membership: AuthContextMembership): HelpAccess {
     allBranches: membership.allBranches === true,
     branchCount: membership.branches.length,
     isDemo: Boolean(restaurant.demoExpiresAt),
+    restaurantStatus: restaurant.status,
 
     canViewMenu: canViewMenu(membership),
     canManageMenu: canManageMenu(membership),
