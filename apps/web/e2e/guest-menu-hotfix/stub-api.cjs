@@ -121,7 +121,7 @@ function buildMenu(code, lang) {
   }));
   const categories = [
     { id: id(100), name: t.cats[0], description: null, imageAssetPath: null,
-      products: [product(1, simple, '120.00'), product(2, salad, '65.00')] },
+      products: [product(1, simple, '120.00', { featured: flags.includes('badges') }), product(2, salad, '65.00', flags.includes('badges') ? { availability: 'SOLD_OUT' } : {})] },
     { id: id(101), name: t.cats[1], description: null, imageAssetPath: null,
       products: [product(3, burger, '140.00', { modifierGroups: [burgerGroup] }),
         product(4, pizza, '150.00', { variants: sizes }), product(5, kofta, '210.00')] },
