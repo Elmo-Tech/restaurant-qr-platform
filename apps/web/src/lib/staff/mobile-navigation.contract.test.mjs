@@ -59,5 +59,9 @@ test('entitlements and membership permissions still come from authenticated layo
 
 test('menu import approval stays above the mobile dock and safe area', () => {
   const review = read('../../app/staff/restaurants/[restaurantId]/menu/import/ImportReview.tsx');
-  assert.match(review, /sticky bottom-\[calc\(5\.5rem\+env\(safe-area-inset-bottom\)\)\] z-10 lg:bottom-3/);
+  // Phase 6A-8 added a height cap and tighter padding to the same class list; the dock offset, safe area and layer stay.
+  const footer = review.match(/id="import-footer"\s+className="([^"]+)"/)?.[1] ?? '';
+  for (const token of ['sticky', 'bottom-[calc(5.5rem+env(safe-area-inset-bottom))]', 'z-10', 'lg:bottom-3']) {
+    assert.ok(footer.split(/\s+/).includes(token), `the import footer keeps ${token}`);
+  }
 });
