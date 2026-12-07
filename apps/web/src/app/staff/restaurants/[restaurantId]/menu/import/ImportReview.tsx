@@ -1,9 +1,12 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import type { MessageKey } from '../../../../../../lib/i18n/messages';
 import * as importApi from '../../../../../../lib/menu-import/api';
+import { menuImportErrorKey } from '../../../../../../lib/menu-import/access';
+import { classifyApprovalFailure, decideAfterFailure, decideFromStatus, type ApprovalFailure, type RecoveryDecision } from '../../../../../../lib/menu-import/approval-recovery';
 import { importImageContexts, isStaleChoice, mergeImageReview, reviewSelections, setAllImageChoices, chooseManualImage, restoreStagedUploads, forgetStagedUpload, type DraftImageReview, type DraftImageChoice, type DraftImageContext } from '../../../../../../lib/menu-import/image-review';
 import { ApiError } from '../../../../../../lib/api/errors';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
@@ -14,6 +17,7 @@ import type {
   DraftFlag,
   DraftProduct,
   ImportDraft,
+  ImportStatus,
 } from '../../../../../../lib/menu-import/types';
 import { formatMoney } from '../../../../../../lib/public-menu/price-format';
 import { localeDirection, localeLabel } from '../../../../../../lib/settings/locale-labels';
@@ -36,9 +40,27 @@ interface ImportReviewProps {
   restaurantId: string;
   publicId: string;
   currencyCode: string;
-  onApproved: (result: ApproveResult) => void;
+  /** `null`: the job is approved (confirmed from its status) but the counts of that approval are not known. */
+  onApproved: (result: ApproveResult | null) => void;
   onDiscarded: () => void;
+  /** Leave the review for a fresh import (the job itself is closed, or the person chose to). */
+  onBack: () => void;
+  /** Where "Back to menu" goes; leaving never touches the job, the draft stays reviewable. */
+  menuHref: string;
 }
+
+/**
+ * What the review knows about an approval that did not come back as a success (Phase 6A-8):
+ *  - `checking`: the job status is being read; nothing else may be written meanwhile;
+ *  - `locked`: the answer was lost and the status could not be read: approving again stays locked until it can be;
+ *  - `retryable`: the status says the job is still waiting, so nothing was added and trying again is safe;
+ *  - `closed`: the job is not waiting for review any more.
+ */
+type Recovery =
+  | { kind: 'checking' }
+  | { kind: 'locked'; withImages: boolean }
+  | { kind: 'retryable'; withImages: boolean }
+  | { kind: 'closed'; status: ImportStatus };
 
 const FLAG_VARIANT: Record<DraftFlag, 'destructive' | 'warning' | 'info' | 'neutral'> = {
   MISSING_PRICE: 'destructive',
@@ -55,6 +77,8 @@ export function ImportReview({
   currencyCode,
   onApproved,
   onDiscarded,
+  onBack,
+  menuHref,
 }: ImportReviewProps) {
   const { t, tp, locale } = useStaffI18n();
   const [draft, setDraft] = useState<ImportDraft | null>(null);
@@ -66,16 +90,75 @@ export function ImportReview({
   const [matchingBusy, setMatchingBusy] = useState(false);
   const [savingEdits, setSavingEdits] = useState(0);
   const [alternative, setAlternative] = useState<{ rowId: string; context: string } | null>(null);
+  const [recovery, setRecovery] = useState<Recovery | null>(null);
+  const [footerError, setFooterError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  // Taken in the same tick as the click: two quick taps (or a tap and a keyboard activation) never send two approvals.
+  const approveLock = useRef(false);
+  const alive = useRef(true);
   const editQueue = useRef<Promise<boolean>>(Promise.resolve(true));
   const storageKey = `wayta:import-images:v1:${restaurantId}:${publicId}`;
+
+  const clearReviewStorage = useCallback(() => {
+    try { sessionStorage.removeItem(storageKey); } catch { /* Storage may be unavailable. */ }
+  }, [storageKey]);
+
+  // The parent passes a new function every render; `fail` (and so every effect that reads) must not change with it.
+  const onApprovedRef = useRef(onApproved);
+  useEffect(() => { onApprovedRef.current = onApproved; });
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  /** The job's own status, `null` when it cannot be read. A 401 still sends the person to sign in. */
+  const readStatus = useCallback(async (): Promise<ImportStatus | null> => {
+    try {
+      return (await importApi.getImport(restaurantId, publicId)).status;
+    } catch (caught) {
+      if (isUnauthenticatedError(caught)) redirectToLogin();
+      return null;
+    }
+  }, [restaurantId, publicId]);
+
+  /** Acts on what the job status says (see `decideAfterFailure`). `withImages`: the approval the person attempted. */
+  const applyDecision = useCallback((decision: RecoveryDecision, withImages: boolean) => {
+    if (!alive.current) return;
+    switch (decision.action) {
+      case 'finish-approved':
+        clearReviewStorage();
+        onApprovedRef.current(null);
+        return;
+      case 'closed':
+        setRecovery({ kind: 'closed', status: decision.status });
+        return;
+      case 'lock':
+        setRecovery({ kind: 'locked', withImages });
+        return;
+      case 'allow-retry':
+        setRecovery(null);
+        return;
+    }
+  }, [clearReviewStorage]);
+
+  /** Import-specific wording first (permission, entitlement, demo, already approved / not ready), then the generic text. */
+  const textFor = useCallback((caught: unknown) => {
+    const key = menuImportErrorKey(caught);
+    return key ? t(key) : describeError(caught);
+  }, [t]);
 
   const fail = useCallback((caught: unknown) => {
     if (isUnauthenticatedError(caught)) {
       redirectToLogin();
       return;
     }
-    setError(describeError(caught));
-  }, []);
+    setError(textFor(caught));
+    // The job moved on without this screen (another tab, or an approval whose answer was lost): the status decides.
+    if (caught instanceof ApiError && (caught.code === 'IMPORT_ALREADY_APPROVED' || caught.code === 'IMPORT_NOT_READY')) {
+      const failure: ApprovalFailure = caught.code === 'IMPORT_ALREADY_APPROVED' ? 'already-approved' : 'not-ready';
+      void readStatus().then((status) => applyDecision(decideAfterFailure(failure, status), true));
+    }
+  }, [textFor, readStatus, applyDecision]);
 
   const reload = useCallback(async () => {
     try {
@@ -113,10 +196,6 @@ export function ImportReview({
       sessionStorage.setItem(storageKey, JSON.stringify({ images: imageReview, productStatus }));
     } catch { /* Optional browser persistence must not block import. */ }
   }, [draft, publicId, imageReview, productStatus, storageKey]);
-
-  function clearReviewStorage() {
-    try { sessionStorage.removeItem(storageKey); } catch { /* Storage may be unavailable. */ }
-  }
 
   /** Saves one edit, then reloads the Draft. */
   async function save(action: () => Promise<void>) {
@@ -165,9 +244,15 @@ export function ImportReview({
   }
 
   async function approve(withImages: boolean) {
-    if (busy || matchingBusy) return;
+    if (approveLock.current || busy || matchingBusy) return;
+    if (recovery && recovery.kind !== 'retryable') return; // a lost answer is settled first, never approved over
+    approveLock.current = true;
     setBusy(true);
     setError(null);
+    setFooterError(null);
+    setRecovery(null);
+    // From the moment the approval is sent its outcome can be unknown; before that a failure wrote nothing.
+    let sent = false;
     try {
       if (!(await editQueue.current)) {
         setError(t('error.network'));
@@ -182,24 +267,75 @@ export function ImportReview({
         await reload();
         return;
       }
+      sent = true;
       const result = await importApi.approveImport(restaurantId, publicId, productStatus, selections?.selections);
       clearReviewStorage();
       onApproved(result);
     } catch (caught) {
-      if (caught instanceof ApiError && caught.code === 'FOOD_IMAGE_SELECTION_CHANGED') {
-        const ids = (caught.details as { rowIds?: unknown } | undefined)?.rowIds;
-        if (Array.isArray(ids)) setImageReview((previous) => {
-          const next = { ...previous };
-          for (const id of ids) {
-            if (typeof id === 'string' && next[id]) next[id] = { ...next[id], candidates: [], needsReview: true };
-          }
-          return next;
-        });
+      if (isUnauthenticatedError(caught)) {
+        redirectToLogin();
+        return;
       }
-      fail(caught);
-      await reload();
+      if (!sent) {
+        fail(caught);
+        await reload();
+        return;
+      }
+      await recoverFromFailedApproval(caught, withImages);
     } finally {
+      approveLock.current = false;
       setBusy(false);
+    }
+  }
+
+  /** The approval was sent and did not come back as a success: keep every edit and choice, then ask the job. */
+  async function recoverFromFailedApproval(caught: unknown, withImages: boolean) {
+    const failure = classifyApprovalFailure(caught);
+    if (caught instanceof ApiError && caught.code === 'FOOD_IMAGE_SELECTION_CHANGED') {
+      const ids = (caught.details as { rowIds?: unknown } | undefined)?.rowIds;
+      if (Array.isArray(ids)) setImageReview((previous) => {
+        const next = { ...previous };
+        for (const id of ids) {
+          if (typeof id === 'string' && next[id]) next[id] = { ...next[id], candidates: [], needsReview: true };
+        }
+        return next;
+      });
+    }
+    setRecovery({ kind: 'checking' });
+    const status = await readStatus();
+    if (!alive.current) return;
+    const decision = decideAfterFailure(failure, status);
+    if (decision.action === 'allow-retry') {
+      // Nothing was added. A refusal is simply shown (the draft is reloaded: its flags are the Backend's); a lost
+      // answer offers the safe retry of the very same approval.
+      setFooterError(textFor(caught));
+      if (failure === 'uncertain') setRecovery({ kind: 'retryable', withImages });
+      else setRecovery(null);
+      await reload();
+      return;
+    }
+    if (decision.action === 'lock') setFooterError(textFor(caught));
+    applyDecision(decision, withImages);
+  }
+
+  /** "Refresh status": one read of the job; it never writes. */
+  async function refreshStatus() {
+    if (refreshing || busy || recovery === null || recovery.kind === 'checking') return;
+    const withImages = recovery.kind === 'closed' ? false : recovery.withImages;
+    setRefreshing(true);
+    setFooterError(null);
+    try {
+      const status = await readStatus();
+      if (!alive.current) return;
+      if (status === null) {
+        setFooterError(t('import.recovery.statusFailed'));
+        return;
+      }
+      const decision = decideFromStatus(status);
+      if (decision.action === 'allow-retry') setRecovery({ kind: 'retryable', withImages });
+      else applyDecision(decision, withImages);
+    } finally {
+      setRefreshing(false);
     }
   }
 
@@ -233,7 +369,9 @@ export function ImportReview({
   const contexts = importImageContexts(draft);
   const selection = reviewSelections(imageReview, contexts);
   const hasReview = Object.keys(imageReview).length > 0;
-  const actionsDisabled = busy || matchingBusy || savingEdits > 0 || draft.blockerCount > 0 || toAdd === 0;
+  // While an approval's outcome is unsettled (or the job is closed) nothing that writes may be started.
+  const approvalBlocked = recovery !== null && recovery.kind !== 'retryable';
+  const actionsDisabled = busy || matchingBusy || savingEdits > 0 || draft.blockerCount > 0 || toAdd === 0 || approvalBlocked;
 
   function chooseImage(rowId: string, imageId: string | null) {
     setImageReview((previous) => {
@@ -251,14 +389,17 @@ export function ImportReview({
     return <ImportPhoto choice={choice} context={context}
       onSelect={(imageId) => chooseImage(rowId, imageId)}
       onAlternatives={() => setAlternative({ rowId, context: context.key })}
-      disabled={busy || matchingBusy || savingEdits > 0}
+      disabled={busy || matchingBusy || savingEdits > 0 || approvalBlocked}
     />;
   }
 
   const alternateContext = alternative ? contexts[alternative.rowId] : undefined;
 
   return (
-    <div className="flex flex-col gap-5">
+    // `contents`: the sticky footer's containing block is then the whole workspace column, not just the part of the page
+    // below the title. Inside a shorter block it could not rise above the block's top, and at the top of the page a tall
+    // footer (images chosen, or a recovery panel) would sit partly underneath the mobile navigation.
+    <div id="import-review" className="contents">
       <div>
         <h2 className="text-xl font-semibold text-foreground">{t('import.review.title')}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -290,7 +431,8 @@ export function ImportReview({
 
       {selection.staleCount ? <Alert variant="warning">{t('import.images.staleSummary')}</Alert> : null}
       {hasReview && !selection.candidateCount && !selection.staleCount ? <Alert variant="info">{t('import.images.none')}</Alert> : null}
-      <fieldset disabled={busy || matchingBusy} className="flex min-w-0 flex-col gap-5 border-0 p-0">
+      {/* A focused field is scrolled clear of the sticky footer, which can take up to half of a phone screen. */}
+      <fieldset disabled={busy || matchingBusy || approvalBlocked} className="flex min-w-0 flex-col gap-5 border-0 p-0 [&_button]:scroll-mb-[min(55dvh,26rem)] [&_input]:scroll-mb-[min(55dvh,26rem)] [&_textarea]:scroll-mb-[min(55dvh,26rem)] [&_select]:scroll-mb-[min(55dvh,26rem)]">
       {draft.categories.map((category) => (
         <CategoryCard
           key={category.id}
@@ -310,42 +452,102 @@ export function ImportReview({
       ))}
       </fieldset>
 
-      <Card className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-10 lg:bottom-3">
-        {hasReview ? (
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-            <span className="text-sm font-medium text-foreground" aria-live="polite">{t('import.images.selected', { count: selection.selections.length })}</span>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="ghost" size="sm" disabled={busy || matchingBusy || selection.candidateCount === 0} onClick={() => setImageReview((previous) => setAllImageChoices(previous, contexts, true))}>{t('import.images.selectAll')}</Button>
-              <Button type="button" variant="ghost" size="sm" disabled={busy || matchingBusy} onClick={() => setImageReview((previous) => setAllImageChoices(previous, contexts, false))}>{t('import.images.deselectAll')}</Button>
+      <Card
+        id="import-footer"
+        className="sticky bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-10 flex max-h-[min(55dvh,26rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 sm:p-4 lg:bottom-3"
+      >
+        {footerError ? <Alert variant="error">{footerError}</Alert> : null}
+
+        {recovery?.kind === 'checking' ? (
+          <div data-import-recovery="checking" role="status" className="text-sm text-muted-foreground">
+            {t('import.recovery.refreshing')}
+          </div>
+        ) : null}
+
+        {recovery?.kind === 'locked' ? (
+          <div data-import-recovery="locked" role="alert" className="flex flex-col gap-3 rounded-lg border border-warning/25 bg-warning-soft p-3 text-sm text-warning">
+            <div>
+              <p className="font-medium">{t('import.recovery.title')}</p>
+              <p className="mt-1 leading-relaxed">{t('import.recovery.body')}</p>
+            </div>
+            <div className="grid grid-cols-1 gap-2 min-[400px]:grid-cols-2">
+              <Button type="button" className={TARGET} onClick={() => void refreshStatus()} disabled={refreshing}>
+                {refreshing ? t('import.recovery.refreshing') : t('import.recovery.refresh')}
+              </Button>
+              <Button asChild variant="secondary" className={TARGET}>
+                <Link href={menuHref}>{t('import.recovery.back')}</Link>
+              </Button>
             </div>
           </div>
         ) : null}
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex flex-col gap-1.5">
+
+        {recovery?.kind === 'retryable' ? (
+          <div data-import-recovery="retryable" role="status" className="flex flex-col gap-3 rounded-lg border border-info/25 bg-info-soft p-3 text-sm text-info">
+            <p className="leading-relaxed">{t('import.recovery.stillReady')}</p>
+            <div className="grid grid-cols-1 gap-2 min-[400px]:grid-cols-2">
+              <Button type="button" className={TARGET} onClick={() => void approve(recovery.withImages)} disabled={actionsDisabled || busy}>
+                {busy ? t('import.approve.submitting') : t('import.recovery.retry')}
+              </Button>
+              <Button type="button" variant="secondary" className={TARGET} onClick={() => void refreshStatus()} disabled={refreshing || busy}>
+                {refreshing ? t('import.recovery.refreshing') : t('import.recovery.refresh')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {recovery?.kind === 'closed' ? (
+          <div data-import-recovery="closed" role="alert" className="flex flex-col gap-3 rounded-lg border border-warning/25 bg-warning-soft p-3 text-sm text-warning">
+            <div>
+              <p className="font-medium">{t('import.recovery.closed.title')}</p>
+              <p className="mt-1 leading-relaxed">
+                {t(recovery.status === 'DISCARDED' ? 'import.recovery.closed.DISCARDED' : 'import.recovery.closed.default')}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2 min-[400px]:grid-cols-2">
+              <Button type="button" className={TARGET} onClick={onBack}>{t('import.approve.another')}</Button>
+              <Button asChild variant="secondary" className={TARGET}>
+                <Link href={menuHref}>{t('import.recovery.back')}</Link>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {hasReview ? (
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border pb-3">
+            <span className="text-sm font-medium text-foreground" aria-live="polite">{t('import.images.selected', { count: selection.selections.length })}</span>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="ghost" size="sm" className={TARGET} disabled={busy || matchingBusy || approvalBlocked || selection.candidateCount === 0} onClick={() => setImageReview((previous) => setAllImageChoices(previous, contexts, true))}>{t('import.images.selectAll')}</Button>
+              <Button type="button" variant="ghost" size="sm" className={TARGET} disabled={busy || matchingBusy || approvalBlocked} onClick={() => setImageReview((previous) => setAllImageChoices(previous, contexts, false))}>{t('import.images.deselectAll')}</Button>
+            </div>
+          </div>
+        ) : null}
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between sm:gap-4">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <label htmlFor="import-status" className="text-sm font-medium text-secondary-foreground">
               {t('import.approve.status')}
             </label>
             <Select
               id="import-status"
               value={productStatus}
+              disabled={busy || approvalBlocked}
               onChange={(event) => setProductStatus(event.target.value as 'ACTIVE' | 'INACTIVE')}
-              className="sm:w-64"
+              className="sm:w-64 [&_select]:h-11"
             >
               <option value="ACTIVE">{t('import.approve.published')}</option>
               <option value="INACTIVE">{t('import.approve.hidden')}</option>
             </Select>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={() => setConfirmDiscard(true)} disabled={busy || matchingBusy || savingEdits > 0}>
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap [&>:last-child:nth-child(odd)]:col-span-2 sm:[&>:last-child:nth-child(odd)]:col-span-1">
+            <Button variant="secondary" className={TARGET} onClick={() => setConfirmDiscard(true)} disabled={busy || matchingBusy || savingEdits > 0 || approvalBlocked}>
               {t('import.discard')}
             </Button>
-            <Button variant="secondary" onClick={() => void approve(false)} disabled={actionsDisabled}>
+            <Button variant="secondary" className={TARGET} onClick={() => void approve(false)} disabled={actionsDisabled}>
               {busy ? t('import.approve.submitting') : t('import.images.without')}
             </Button>
-            <Button variant={hasReview ? 'secondary' : 'primary'} onClick={() => void suggest()} disabled={actionsDisabled}>
+            <Button variant={hasReview ? 'secondary' : 'primary'} className={TARGET} onClick={() => void suggest()} disabled={actionsDisabled}>
               {matchingBusy ? t('import.images.suggesting') : t('import.images.suggest')}
             </Button>
-            {hasReview ? <Button onClick={() => void approve(true)} disabled={actionsDisabled || selection.staleCount > 0 || selection.selections.length === 0}>
+            {hasReview ? <Button className={TARGET} onClick={() => void approve(true)} disabled={actionsDisabled || selection.staleCount > 0 || selection.selections.length === 0}>
               {t('import.images.with', { count: selection.selections.length })}
             </Button> : null}
           </div>
@@ -387,6 +589,9 @@ export function ImportReview({
     </div>
   );
 }
+
+/** Phase 6A-8: an interactive control is at least 44 px tall, and a label wraps rather than overflows at 320 px. */
+const TARGET = 'h-auto min-h-11 whitespace-normal py-2 text-center leading-tight';
 
 const WARNING_KEYS: Record<string, true> = {
   'import.review.warning.RESULT_TRUNCATED': true,
@@ -434,10 +639,10 @@ function CategoryCard({
   return (
     <Card className="flex flex-col gap-4 p-0">
       <div className="flex flex-col gap-3 border-b border-border p-4">
-        <label className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-foreground">
           <input
             type="checkbox"
-            className="h-4 w-4"
+            className="h-5 w-5 shrink-0"
             checked={category.included}
             onChange={(event) => void onCategory({ included: event.target.checked })}
           />
@@ -454,6 +659,7 @@ function CategoryCard({
               </label>
               <Input
                 id={`c-${category.id}-${code}`}
+                className="h-11"
                 key={`${code}-${category.names[code] ?? ''}`}
                 dir={localeDirection(code)}
                 defaultValue={category.names[code] ?? ''}
@@ -475,7 +681,7 @@ function CategoryCard({
               aria-label={t('import.category.existsHint')}
               value={category.useExisting ? 'existing' : 'new'}
               onChange={(event) => void onCategory({ useExisting: event.target.value === 'existing' })}
-              className="sm:w-80"
+              className="sm:w-80 [&_select]:h-11"
             >
               <option value="existing">{t('import.category.useExisting', { name: title })}</option>
               <option value="new">{t('import.category.createNew')}</option>
@@ -534,10 +740,10 @@ function ProductRow({
   return (
     <li className="flex flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-foreground">
           <input
             type="checkbox"
-            className="h-4 w-4"
+            className="h-5 w-5 shrink-0"
             checked={product.included}
             onChange={(event) => void onChange({ included: event.target.checked })}
           />
@@ -562,6 +768,7 @@ function ProductRow({
             </label>
             <Input
               id={`p-${product.id}-${code}`}
+              className="h-11"
               key={`${code}-${product.names[code] ?? ''}`}
               dir={localeDirection(code)}
               defaultValue={product.names[code] ?? ''}
@@ -581,6 +788,7 @@ function ProductRow({
             </label>
             <Input
               id={`pr-${product.id}`}
+              className="h-11"
               key={`price-${product.price ?? ''}`}
               inputMode="decimal"
               dir="ltr"
@@ -623,7 +831,7 @@ function ProductRow({
         </div>
       ) : descriptionLocales.length > 0 ? (
         <div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setAddingDescription(true)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={() => setAddingDescription(true)}>
             {t('import.product.addDescription')}
           </Button>
         </div>
@@ -684,13 +892,13 @@ function ImportPhoto({ choice, context, onSelect, onAlternatives, disabled }: {
         className="flex h-20 w-20 items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span aria-hidden="true" className="text-2xl">+</span>
       </button>}
-      <button type="button" disabled={disabled} onClick={onAlternatives} className="rounded text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+      <button type="button" disabled={disabled} onClick={onAlternatives} className="min-h-11 rounded text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
         {t(candidate ? 'menu.picker.more' : 'menu.picker.choose')}
       </button>
       {stale ? (
         <div className="text-xs text-muted-foreground">
           <p>{t('import.images.stale')}</p>
-          <button type="button" disabled={disabled} onClick={() => onSelect(null)} className="rounded font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring">{t('import.images.skip')}</button>
+          <button type="button" disabled={disabled} onClick={() => onSelect(null)} className="min-h-11 rounded font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring">{t('import.images.skip')}</button>
         </div>
       ) : null}
     </div>

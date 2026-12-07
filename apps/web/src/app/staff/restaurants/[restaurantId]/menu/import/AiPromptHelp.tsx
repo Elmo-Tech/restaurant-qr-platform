@@ -35,7 +35,7 @@ export function AiPromptHelp() {
 
   return (
     <details className="mt-1 rounded-md border border-border bg-card">
-      <summary className="cursor-pointer select-none px-3 py-2.5 text-sm font-medium text-foreground">
+      <summary className="flex min-h-11 cursor-pointer select-none items-center px-3 py-2.5 text-sm font-medium text-foreground">
         {t('import.ai.summary')}
       </summary>
       <div className="flex flex-col gap-3 border-t border-border px-3 py-3">
@@ -50,7 +50,7 @@ export function AiPromptHelp() {
           className="w-full resize-y rounded-md border border-input bg-background p-3 text-start font-mono text-xs leading-relaxed text-foreground"
         />
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="button" variant="secondary" size="sm" onClick={() => void copyPrompt()}>
+          <Button type="button" variant="secondary" size="sm" className="min-h-11" onClick={() => void copyPrompt()}>
             {t('import.ai.copy')}
           </Button>
           <span role="status" className={copy === 'failed' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>

@@ -45,6 +45,11 @@ export function menuImportErrorKey(caught: unknown): MessageKey | null {
       return 'import.error.featureOff';
     case 'PERMISSION_DENIED':
       return 'import.error.permission';
+    // Phase 6A-8: the job moved on without this screen (another tab or person, or an approval whose answer was lost).
+    case 'IMPORT_ALREADY_APPROVED':
+      return 'import.error.alreadyApproved';
+    case 'IMPORT_NOT_READY':
+      return 'import.error.notReady';
     default:
       return null;
   }

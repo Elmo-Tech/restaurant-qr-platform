@@ -27,6 +27,9 @@
  *   GET   /suggestions, GET/PUT /products/:id/suggestions
  *   POST  /food-image-suggestions                   answers with `state.foodImageCandidates` (none by default); PUT /food-image-suggestions/PRODUCT/:id assigns one.
  *                                                   Smart Image Matching itself is not under test; only the Staff UI's staged choice is.
+ *   GET   /menu-imports, /menu-imports/:id, /menu-imports/:id/draft        Menu Import (Phase 6A-8): jobs come from `seedImport(stub, options)`
+ *   PATCH /menu-imports/:id/categories/:cid, /products/:pid               edit the draft (names, price, included, useExisting)
+ *   POST  /menu-imports/:id/suggest-images, /approve, /discard            approve: 409 IMPORT_ALREADY_APPROVED / IMPORT_NOT_READY, 422 IMPORT_DRAFT_INCOMPLETE
  *   Every other route answers 404 NOT_FOUND and is recorded in `state.unknown`.
  *   Writes need `menu.manage` AND `allBranches` (answered 403 PERMISSION_DENIED otherwise), like the Backend guards.
  *
@@ -41,6 +44,8 @@
  *   delayResponse(method, pattern, { query })                  process the first matching request at once, answer it only on `rule.release()`
  *   (every rule matches the request PATH with `pattern`; the optional `query` regexp is also tested against the query string,
  *    e.g. `{ query: /categoryId=/ }` selects the per-Category Product reads and leaves the whole-catalogue read alone)
+ *   afterWrite(method, pattern, { status, code, times })  process the request FULLY (the write is applied), then answer with an error:
+ *                                                              a response that was lost after the commit
  *   clearRules()                                               drop every fail / hold rule (parked requests are released)
  *   setPermissions / setAllBranches / setRestaurant           change the member's authority
  *   product(id), variants(id)                                  read the stored rows (a test's source of truth for "what was saved")
@@ -175,6 +180,40 @@ function seedLargeCatalogue({ count = 50, categoryCount = 4, menuName = 'Main Me
   return { menus: [menu], categories, products, variants: {} };
 }
 
+/* ------------------------------------------------------------------ Menu Import fixtures (Phase 6A-8) */
+
+const IMPORT_ID = 'f1000000-0000-4000-8000-000000000001';
+const importRowId = (n) => `f2000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+/**
+ * Adds one import job to `stub` and returns its public id. Default draft (every row valid, English + Arabic names):
+ *   Starters: Hummus 25.00, Falafel 18.00    Mains: Grilled Chicken 95.00, Kofta Platter 120.00
+ * `categories` replaces it: [{ names: { en, ar? }, products: [{ en, ar?, price, description? }] }].
+ */
+function seedImport(stub, { status = 'READY_FOR_REVIEW', fileName = 'menu.pdf', categories = null, publicId = IMPORT_ID } = {}) {
+  const plan = categories ?? [
+    { names: { en: 'Starters', ar: 'مقبلات' }, products: [{ en: 'Hummus', ar: 'حمص', price: '25.00' }, { en: 'Falafel', ar: 'فلافل', price: '18.00' }] },
+    { names: { en: 'Mains', ar: 'أطباق رئيسية' }, products: [{ en: 'Grilled Chicken', ar: 'دجاج مشوي', price: '95.00' }, { en: 'Kofta Platter', ar: 'طبق كفتة', price: '120.00' }] },
+  ];
+  let n = 0;
+  const draft = {
+    categories: plan.map((category) => ({
+      id: importRowId(++n), included: true, names: { ...category.names }, matchedCategoryId: null, useExisting: false,
+      products: category.products.map((product) => ({
+        id: importRowId(++n), included: true, names: { en: product.en, ...(product.ar ? { ar: product.ar } : {}) },
+        descriptions: product.description ? { en: product.description } : {}, price: product.price ?? null, sizes: [],
+        confidence: 'HIGH', matchedProductId: null,
+      })),
+    })),
+  };
+  const job = {
+    publicId, status, sourceType: 'PDF', sourceFileName: fileName, targetMenuId: ID.menuMain, detectedLocales: ['en', 'ar'],
+    errorCode: null, warnings: [], startedAt: new Date().toISOString(), finishedAt: null, approvedAt: null,
+  };
+  stub.state.imports.push({ job, draft, approveBodies: [] });
+  return publicId;
+}
+
 /* ------------------------------------------------------------------ the stub */
 
 /**
@@ -186,6 +225,7 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     menus: catalogue.menus, categories: catalogue.categories, products: catalogue.products,
     variantsByProduct: catalogue.variants ?? {}, variantTranslations: {}, suggestionsByProduct: {},
     calls: [], unknown: [], rules: [], nextId: 1000, auth: { status: 200 }, foodImageCandidates: [],
+    imports: [], importSuggestionRows: 3,
   };
   const newId = (prefix) => `${prefix}-0000-4000-8000-${String(++state.nextId).padStart(12, '0')}`;
   const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -229,8 +269,14 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
     state.rules.push(rule);
     return rule;
   };
+  /** The write is applied, the answer is lost (an error answer, or a dropped connection): the outcome the caller cannot see. */
+  const afterWrite = (method, pattern, { status = 503, code = 'SERVICE_UNAVAILABLE', message = 'Temporarily unavailable', times = 1, query = null } = {}) => {
+    const rule = { kind: 'afterWrite', method, pattern, query, status, code, message, left: times };
+    state.rules.push(rule);
+    return rule;
+  };
   const clearRules = () => {
-    const holds = state.rules.filter((rule) => rule.kind !== 'fail');
+    const holds = state.rules.filter((rule) => rule.kind === 'hold' || rule.kind === 'delay');
     state.rules = [];
     holds.forEach((rule) => rule.parked.splice(0).forEach((run) => run()));
   };
@@ -284,6 +330,12 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
       rule.left -= 1;
       return error(rule.status, rule.code, rule.message);
     }
+    if (rule?.kind === 'afterWrite') {
+      rule.left -= 1;
+      const lost = () => error(rule.status, rule.code, rule.message);
+      // A refusal is answered as it is (nothing was committed); only a success is replaced by the lost answer.
+      return route(url, req, body, { send: lost, data: lost, error, denied });
+    }
     if (rule?.kind === 'hold') {
       rule.parked.push(() => (rule.failOnRelease
         ? error(rule.failOnRelease.status ?? 503, rule.failOnRelease.code ?? 'SERVICE_UNAVAILABLE', rule.failOnRelease.message ?? 'Temporarily unavailable')
@@ -301,6 +353,81 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
       });
     }
     return route(url, req, body, { send, data, error, denied });
+  }
+
+  /** Menu Import routes. The job and draft come from `seedImport`; the rules below mirror `MenuImportService` only as far as the UI needs. */
+  function importApi(id, tail, method, body, { data, error }) {
+    const jobView = (entry) => clone(entry.job);
+    if (!id) return method === 'GET' ? data(state.imports.map(jobView)) : error(404, 'NOT_FOUND', 'No stub route');
+    const entry = state.imports.find((candidate) => candidate.job.publicId === id);
+    if (!entry) return error(404, 'IMPORT_NOT_FOUND', 'Import not found.');
+    const isReady = () => entry.job.status === 'READY_FOR_REVIEW';
+    const blockersOf = (product) => [
+      ...(product.price === null && product.sizes.length < 2 ? ['MISSING_PRICE'] : []),
+      ...(!product.names.en ? ['MISSING_NAME'] : []),
+    ];
+    const draftView = () => {
+      let blockerCount = 0;
+      const categories = entry.draft.categories.map((category) => ({
+        ...clone(category),
+        flags: category.names.en ? [] : ['MISSING_NAME'],
+        products: category.products.map((product) => {
+          const flags = blockersOf(product);
+          if (category.included && product.included) blockerCount += flags.length;
+          return { ...clone(product), flags };
+        }),
+      }));
+      return { job: jobView(entry), defaultLocale: 'en', activeLocales: ['en', 'ar'], categories, blockerCount, stagedUploads: [] };
+    };
+    if (tail === '' && method === 'GET') return data(jobView(entry));
+    if (tail === 'draft' && method === 'GET') return isReady() ? data(draftView()) : error(409, 'IMPORT_NOT_READY', 'This import is not waiting for review.');
+    const edit = tail.match(/^(categories|products)\/([^/]+)$/);
+    if (edit && method === 'PATCH') {
+      if (!isReady()) return error(409, 'IMPORT_NOT_READY', 'This import is not waiting for review.');
+      const input = body ?? {};
+      const rows = edit[1] === 'categories' ? entry.draft.categories : entry.draft.categories.flatMap((category) => category.products);
+      const row = rows.find((candidate) => candidate.id === edit[2]);
+      if (!row) return error(404, 'IMPORT_NOT_FOUND', 'Row not found.');
+      if ('included' in input) row.included = Boolean(input.included);
+      if ('useExisting' in input) row.useExisting = Boolean(input.useExisting);
+      if ('price' in input) row.price = input.price;
+      for (const key of ['names', 'descriptions']) {
+        if (!input[key]) continue;
+        for (const [locale, text] of Object.entries(input[key])) {
+          if (text === null || text === '') delete row[key][locale]; else row[key][locale] = text;
+        }
+      }
+      return data({ ok: true });
+    }
+    if (tail === 'suggest-images' && method === 'POST') {
+      if (!isReady()) return error(409, 'IMPORT_NOT_READY', 'This import is not waiting for review.');
+      const rows = [];
+      for (const category of entry.draft.categories) {
+        if (!category.included || !category.products.some((product) => product.included)) continue;
+        for (const product of category.products.filter((candidate) => candidate.included)) rows.push(product.id);
+      }
+      return data(rows.slice(0, state.importSuggestionRows).map((rowId, index) => {
+        const imageId = `eeeeeeee-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+        return { rowId, contextKey: (rowId.replace(/[^0-9a-f]/g, '') + 'a'.repeat(64)).slice(0, 64), candidates: [{ imageId, expectedRevision: 1, assetPath: `/media/${imageId}.png` }] };
+      }));
+    }
+    if (tail === 'approve' && method === 'POST') {
+      entry.approveBodies.push(body);
+      if (entry.job.status === 'APPROVED') return error(409, 'IMPORT_ALREADY_APPROVED', 'This import was already approved.');
+      if (!isReady()) return error(409, 'IMPORT_NOT_READY', 'This import is not waiting for review.');
+      if (draftView().blockerCount > 0) return error(422, 'IMPORT_DRAFT_INCOMPLETE', 'Some items still need a name or a price.');
+      const included = entry.draft.categories.filter((category) => category.included);
+      const productsCreated = included.reduce((sum, category) => sum + category.products.filter((product) => product.included).length, 0);
+      entry.job.status = 'APPROVED';
+      entry.job.approvedAt = new Date().toISOString();
+      return data({ categoriesCreated: included.filter((category) => !category.useExisting).length, productsCreated });
+    }
+    if (tail === 'discard' && method === 'POST') {
+      if (!isReady()) return error(409, 'IMPORT_NOT_READY', 'This import is not waiting for review.');
+      entry.job.status = 'DISCARDED';
+      return data({ discarded: true });
+    }
+    return error(404, 'NOT_FOUND', `No stub route for ${method} imports/${id}/${tail}`);
   }
 
   function route(url, req, body, { send, data, error, denied }) {
@@ -572,8 +699,17 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
       if (!target) return error(404, 'MENU_IMAGE_TARGET_NOT_FOUND', 'Menu item not found.');
       const chosen = state.foodImageCandidates.find((candidate) => candidate.imageId === body?.imageId);
       if (!chosen) return error(409, 'FOOD_IMAGE_SELECTION_CHANGED', 'The image changed.');
+      // The Backend's precondition: the image the caller saw must still be the current one.
+      if ((body?.expectedCurrentImageAssetPath ?? null) !== target.primaryImageAssetPath) return error(409, 'FOOD_IMAGE_SELECTION_CHANGED', 'The image changed.');
       target.primaryImageAssetPath = chosen.assetPath;
       return data({ assetPath: chosen.assetPath });
+    }
+
+    // ---- Menu Import (Phase 6A-8)
+    const importRoute = rest.match(/^\/menu-imports(?:\/([^/]+)(?:\/(.*))?)?$/);
+    if (importRoute) {
+      if (!mayWrite) return denied();
+      return importApi(importRoute[1], importRoute[2] ?? '', method, body, { data, error });
     }
 
     state.unknown.push(`${method} ${path}`);
@@ -581,7 +717,13 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
   }
 
   return {
-    state, fail, hold, delayResponse, clearRules,
+    state, fail, hold, delayResponse, afterWrite, clearRules,
+    importEntry: (id) => state.imports.find((candidate) => candidate.job.publicId === id),
+    setImportStatus: (id, status, errorCode = null) => {
+      const entry = state.imports.find((candidate) => candidate.job.publicId === id);
+      entry.job.status = status;
+      entry.job.errorCode = errorCode;
+    },
     setPermissions: (list) => { state.permissions = [...list]; },
     setAllBranches: (value) => { state.allBranches = value; },
     setRestaurant: (value) => { state.restaurant = value; },
@@ -595,4 +737,4 @@ function createStub({ permissions = MENU_MANAGE, allBranches = true, restaurant 
   };
 }
 
-module.exports = { createStub, seedCatalogue, seedLargeCatalogue, makeProduct: product, pid, ID, RESTAURANT_ID, MENU_MANAGE, MENU_VIEW_ONLY, LOCALES, toMinor, fromMinor };
+module.exports = { createStub, seedImport, IMPORT_ID, importRowId, seedCatalogue, seedLargeCatalogue, makeProduct: product, pid, ID, RESTAURANT_ID, MENU_MANAGE, MENU_VIEW_ONLY, LOCALES, toMinor, fromMinor };

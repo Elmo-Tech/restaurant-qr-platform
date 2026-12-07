@@ -46,6 +46,7 @@ import { TranslationFields } from '../../../../../components/menu/TranslationFie
 import { ImageField } from '../../../../../components/menu/ImageField';
 import { useImageSuggestions, type ImageSuggestionsState } from '../../../../../lib/menu/use-image-suggestions';
 import { assignFoodImage } from '../../../../../lib/menu/food-image-api';
+import { reconcileImageAssignment } from '../../../../../lib/menu/image-assign-recovery';
 import { resolveAssetUrl } from '../../../../../lib/media/asset-url';
 import { ALL_PRODUCTS } from '../../../../../lib/menu/all-products';
 import { validateImageFile } from '../../../../../lib/menu/image-validation';
@@ -192,6 +193,8 @@ export function CategoryNavigation({
   const [imageError, setImageError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const lastCreateRequestRef = useRef(createRequest);
+  // Phase 6A-8: the Category fields an edit already saved while its chosen image could not be applied (see handleSubmit).
+  const savedFieldsRef = useRef<{ id: string; category: Category; form: CategoryFormState } | null>(null);
 
   const secondaryLocales = useMemo(
     () => locales?.locales.filter((row) => !row.isDefault && row.isActive).map((row) => row.locale) ?? [],
@@ -217,6 +220,7 @@ export function CategoryNavigation({
   });
 
   const startCreate = useCallback(() => {
+    savedFieldsRef.current = null;
     suggestions.reset();
     setMode('create');
     setEditingId(null);
@@ -237,6 +241,7 @@ export function CategoryNavigation({
   }, [canManage, createRequest, menuId, startCreate]);
 
   function startEdit(category: Category) {
+    savedFieldsRef.current = null;
     suggestions.reset();
     setMode('edit');
     setEditingId(category.id);
@@ -248,6 +253,7 @@ export function CategoryNavigation({
   }
 
   function cancelForm() {
+    savedFieldsRef.current = null;
     suggestions.reset();
     setMode('idle');
     setEditingId(null);
@@ -479,34 +485,62 @@ export function CategoryNavigation({
         setEditingId(null);
       } else if (mode === 'edit' && editingId) {
         const isMoving = form.targetMenuId !== KEEP_CURRENT_MENU;
-        const updated = await menuApi.updateCategory(restaurantId, editingId, {
-          ...(isMoving ? { menuId: form.targetMenuId } : {}),
-          name: form.name,
-          description: form.description.trim() === '' ? null : form.description,
-          status: form.status,
-          displayOrder,
-        });
+        // Phase 6A-8: a retry after a failed image assignment sends only the image -- the fields that were already
+        // saved are not written a second time (the form is still exactly what that successful write carried).
+        const retained = savedFieldsRef.current;
+        const fieldsAlreadySaved = retained !== null && retained.id === editingId && !isMoving &&
+          JSON.stringify(retained.form) === JSON.stringify(form);
+        const updated = fieldsAlreadySaved
+          ? retained.category
+          : await menuApi.updateCategory(restaurantId, editingId, {
+              ...(isMoving ? { menuId: form.targetMenuId } : {}),
+              name: form.name,
+              description: form.description.trim() === '' ? null : form.description,
+              status: form.status,
+              displayOrder,
+            });
+        savedFieldsRef.current = null;
         let finalCategory = updated;
         if (suggestions.pending) {
+          const chosen = suggestions.pending;
           try {
-            const image = await assignFoodImage(restaurantId, 'CATEGORY', editingId, suggestions.pending, editingImageAssetPath);
+            const image = await assignFoodImage(restaurantId, 'CATEGORY', editingId, chosen, editingImageAssetPath);
             finalCategory = { ...updated, imageAssetPath: image.assetPath };
           } catch (error) {
             if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
-            suggestions.reset();
-            setEditingImageAssetPath(updated.imageAssetPath);
-            setForm(toFormState(updated));
-            setImageError(describeError(error));
-            setFormError(t('menu.image.savedWithoutSuggested'));
-            // Moving is already committed; follow the existing moved-category flow.
-            if (isMoving) {
-              setMode('idle');
-              setEditingId(null);
-              onMoved(updated);
+            const recovery = await reconcileImageAssignment({
+              failure: error,
+              chosenAssetPath: chosen.assetPath,
+              readServerAssetPath: async () => {
+                const rows = await menuApi.listCategories(restaurantId);
+                const row = rows.find((candidate) => candidate.id === editingId);
+                if (!row) throw new Error('category not in the answer');
+                return row.imageAssetPath;
+              },
+            });
+            if (recovery.outcome === 'applied') {
+              // The write did commit; only its answer was lost. Nothing to repeat.
+              finalCategory = { ...updated, imageAssetPath: recovery.assetPath };
             } else {
-              onUpdated(updated);
+              // The saved fields stand; the chosen image stays selected so Save can retry exactly that (and nothing else).
+              const serverPath = recovery.serverAssetPath === undefined ? updated.imageAssetPath : recovery.serverAssetPath;
+              const saved = { ...updated, imageAssetPath: serverPath };
+              setEditingImageAssetPath(serverPath);
+              setForm(toFormState(updated));
+              setImageError(recovery.uncertain ? t('menu.image.uncertain') : describeError(error));
+              setFormError(t(recovery.uncertain ? 'menu.image.uncertain' : 'menu.image.savedWithoutSuggested'));
+              // Moving is already committed; follow the existing moved-category flow (the dialog closes with the move).
+              if (isMoving) {
+                suggestions.reset();
+                setMode('idle');
+                setEditingId(null);
+                onMoved(saved);
+              } else {
+                savedFieldsRef.current = { id: editingId, category: updated, form: toFormState(updated) };
+                onUpdated(saved);
+              }
+              return;
             }
-            return;
           }
         }
         suggestions.reset();

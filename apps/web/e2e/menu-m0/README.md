@@ -25,7 +25,7 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 
 | File | What it covers |
 | --- | --- |
-| `stub-api.cjs` | The in-memory API: menus, categories, products, sizes, translations, availability, reorder, image, suggestions; `fail` / `hold` / `after` controls and call recording. |
+| `stub-api.cjs` | The in-memory API: menus, categories, products, sizes, translations, availability, reorder, image, suggestions, Menu Import jobs and drafts (`seedImport`); `fail` / `hold` / `delayResponse` / `afterWrite` controls and call recording. |
 | `helpers.cjs` | Reads the shipped EN/AR strings from `src/lib/i18n/messages` (so wording changes fail loudly), stub lifecycle, selectors. |
 | `list.spec.cjs` | Product listing, category / menu context, search, status and availability filters, open-in-editor and Back, reorder (and when it is withheld). |
 | `availability.spec.cjs` | The one-tap sold-out switch: in-flight state, server-confirmed state, failure restore, INACTIVE vs SOLD_OUT, keyboard. |
@@ -40,6 +40,9 @@ set `PLAYWRIGHT_BROWSERS_PATH` to a writable folder and install Chromium there o
 | `first-use.spec.cjs` | **Phase 6A-6**: the complete first-use journey (no Menu → first Menu → first Category → first Product) driven only by contextual empty states; Add Product visible with actionable guidance while no Category exists and never opening the Product editor early; permission variants (view-only, Branch-scoped) with honest read-only guidance and no fake action; failure recovery for the first Menu create, the first Category create and Start Fresh (nothing created, typed values kept, exactly one row after the retry); Start Fresh as a secondary Manage-menu action with unchanged acknowledgement, request body and archival behaviour; keyboard operation of the Manage menu; EN LTR / AR RTL at 320 / 390 px. |
 | `reorder.spec.cjs` | **Phase 6A-7**: the reorder safety of the workspace -- one write per list at a time (the controls wait and say so while the order is saved), a move made during a write (queued, sent after it, never overlapping), a write whose list the User has left (never applied to the list on screen), `ORDER_MISMATCH` (its own message and an authoritative reload), a failed write (the Backend's order comes back and the controls work again), the Category rail's own order, Arabic RTL and a phone. Its second `describe` (*reorder reconciliation*) covers the stabilization: a failed reorder after navigating to All products, away-and-back before a successful write settles, an abandoned queued reorder, a second reorder refused while the reload is delayed, a failed reload followed by Retry (no repeated write), an unrelated list that stays unlocked, and a stale reconcile that never overwrites a confirmed availability. Its third `describe` (*membership and Category order*) covers the final consistency fixes: after `ORDER_MISMATCH` the recovery reflects Products added to / removed from the Category in the snapshot, the All products view and the rail counts (also while the User is on All products, and while a confirmed availability must survive a late answer), the wording says the list *changed*, and a confirmed Category reorder or a Category order answered during a recovery rebuilds a visible All products view. |
 | `performance.spec.cjs` | **Phase 6A-7**: the request pattern of the workspace and the editor with 50 and 200 Products -- prints the request count, the transferred bytes and the time of every step (`K2_MEASURE_OUT=<file>` writes the lines to a file) and asserts that a Category never reads the whole catalogue and that the workspace reads it once per visit. |
+| `import-recovery.spec.cjs` | **Phase 6A-8**: Menu Import approval recovery -- `IMPORT_ALREADY_APPROVED` and `IMPORT_NOT_READY` settled from the job status, a lost answer after the commit never re-approved (`afterWrite`), a safe retry of the same approval with edits / image selections / status kept, the locked state (answer lost and status unreadable) with Refresh status, Back to menu, a double tap sending one request, a permission refusal mapped through `menuImportErrorKey`, Arabic RTL; and job polling on a fake page clock -- no overlapping requests, back-off schedule, stop after the cap, an immediate pause on a definite refusal, Check again, no polling after a settled job or after leaving. |
+| `image-assign-recovery.spec.cjs` | **Phase 6A-8**: edit-mode Smart Image Matching assignment -- `FOOD_IMAGE_CHANGED` in English and Arabic, the choice kept after a failure, Save retrying only the image (no second product write), an answer lost after the commit recognised from the Backend's image path, an uncertain read recovered on the next Save, and the retry's precondition following what the Backend holds. |
+| `import-mobile.spec.cjs` | **Phase 6A-8**: the import review at 320 / 360 / 390 / 430 px in English LTR and Arabic RTL -- no overflow, 44 px targets, the sticky footer inside the screen above the mobile navigation (default, with suggested images, and the tallest recovery state), a focused field never left under it, and the paused-polling recovery at 320 px. |
 | `responsive.spec.cjs` | EN LTR / AR RTL at 320 / 390 / 1365 px: direction, no horizontal overflow, long Latin and Arabic names, mixed-direction prices; core flows once in Arabic; screenshots. |
 
 ## Pinned today, changed on purpose later
@@ -90,6 +93,13 @@ Only assertions whose behaviour 6A-7 replaces were changed:
 - The "All products" view no longer reads the Restaurant's Product catalogue again: it is served from the snapshot
   the rail's counts already read (`performance.spec.cjs` asserts one catalogue read per workspace visit). The
   Product list of a Category is unchanged.
+
+## Changed by Phase 6A-8 (import review and image recovery), on purpose
+
+No existing assertion was changed. Two shared facts moved:
+
+- `menu.image.savedWithoutSuggested` has new wording (the image is now *still selected*; Save retries it). Specs read the string from the messages, so `safe-save.spec.cjs` ("a failed assignment still confirms the fields that were saved...") passes unchanged.
+- The stub's image assignment now enforces the Backend's precondition (`expectedCurrentImageAssetPath` must equal the stored image, else `409 FOOD_IMAGE_SELECTION_CHANGED`), so a retry after a lost success behaves like the real Backend.
 
 ## Not asserted (known gaps, owned by later PRs)
 

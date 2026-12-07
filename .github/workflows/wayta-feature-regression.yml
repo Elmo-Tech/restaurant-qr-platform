@@ -85,6 +85,8 @@ jobs:
           node --experimental-strip-types --test
           apps/web/src/lib/menu-import/access.test.mjs
           apps/web/src/lib/menu-import/image-review.test.mjs
+          apps/web/src/lib/menu-import/approval-recovery.test.mjs
+          apps/web/src/lib/menu-import/job-poller.test.mjs
           apps/web/src/lib/staff/menu-hub.contract.test.mjs
           apps/web/src/lib/staff/mobile-navigation.test.mjs
           apps/web/src/lib/staff/mobile-navigation.contract.test.mjs
@@ -107,6 +109,7 @@ jobs:
           apps/web/src/lib/menu/daily-operations.test.mjs
           apps/web/src/lib/menu/menu-context-url.test.mjs
           apps/web/src/lib/menu/reorder-coordinator.test.mjs
+          apps/web/src/lib/menu/image-assign-recovery.test.mjs
 
       - name: Dashboard D1 source recovery and WhatsApp safeguards
         run: >-
@@ -324,6 +327,13 @@ jobs:
           src/lib/menu/daily-operations.ts
           src/lib/menu/menu-context-url.ts
           src/lib/menu/reorder-coordinator.ts
+          src/lib/menu/image-assign-recovery.ts
+          src/lib/menu-import/access.ts
+          src/lib/menu-import/approval-recovery.ts
+          src/lib/menu-import/job-poller.ts
+          src/lib/i18n/messages/menuImport.ts
+          'src/app/staff/restaurants/[restaurantId]/menu/import/ImportReview.tsx'
+          'src/app/staff/restaurants/[restaurantId]/menu/import/MenuImportWorkspace.tsx'
           src/lib/menu/use-unsaved-changes-guard.ts
           src/lib/contact/international-phone.ts
           src/lib/kitchen/board-state.ts

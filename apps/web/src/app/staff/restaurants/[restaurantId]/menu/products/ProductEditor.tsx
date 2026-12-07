@@ -37,6 +37,7 @@ import { TranslationFields } from '../../../../../../components/menu/Translation
 import { ImageField } from '../../../../../../components/menu/ImageField';
 import { useImageSuggestions } from '../../../../../../lib/menu/use-image-suggestions';
 import { assignFoodImage } from '../../../../../../lib/menu/food-image-api';
+import { reconcileImageAssignment } from '../../../../../../lib/menu/image-assign-recovery';
 import { resolveAssetUrl } from '../../../../../../lib/media/asset-url';
 import { validateImageFile } from '../../../../../../lib/menu/image-validation';
 import { ModifiersSection } from './ModifiersSection';
@@ -793,19 +794,41 @@ export function ProductEditor({
       const confirmedImageAssetPath = updated ? updated.primaryImageAssetPath : (product?.primaryImageAssetPath ?? null);
       let finalImageAssetPath = confirmedImageAssetPath;
       let imageAssignmentFailed = false;
+      let imageAssignmentUncertain = false;
       if (suggestions.pending) {
+        const chosen = suggestions.pending;
         try {
           const image = await assignFoodImage(
-            restaurantId, 'PRODUCT', productId, suggestions.pending, confirmedImageAssetPath,
+            restaurantId, 'PRODUCT', productId, chosen, confirmedImageAssetPath,
           );
           finalImageAssetPath = image.assetPath;
           if (isCurrent()) setImageError(null);
+          if (isCurrent()) suggestions.reset();
         } catch (error) {
           if (isUnauthenticatedError(error)) { redirectToLogin(); return; }
-          imageAssignmentFailed = true;
-          if (isCurrent()) setImageError(describeError(error));
+          // Phase 6A-8: a failed assignment never drops the choice. The Backend's own image path settles whether it
+          // did happen after all (a lost answer); otherwise the choice stays selected, Save retries only the image
+          // (the fields above are already the new baseline) and the path the Backend holds becomes its precondition.
+          const recovery = await reconcileImageAssignment({
+            failure: error,
+            chosenAssetPath: chosen.assetPath,
+            readServerAssetPath: async () => {
+              const rows = await menuApi.listProducts(restaurantId, updated?.categoryId ?? product?.categoryId);
+              const row = rows.find((candidate) => candidate.id === productId);
+              if (!row) throw new Error('product not in the answer');
+              return row.primaryImageAssetPath;
+            },
+          });
+          if (recovery.outcome === 'applied') {
+            finalImageAssetPath = recovery.assetPath;
+            if (isCurrent()) { setImageError(null); suggestions.reset(); }
+          } else {
+            imageAssignmentFailed = true;
+            imageAssignmentUncertain = recovery.uncertain;
+            if (recovery.serverAssetPath !== undefined) finalImageAssetPath = recovery.serverAssetPath;
+            if (isCurrent()) setImageError(recovery.uncertain ? t('menu.image.uncertain') : describeError(error));
+          }
         }
-        if (isCurrent()) suggestions.reset();
       }
 
       // 3. Late response: the user left, or a reload replaced the snapshot this save started from.
@@ -841,7 +864,7 @@ export function ProductEditor({
         availabilityWarning
           ? t('product.availabilityFailed', { reason: availabilityWarning })
           : imageAssignmentFailed
-            ? t('menu.image.savedWithoutSuggested')
+            ? t(imageAssignmentUncertain ? 'menu.image.uncertain' : 'menu.image.savedWithoutSuggested')
             : reconciled.availabilityChangedElsewhere
               ? t('product.savedAvailabilityElsewhere', {
                   state: reconciled.baseline.availability === 'SOLD_OUT' ? t('menu.badge.soldOut') : t('menu.badge.available'),

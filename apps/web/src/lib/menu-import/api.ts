@@ -31,8 +31,8 @@ export async function listImports(restaurantId: string): Promise<ImportJob[]> {
   return body.data;
 }
 
-export async function getImport(restaurantId: string, publicId: string): Promise<ImportJob> {
-  const body = await apiFetch<{ data: ImportJob }>(`${base(restaurantId)}/${publicId}`);
+export async function getImport(restaurantId: string, publicId: string, signal?: AbortSignal): Promise<ImportJob> {
+  const body = await apiFetch<{ data: ImportJob }>(`${base(restaurantId)}/${publicId}`, { signal });
   return body.data;
 }
 
