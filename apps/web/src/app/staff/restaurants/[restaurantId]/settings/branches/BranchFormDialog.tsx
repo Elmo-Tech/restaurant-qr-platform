@@ -4,7 +4,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import * as branchesApi from '../../../../../../lib/branches/api';
 import type { BranchItem } from '../../../../../../lib/branches/types';
-import { validationFieldCode } from '../../../../../../lib/api/errors';
+import { ApiError, validationFieldCode } from '../../../../../../lib/api/errors';
 import {
   describeError,
   isUnauthenticatedError,
@@ -36,8 +36,15 @@ export interface BranchFormDialogProps {
   defaultTimezone: string;
   /** The Restaurant's own WhatsApp number (the fallback); `undefined` while it is not known yet. */
   restaurantWhatsappNumber?: string | null;
+  /** DEC-078: `branches.manage` AND all-branches scope. Others see the effective number read-only. UX only. */
+  canEditWhatsapp: boolean;
   onClose: () => void;
   onSaved: (branch: BranchItem, mode: 'create' | 'edit') => void;
+}
+
+/** Digits only, to compare two WhatsApp numbers whatever their formatting (null = no number). */
+function digitsOf(value: string | null | undefined): string {
+  return (value ?? '').replace(/\D/g, '');
 }
 
 export function BranchFormDialog(props: BranchFormDialogProps) {
@@ -52,6 +59,7 @@ function BranchForm({
   target,
   defaultTimezone,
   restaurantWhatsappNumber,
+  canEditWhatsapp,
   onClose,
   onSaved,
 }: Omit<BranchFormDialogProps, 'target'> & { target: 'create' | BranchItem }) {
@@ -69,6 +77,8 @@ function BranchForm({
     phoneDraftFromStored(isCreate ? null : target.whatsappNumber),
   );
   const [whatsappError, setWhatsappError] = useState<string | null>(null);
+  /** The changed destination waiting for the explicit "Confirm and save" (DEC-078); null = nothing pending. */
+  const [pendingConfirm, setPendingConfirm] = useState<{ from: string | null; to: string | null } | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [timezoneError, setTimezoneError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -89,7 +99,7 @@ function BranchForm({
     // rewritten, and clearing the field (or the reset button) sends `null` so the Branch falls back.
     let whatsappNumber: string | null | undefined;
     let nextWhatsappError: string | null = null;
-    if (whatsapp.edited) {
+    if (canEditWhatsapp && whatsapp.edited) {
       const checked = normalizePhoneDraft(whatsapp);
       if (checked.valid) whatsappNumber = checked.value;
       else nextWhatsappError = t('contact.error.whatsapp');
@@ -102,9 +112,29 @@ function BranchForm({
     setFormError(null);
     if (nextNameError || nextTimezoneError || nextWhatsappError) return;
 
+    // DEC-078: a changed or cleared effective destination is saved only after a second, explicit action.
+    // Comparing effective numbers (not the typed field) means re-typing the same number, or typing the
+    // Restaurant number into a Branch that already uses it, never asks.
+    let confirmed = false;
+    if (whatsappNumber !== undefined) {
+      const from = isCreate ? (restaurantWhatsappNumber ?? null) : target.whatsappRouting.effectiveNumber;
+      const fallback = restaurantWhatsappNumber ?? (isCreate ? null : target.whatsappRouting.restaurantNumber);
+      const to = whatsappNumber ?? fallback;
+      if (digitsOf(from) !== digitsOf(to)) {
+        if (!pendingConfirm || digitsOf(pendingConfirm.to) !== digitsOf(to)) {
+          setPendingConfirm({ from, to });
+          return;
+        }
+        confirmed = true;
+      }
+    }
+
     setIsSubmitting(true);
     try {
-      const payload = whatsappNumber === undefined ? values : { ...values, whatsappNumber };
+      const payload =
+        whatsappNumber === undefined
+          ? values
+          : { ...values, whatsappNumber, ...(confirmed ? { confirmWhatsappDestinationChange: true } : {}) };
       const saved = isCreate
         ? await branchesApi.createBranch(restaurantId, payload)
         : await branchesApi.updateBranch(restaurantId, target.id, payload);
@@ -118,6 +148,13 @@ function BranchForm({
         setTimezoneError(t('branches.form.error.timezoneInvalid'));
       } else if (validationFieldCode(error, 'whatsappNumber') === 'INVALID_PHONE') {
         setWhatsappError(t('contact.error.whatsapp'));
+      } else if (error instanceof ApiError && error.code === 'WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED') {
+        // The Backend is the authority: it saw a change the form did not (e.g. edited elsewhere meanwhile).
+        const details = (error.details ?? {}) as { currentNumber?: unknown; nextNumber?: unknown };
+        setPendingConfirm({
+          from: typeof details.currentNumber === 'string' ? details.currentNumber : null,
+          to: typeof details.nextNumber === 'string' ? details.nextNumber : null,
+        });
       } else {
         setFormError(describeError(error));
       }
@@ -129,14 +166,18 @@ function BranchForm({
   const storedOverride = isCreate ? null : target.whatsappNumber;
   const checkedWhatsapp = whatsapp.edited ? normalizePhoneDraft(whatsapp) : null;
   const draftOverride = checkedWhatsapp ? (checkedWhatsapp.valid ? checkedWhatsapp.value : undefined) : storedOverride;
+  const restaurantNumber = restaurantWhatsappNumber ?? (isCreate ? undefined : target.whatsappRouting.restaurantNumber);
   const effective =
     draftOverride === undefined
       ? undefined
       : draftOverride !== null && draftOverride !== ''
         ? { number: draftOverride, branch: true }
-        : restaurantWhatsappNumber === undefined
+        : restaurantNumber === undefined
           ? undefined
-          : { number: restaurantWhatsappNumber, branch: false };
+          : { number: restaurantNumber, branch: false };
+  // Tracking follows the NUMBER, not where it was typed: only the Restaurant's own number can be tracked.
+  const trackable = effective?.number != null && digitsOf(effective.number) === digitsOf(restaurantNumber ?? null);
+  const sameAsRestaurant = Boolean(effective?.branch && trackable);
   const hasOverrideToReset = whatsapp.edited ? whatsapp.national.trim() !== '' : storedOverride !== null;
 
   return (
@@ -148,6 +189,8 @@ function BranchForm({
       submitLabel={
         isSubmitting
           ? t('common.saving')
+          : pendingConfirm
+            ? t('branches.form.whatsappConfirmSubmit')
           : isCreate
             ? t('branches.form.createSubmit')
             : t('branches.form.editSubmit')
@@ -194,34 +237,47 @@ function BranchForm({
         </FormField>
 
         <div className="flex flex-col gap-2" data-testid="branch-whatsapp-field">
-          <InternationalPhoneField
-            id="branch-whatsapp"
-            label={`${t('branches.form.whatsapp')} (${t('common.optional')})`}
-            value={whatsapp}
-            onChange={(next) => {
-              setWhatsapp(next);
-              setWhatsappError(null);
-            }}
-            error={whatsappError ?? undefined}
-            disabled={isSubmitting}
-          />
-          <p className="text-xs text-muted-foreground">{t('branches.form.whatsappHint')}</p>
-          {hasOverrideToReset ? (
-            <div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={isSubmitting}
-                onClick={() => {
-                  setWhatsapp({ country: DEFAULT_PHONE_COUNTRY, national: '', edited: true });
+          {canEditWhatsapp ? (
+            <>
+              <InternationalPhoneField
+                id="branch-whatsapp"
+                label={`${t('branches.form.whatsapp')} (${t('common.optional')})`}
+                value={whatsapp}
+                onChange={(next) => {
+                  setWhatsapp(next);
                   setWhatsappError(null);
+                  setPendingConfirm(null);
                 }}
-              >
-                {t('branches.form.whatsappReset')}
-              </Button>
-            </div>
-          ) : null}
+                error={whatsappError ?? undefined}
+                disabled={isSubmitting}
+              />
+              <p className="text-xs text-muted-foreground">{t('branches.form.whatsappHint')}</p>
+              {hasOverrideToReset ? (
+                <div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      setWhatsapp({ country: DEFAULT_PHONE_COUNTRY, national: '', edited: true });
+                      setWhatsappError(null);
+                      setPendingConfirm(null);
+                    }}
+                  >
+                    {t('branches.form.whatsappReset')}
+                  </Button>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-medium text-foreground">{t('branches.form.whatsapp')}</p>
+              <p className="text-xs text-muted-foreground" data-testid="branch-whatsapp-restricted">
+                {t('branches.form.whatsappRestricted')}
+              </p>
+            </>
+          )}
           {effective ? (
             <p className="text-sm text-foreground" role="status" data-testid="branch-whatsapp-effective">
               {t('branches.form.whatsappEffective')}{' '}
@@ -229,7 +285,13 @@ function BranchForm({
                 <>
                   <bdi dir="ltr" className="font-semibold">{effective.number}</bdi>{' '}
                   <span className="text-muted-foreground">
-                    ({effective.branch ? t('branches.whatsapp.fromBranch') : t('branches.whatsapp.fromRestaurant')})
+                    (
+                    {sameAsRestaurant
+                      ? t('branches.whatsapp.sameAsRestaurant')
+                      : effective.branch
+                        ? t('branches.whatsapp.fromBranch')
+                        : t('branches.whatsapp.fromRestaurant')}
+                    )
                   </span>
                 </>
               ) : (
@@ -237,8 +299,21 @@ function BranchForm({
               )}
             </p>
           ) : null}
-          {effective?.branch ? (
+          {effective?.number && !trackable ? (
             <p className="text-xs text-muted-foreground">{t('branches.whatsapp.untrackedHelp')}</p>
+          ) : null}
+          {pendingConfirm ? (
+            <Alert variant="warning">
+              <div data-testid="branch-whatsapp-confirm" className="flex flex-col gap-1">
+                <p className="font-semibold">{t('branches.form.whatsappConfirmTitle')}</p>
+                <p>
+                  {t('branches.form.whatsappConfirmBody', {
+                    from: pendingConfirm.from ?? t('branches.whatsapp.none'),
+                    to: pendingConfirm.to ?? t('branches.whatsapp.none'),
+                  })}
+                </p>
+              </div>
+            </Alert>
           ) : null}
         </div>
 

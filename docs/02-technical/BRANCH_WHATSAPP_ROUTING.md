@@ -1,11 +1,11 @@
 # Branch-Level WhatsApp Routing With Restaurant Fallback
 
-**Status:** Draft implementation on an isolated branch. Not merged, not deployed. Owner approval of the product
-behavior (and the multi-number design in section 7) is still required; this document does not change
-`PROJECT_DECISIONS.md`.
+**Status:** Implemented on the Draft PR #133 branch. Not merged, not deployed. The behavior below is recorded as
+**DEC-078** in `PROJECT_DECISIONS.md` (owner-approved decisions). The multi-number connection design in section 7 is
+**deferred to the Customer Management work** and is not approved for implementation.
 
-Related: DEC-042 (WhatsApp ordering), DEC-043 (entitlements), DEC-062 (verified receipt tracking),
-`EVOLUTION_WHATSAPP_TRACKING.md`.
+Related: DEC-042 (WhatsApp ordering), DEC-043 (entitlements), DEC-062 (verified receipt tracking), DEC-078 (this
+feature), `EVOLUTION_WHATSAPP_TRACKING.md`.
 
 ## 1. What changed
 
@@ -41,7 +41,11 @@ Consequences, all explicit in the code and the UI:
 - Branch settings show the effective number, its source and a "Not tracked" badge for Branch numbers.
 - The Dashboard "Verified WhatsApp orders" count is Restaurant-connection-only by construction. Orders sent to Branch
   numbers are intentionally absent from it. (Section 7 describes how to include them.)
-- A Branch number equal to the Restaurant number *is* the connected number and stays trackable.
+- **Same number.** A Branch number that equals the Restaurant primary number (compared by digits) *is* the connected
+  number. It is stored on the Branch (`source: BRANCH`) but reported `matchesRestaurantNumber: true` and
+  `tracking: RESTAURANT_CONNECTION`; Staff see "Same as the restaurant number" and no "Not tracked" badge, and the
+  Guest response attempts a signed reference exactly as for the fallback. Only a **distinct** Branch number is
+  `NOT_CONNECTED` and untracked.
 - `WhatsappConnection.connect`, `verified`, `state`, `today` and `ingest` are untouched. Connecting still derives its
   expected number only from the Restaurant contact, so a Branch number can never be paired by accident.
 - Nothing claims a WhatsApp order as received: the Guest handoff still says opening the chat does not place an order,
@@ -66,8 +70,21 @@ column can stay in place. Dropping it is only needed to fully revert and only af
 - `GET /restaurants/:restaurantId/branches` (and create/update responses) add `whatsappNumber` and
   `whatsappRouting { override, restaurantNumber, effectiveNumber, source: BRANCH|RESTAURANT|NONE,
   tracking: RESTAURANT_CONNECTION|NOT_CONNECTED|NONE }`.
-- Guards and permissions are unchanged: `branches.manage` + `BranchManagementAccessGuard` (a Branch-scoped manager
-  can edit only an assigned Branch; the route Branch id is never trusted; another Tenant gets 403/404).
+- **Authority (DEC-078).** Setting, changing or clearing the number needs `branches.manage` **and** all-branches scope.
+  Create already required it (`AllBranchesRequiredGuard`). On `PATCH`, any request carrying `whatsappNumber` (or the
+  confirmation flag) from a Branch-scoped Membership is answered `403 PERMISSION_DENIED`
+  (`details.field = whatsappNumber`) before any work, even if the value is unchanged. A Branch-scoped manager keeps
+  every other field of their assigned Branches (`BranchManagementAccessGuard` and the route Branch id behaviour are
+  unchanged; another Tenant gets 403/404). The UI hides the field and reset for those users and shows the effective
+  number read-only with an explanation; an unedited form never sends the field.
+- **Explicit confirmation (DEC-078).** A save that changes or clears the Branch's *effective* destination is answered
+  `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED` with `details { currentNumber, nextNumber }` (null = no
+  destination) unless `confirmWhatsappDestinationChange: true`; only a literal `true` confirms. Applies to set,
+  replace and reset on update, and to create with a number that differs from the inherited one. No change (same
+  number in any format, the Restaurant number typed on a Branch already using it, clearing an override equal to the
+  Restaurant number, omitting the field) asks nothing. The form shows the change (from -> to, plus the untracked
+  note) and needs a second "Confirm and save" action; editing or resetting withdraws a pending confirmation and a
+  server 409 reopens it.
 
 ### Guest API
 
@@ -86,13 +103,14 @@ switch turned off after the first eligibility check never receives a message (`P
 ### Intentional limits
 
 - WhatsApp ordering still requires the Restaurant primary number (`WHATSAPP_NUMBER_REQUIRED`, clearing it switches
-  ordering off, setup readiness requires it). A Branch number does not enable WhatsApp ordering by itself, and
-  restaurants with branch numbers only are out of scope. If the primary number is cleared the override is retained
-  but unused.
+  ordering off, setup readiness requires it). A Branch number does not satisfy or enable it, and restaurants with
+  branch numbers only are out of scope. If the primary number is cleared the override is retained but unused
+  (verified by e2e).
 - The Branch number routes only while WhatsApp ordering is on (Settings > Ordering) and entitled. With ordering off
   the app takes Pickup/Delivery orders exactly as before.
 - The Guest "WhatsApp us" contact button (`GuestContact`) is a contact channel, not order routing. It continues to use
-  the Restaurant contact number. Whether it should show the nearest Branch number is a separate product decision.
+  the Restaurant contact number (verified by e2e: it never exposes a Branch number). Showing a Branch number there
+  would be a separate product decision.
 
 ## 4. Entry-point and readiness audit
 
@@ -113,15 +131,17 @@ switch turned off after the first eligibility check never receives a message (`P
 | 13 | Tracking `today` / Dashboard panel | same + `WhatsappOrdersPanel` | Unchanged; counts only receipts (Restaurant connection) |
 | 14 | Guest contact "WhatsApp us" | `GuestContact.tsx` | Unchanged (contact, not routing) |
 | 15 | Dev/demo seeders (`demo.service`, `dev-set-feature`) | | Unchanged; Branch column stays `NULL` |
+| 16 | Staff Branch create / update (`whatsappNumber`) | `branches.controller.ts`, `branches.service.ts`, `BranchFormDialog.tsx` | New: all-branches authority (403 otherwise), explicit confirmation of a changed/cleared effective destination (409), same-number labelling (DEC-078) |
 
 ## 5. Verification
 
 Backend unit (`whatsapp-destination`, `branches.service/controller/dto`, `whatsapp-tracking`), real-PostgreSQL
-e2e (`test/branch-whatsapp-routing-http.e2e-spec.ts`: column/CHECK, set/normalize/reset, permissions and tenancy,
-Pickup/Delivery routing and fallback, inactive/foreign Branch, missing/unusable numbers, APP ordering preserved,
-tracking untouched), web contract test, and a disposable browser-to-API suite
-(`apps/web/e2e/whatsapp-routing/run.sh`: Staff EN/AR settings, reset, tenancy/permissions, Guest Pickup/Delivery
-handoff, explicit unusable destination, inactive Branch). Exact commands and results are in the Draft PR.
+e2e (`test/branch-whatsapp-routing-http.e2e-spec.ts`: column/CHECK, set/normalize/reset, all-branches authority and
+tenancy, explicit confirmation, same-number labelling, Pickup/Delivery routing and fallback, inactive/foreign Branch,
+missing/unusable numbers, primary-number requirement and Guest contact preserved, APP ordering preserved, tracking
+untouched), web contract test, and a disposable browser-to-API suite (`apps/web/e2e/whatsapp-routing/run.sh`: Staff
+EN/AR settings with the confirmation step, reset, same-number, all-branches-only authority and tenancy, Guest
+Pickup/Delivery handoff, explicit unusable destination, inactive Branch). Exact commands and results are in the Draft PR.
 
 Not verified here: a live Evolution/WhatsApp device, production data, manual accessibility review, real device
 RTL screenshots.
@@ -130,12 +150,14 @@ RTL screenshots.
 
 - A Branch number is **untracked**: restaurants that rely on the verified count will not see orders sent to Branch
   numbers. This is displayed in settings but is a product trade-off until section 7 ships.
-- A Branch-scoped manager can change where their Branch's orders go (same power as editing the Branch phone today).
-  If that is too broad, require `allBranches` for this field (small guard change).
+- (Resolved by DEC-078) A Branch-scoped manager can no longer choose the destination; only all-branches managers can.
 - The Branch settings API response shape gained two fields (additive; four existing exact-shape e2e assertions were
   updated).
 - A mistyped but valid-looking number routes orders to a stranger. Mitigations: strict international validation,
-  visible effective number, one-click reset. No confirmation by sending a test message exists yet.
+  explicit confirmation of every change/clear (DEC-078), visible effective number, one-click reset. No test-message
+  confirmation exists; the confirmation is read-and-confirm, not proof of ownership of the number.
+- The confirmation compare-and-save is not atomic across concurrent editors (the Backend re-reads the stored number
+  just before the check): a race can at worst skip one prompt, never bypass authorization.
 
 ## 7. Tenant-safe multi-number connection design (for the customer-management work)
 
@@ -171,6 +193,7 @@ tenant-safe. Proposed (not implemented, needs owner approval; expand/contract mi
 7. **Changing or clearing a Branch number** must disconnect or re-verify its connection (a stale link to a number the
    Branch no longer uses must not keep producing receipts).
 
-Open decisions: who may pair a Branch number, connection limits and pricing, whether Branch-only restaurants
-(no primary number) are supported, whether the Guest "WhatsApp us" contact should follow the Branch number, and
-whether a test-message confirmation step is required when a number is saved.
+Deferred to Customer Management by DEC-078 (nothing here is implemented). Open decisions: who may pair a Branch
+number (authority for changing the number is already all-branches only), connection limits and pricing, whether
+Branch-only restaurants (no primary number) are supported, whether the Guest "WhatsApp us" contact should follow the
+Branch number, and whether a test-message confirmation step is required when a number is saved.

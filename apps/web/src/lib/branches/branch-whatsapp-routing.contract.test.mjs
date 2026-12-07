@@ -10,6 +10,8 @@ const settings = 'app/staff/restaurants/[restaurantId]/settings/branches';
 const dialog = read(`${settings}/BranchFormDialog.tsx`);
 const workspace = read(`${settings}/BranchesWorkspace.tsx`);
 const api = read('lib/branches/api.ts');
+const capabilities = read('lib/branches/capabilities.ts');
+const page = read(`${settings}/page.tsx`);
 const messages = read('lib/i18n/messages/branches.ts');
 const guestApi = read('lib/public-menu/orders-api.ts');
 const guestCopy = read('lib/public-menu/copy.ts');
@@ -25,11 +27,12 @@ test('the Branch number reuses the existing international phone field, validatio
 });
 
 test('only an edited number is sent; clearing or Reset sends null so the Restaurant number applies', () => {
-  assert.match(dialog, /if \(whatsapp\.edited\)/);
-  assert.match(dialog, /whatsappNumber === undefined \? values : \{ \.\.\.values, whatsappNumber \}/);
+  assert.match(dialog, /whatsapp\.edited\)/);
+  assert.match(dialog, /whatsappNumber === undefined\s*\? values\s*: \{ \.\.\.values, whatsappNumber/);
   assert.match(dialog, /setWhatsapp\(\{ country: DEFAULT_PHONE_COUNTRY, national: '', edited: true \}\)/);
   assert.match(dialog, /branches\.form\.whatsappReset/);
-  assert.match(api, /values\.whatsappNumber !== undefined \? \{ whatsappNumber: values\.whatsappNumber \}/);
+  assert.match(api, /values\.whatsappNumber !== undefined/);
+  assert.match(api, /confirmWhatsappDestinationChange: true/);
   // create and update both carry it
   assert.equal(api.match(/whatsappNumber: values\.whatsappNumber/g)?.length, 2);
 });
@@ -66,4 +69,34 @@ test('the Guest handles an unusable destination explicitly and never claims a Wh
   for (const line of english) assert.doesNotMatch(line, /\b(received|confirmed|placed)\b/i);
   // The handoff stays "prepare and open WhatsApp", never an order-confirmed state.
   assert.match(guestCopy, /Opening the chat alone does not place an order/);
+});
+
+test('DEC-078: only all-branches managers get the WhatsApp field; branch-scoped managers keep the other fields', () => {
+  assert.match(capabilities, /export function canEditBranchWhatsapp[\s\S]*canManageBranches\(membership\) && membership\.allBranches === true/);
+  assert.match(page, /canEditWhatsapp=\{canEditBranchWhatsapp\(membership\)\}/);
+  assert.match(workspace, /canEditWhatsapp=\{canEditWhatsapp\}/);
+  // The input and the reset action exist only inside the permitted branch; the restricted note replaces them.
+  assert.match(dialog, /\{canEditWhatsapp \? \(\s*<>\s*<InternationalPhoneField/);
+  assert.match(dialog, /data-testid="branch-whatsapp-restricted"/);
+  // Nothing about the number is ever sent unless the permitted editor changed it.
+  assert.match(dialog, /if \(canEditWhatsapp && whatsapp\.edited\)/);
+});
+
+test('DEC-078: a changed or cleared effective destination is saved only after an explicit second action', () => {
+  assert.match(dialog, /digitsOf\(from\) !== digitsOf\(to\)/);
+  assert.match(dialog, /setPendingConfirm\(\{ from, to \}\);\s*return;/);
+  assert.match(dialog, /confirmWhatsappDestinationChange: true/);
+  assert.match(dialog, /branches\.form\.whatsappConfirmSubmit/);
+  assert.match(dialog, /data-testid="branch-whatsapp-confirm"/);
+  // Editing or resetting withdraws a pending confirmation; the Backend 409 reopens it.
+  assert.equal(dialog.match(/setPendingConfirm\(null\)/g)?.length, 2);
+  assert.match(dialog, /WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED/);
+});
+
+test('Tracking labels follow the number: an override equal to the Restaurant number is the connected, trackable number', () => {
+  assert.match(dialog, /const trackable = [^;]*digitsOf\(effective\.number\) === digitsOf\(restaurantNumber/);
+  assert.match(dialog, /sameAsRestaurant/);
+  assert.match(dialog, /\{effective\?\.number && !trackable \?/);
+  assert.match(workspace, /matchesRestaurantNumber && branch\.whatsappRouting\.source === 'BRANCH'/);
+  assert.match(workspace, /tracking === 'NOT_CONNECTED'/);
 });

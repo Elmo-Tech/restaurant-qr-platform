@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
 import {
+  IsBoolean,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -85,4 +86,12 @@ export class UpdateBranchDto {
   @IsString()
   @MaxLength(40)
   whatsappNumber?: string | null;
+
+  /**
+   * Explicit confirmation that saving `whatsappNumber` changes (or clears) the number this Branch's orders go
+   * to (DEC-078). Without it a changing save is answered `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirmWhatsappDestinationChange?: boolean;
 }

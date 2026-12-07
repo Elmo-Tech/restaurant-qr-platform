@@ -95,6 +95,12 @@ export interface BranchWhatsappRoutingView {
   effectiveNumber: string | null;
   source: WhatsappRouteSource | 'NONE';
   /**
+   * The effective number IS the Restaurant primary number, whether inherited or typed on the Branch.
+   * A Branch number equal to the primary keeps `source: BRANCH` (it is stored on the Branch) but is the
+   * connected number, so it is trackable exactly like the fallback.
+   */
+  matchesRestaurantNumber: boolean;
+  /**
    * `RESTAURANT_CONNECTION`: verified receipts are possible (when the Restaurant's WhatsApp
    * connection is linked). `NOT_CONNECTED`: orders are routed but can never be receipt-verified.
    * `NONE`: no destination.
@@ -118,16 +124,39 @@ export function describeBranchWhatsappRouting(
       restaurantNumber,
       effectiveNumber: null,
       source: 'NONE',
+      matchesRestaurantNumber: false,
       tracking: 'NONE',
     };
   }
+  const matchesRestaurantNumber = isTrackableDestination(
+    destination.number,
+    input.restaurantNumber,
+  );
   return {
     override,
     restaurantNumber,
     effectiveNumber: destination.number,
     source: destination.source,
-    tracking: isTrackableDestination(destination.number, input.restaurantNumber)
+    matchesRestaurantNumber,
+    tracking: matchesRestaurantNumber
       ? 'RESTAURANT_CONNECTION'
       : 'NOT_CONNECTED',
   };
+}
+
+/** The number orders would go to, or null when there is none (missing or unusable). */
+export function effectiveWhatsappNumber(
+  input: WhatsappDestinationInput,
+): string | null {
+  const destination = resolveWhatsappDestination(input);
+  return destination.ok ? destination.number : null;
+}
+
+/** Two effective destinations are the same destination when their digits match (null = no destination). */
+export function sameWhatsappDestination(
+  a: string | null,
+  b: string | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return whatsappDigits(a) === whatsappDigits(b);
 }

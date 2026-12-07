@@ -87,8 +87,9 @@ work. Never delete a provider instance to remedy registration validation.
 - Operator approval criteria: verify generated code links the **same** stored WhatsApp number; test QR fallback after code failure, wrong-number refusal, provider outage, client mobile/desktop AR/EN, CSRF, branch-restricted member, and true `state=open` followed by one verified order receipt. Feature flag is off on failure. Existing wa.me ordering continues regardless.
 - No database migration, Evolution image patch, deployment, or change to received-only counting is included in this UI rollout.
 
-## Branch-specific numbers (draft, not approved)
+## Branch-specific numbers (DEC-078)
 
-Branch WhatsApp numbers route orders but are **never connected or tracked**: this connection stays one per
-Restaurant and bound to the Restaurant number. See `BRANCH_WHATSAPP_ROUTING.md` for the routing/tracking split and the
-proposed tenant-safe multi-number connection design.
+Branch WhatsApp numbers route orders but **distinct** Branch numbers are never connected or tracked: this connection
+stays one per Restaurant and bound to the Restaurant number (a Branch number equal to it is that number). Multi-number
+connections are deferred to the Customer Management work. See `BRANCH_WHATSAPP_ROUTING.md` for the routing/tracking
+split and the proposed tenant-safe multi-number connection design.

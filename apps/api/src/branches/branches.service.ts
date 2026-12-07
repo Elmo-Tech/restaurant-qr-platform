@@ -8,6 +8,8 @@ import {
 import { ContactValidationError, normalizePhone } from '../restaurants/restaurant-contact';
 import {
   describeBranchWhatsappRouting,
+  effectiveWhatsappNumber,
+  sameWhatsappDestination,
   type BranchWhatsappRoutingView,
 } from '../restaurants/whatsapp-destination';
 import { createBranchPublicId } from './branch-public-id';
@@ -103,15 +105,28 @@ export interface CreatedBranch {
   whatsappRouting: BranchWhatsappRoutingView;
 }
 
+/**
+ * Saving a WhatsApp number that CHANGES (or clears) the number a Branch's orders go to needs explicit
+ * confirmation (DEC-078): a mistyped number would silently send customers' orders to a stranger. `current`
+ * / `next` are the effective numbers before and after (null = no destination).
+ */
+export interface DestinationConfirmationRequired {
+  outcome: 'destinationConfirmationRequired';
+  current: string | null;
+  next: string | null;
+}
+
 export type CreateBranchResult =
   | { outcome: 'created'; data: CreatedBranch }
   | { outcome: 'defaultNameRequired' }
-  | { outcome: 'invalidWhatsappNumber' };
+  | { outcome: 'invalidWhatsappNumber' }
+  | DestinationConfirmationRequired;
 
 export type UpdateBranchResult =
   | { outcome: 'updated'; data: UpdatedBranch }
   | { outcome: 'defaultNameRequired' }
-  | { outcome: 'invalidWhatsappNumber' };
+  | { outcome: 'invalidWhatsappNumber' }
+  | DestinationConfirmationRequired;
 
 /**
  * Client-writable Create Branch input, already DTO-validated and
@@ -129,6 +144,8 @@ export interface CreateBranchInput {
   address: string | null;
   /** Optional Branch-specific WhatsApp order number; null / omitted = use the Restaurant number. */
   whatsappNumber?: string | null;
+  /** The caller explicitly confirmed a changed effective destination (DEC-078). */
+  confirmWhatsappDestinationChange?: boolean;
 }
 
 /** The safe Branch shape returned by Activate (Business Foundation M). Exactly `id` and `status` -- never any other field. */
@@ -183,6 +200,8 @@ export interface UpdateBranchInput {
   address?: string | null;
   /** `undefined` = leave unchanged; `null` = clear (back to the Restaurant number). */
   whatsappNumber?: string | null;
+  /** The caller explicitly confirmed a changed or cleared effective destination (DEC-078). */
+  confirmWhatsappDestinationChange?: boolean;
 }
 
 /**
@@ -255,7 +274,7 @@ export class BranchesService {
   async createBranch(input: CreateBranchInput): Promise<CreateBranchResult> {
     const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
       where: { id: input.restaurantId },
-      select: { defaultLocale: true },
+      select: { defaultLocale: true, whatsappNumber: true },
     });
     const planned = planNameTranslations({
       defaultLocale: restaurant.defaultLocale,
@@ -269,6 +288,20 @@ export class BranchesService {
     const whatsapp = normalizeBranchWhatsapp(input.whatsappNumber ?? null);
     if (!whatsapp.ok) {
       return { outcome: 'invalidWhatsappNumber' };
+    }
+    if (whatsapp.value !== null && input.confirmWhatsappDestinationChange !== true) {
+      // A new Branch would otherwise inherit the Restaurant number: a different number is a change.
+      const current = effectiveWhatsappNumber({
+        branchNumber: null,
+        restaurantNumber: restaurant.whatsappNumber,
+      });
+      const next = effectiveWhatsappNumber({
+        branchNumber: whatsapp.value,
+        restaurantNumber: restaurant.whatsappNumber,
+      });
+      if (!sameWhatsappDestination(current, next)) {
+        return { outcome: 'destinationConfirmationRequired', current, next };
+      }
     }
 
     const row = await this.prisma.branch.create({
@@ -360,7 +393,7 @@ export class BranchesService {
   async updateBranch(input: UpdateBranchInput): Promise<UpdateBranchResult> {
     const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
       where: { id: input.restaurantId },
-      select: { defaultLocale: true },
+      select: { defaultLocale: true, whatsappNumber: true },
     });
     const planned = planNameTranslations({
       defaultLocale: restaurant.defaultLocale,
@@ -386,6 +419,24 @@ export class BranchesService {
         return { outcome: 'invalidWhatsappNumber' };
       }
       data.whatsappNumber = whatsapp.value;
+      if (input.confirmWhatsappDestinationChange !== true) {
+        // The Branch is the already-authorized `request.branchAccess.branchId`.
+        const stored = await this.prisma.branch.findUnique({
+          where: { id: input.branchId },
+          select: { whatsappNumber: true },
+        });
+        const current = effectiveWhatsappNumber({
+          branchNumber: stored?.whatsappNumber ?? null,
+          restaurantNumber: restaurant.whatsappNumber,
+        });
+        const next = effectiveWhatsappNumber({
+          branchNumber: whatsapp.value,
+          restaurantNumber: restaurant.whatsappNumber,
+        });
+        if (!sameWhatsappDestination(current, next)) {
+          return { outcome: 'destinationConfirmationRequired', current, next };
+        }
+      }
     }
 
     if (plan.name !== undefined) {

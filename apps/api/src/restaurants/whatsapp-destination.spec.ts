@@ -1,7 +1,9 @@
 import {
   describeBranchWhatsappRouting,
+  effectiveWhatsappNumber,
   isTrackableDestination,
   resolveWhatsappDestination,
+  sameWhatsappDestination,
 } from './whatsapp-destination';
 
 const RESTAURANT = '+201000000000';
@@ -127,6 +129,7 @@ describe('tracking is separate from routing', () => {
       restaurantNumber: RESTAURANT,
       effectiveNumber: '+201111111111',
       source: 'BRANCH',
+      matchesRestaurantNumber: false,
       tracking: 'NOT_CONNECTED',
     });
   });
@@ -166,7 +169,46 @@ describe('tracking is separate from routing', () => {
       restaurantNumber: null,
       effectiveNumber: null,
       source: 'NONE',
+      matchesRestaurantNumber: false,
       tracking: 'NONE',
     });
+  });
+});
+
+describe('effective destination comparison (confirmation rule)', () => {
+  it('effectiveWhatsappNumber is the resolved number, or null when none is usable', () => {
+    expect(
+      effectiveWhatsappNumber({
+        branchNumber: null,
+        restaurantNumber: RESTAURANT,
+      }),
+    ).toBe(RESTAURANT);
+    expect(
+      effectiveWhatsappNumber({
+        branchNumber: '+201111111111',
+        restaurantNumber: RESTAURANT,
+      }),
+    ).toBe('+201111111111');
+    expect(
+      effectiveWhatsappNumber({ branchNumber: null, restaurantNumber: null }),
+    ).toBeNull();
+    expect(
+      effectiveWhatsappNumber({
+        branchNumber: '01111111111',
+        restaurantNumber: RESTAURANT,
+      }),
+    ).toBeNull();
+  });
+
+  it('compares destinations by digits; no destination only equals no destination', () => {
+    expect(sameWhatsappDestination('+201000000000', '+20 100 000 0000')).toBe(
+      true,
+    );
+    expect(sameWhatsappDestination('+201000000000', '+201111111111')).toBe(
+      false,
+    );
+    expect(sameWhatsappDestination(null, null)).toBe(true);
+    expect(sameWhatsappDestination(null, RESTAURANT)).toBe(false);
+    expect(sameWhatsappDestination(RESTAURANT, null)).toBe(false);
   });
 });

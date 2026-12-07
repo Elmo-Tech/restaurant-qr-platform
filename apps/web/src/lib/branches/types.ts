@@ -26,6 +26,8 @@ export interface BranchWhatsappRouting {
   restaurantNumber: string | null;
   effectiveNumber: string | null;
   source: 'BRANCH' | 'RESTAURANT' | 'NONE';
+  /** The effective number is the Restaurant primary number (inherited, or typed on the Branch): it keeps the Restaurant's tracking. */
+  matchesRestaurantNumber: boolean;
   tracking: 'RESTAURANT_CONNECTION' | 'NOT_CONNECTED' | 'NONE';
 }
 
@@ -39,4 +41,6 @@ export interface BranchFormValues {
   address: string;
   /** Omitted = leave unchanged; `null` = clear (use the Restaurant number); a string = the normalized "+digits" number. */
   whatsappNumber?: string | null;
+  /** DEC-078: explicit confirmation that saving `whatsappNumber` changes or clears the Branch's effective destination. */
+  confirmWhatsappDestinationChange?: boolean;
 }

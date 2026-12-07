@@ -263,17 +263,28 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
   const branchPath = (restaurantId: string, branchId?: string) =>
     `/api/v1/restaurants/${restaurantId}/branches${branchId ? `/${branchId}` : ''}`;
 
+  /**
+   * `confirm` (default true) adds the explicit DEC-078 destination confirmation to any request that
+   * carries `whatsappNumber`, so fixtures can set numbers; the confirmation tests pass `confirm: false`.
+   */
   async function patchBranch(
     staff: Staff,
     restaurantId: string,
     branchId: string,
     body: Record<string, unknown>,
+    { confirm = true }: { confirm?: boolean } = {},
   ) {
+    const payload =
+      confirm &&
+      'whatsappNumber' in body &&
+      !('confirmWhatsappDestinationChange' in body)
+        ? { ...body, confirmWhatsappDestinationChange: true }
+        : body;
     return request(app.getHttpServer())
       .patch(branchPath(restaurantId, branchId))
       .set('Cookie', await login(staff))
       .set('Origin', origin)
-      .send(body);
+      .send(payload);
   }
 
   async function listBranches(staff: Staff, restaurantId: string) {
@@ -389,6 +400,7 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
         restaurantNumber: RESTAURANT_NUMBER,
         effectiveNumber: RESTAURANT_NUMBER,
         source: 'RESTAURANT',
+        matchesRestaurantNumber: true,
         tracking: 'RESTAURANT_CONNECTION',
       });
     }
@@ -403,6 +415,7 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
       restaurantNumber: RESTAURANT_NUMBER,
       effectiveNumber: BRANCH_A_NUMBER,
       source: 'BRANCH',
+      matchesRestaurantNumber: false,
       tracking: 'NOT_CONNECTED',
     });
 
@@ -462,6 +475,7 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
         name: 'New',
         timezone: 'Africa/Cairo',
         whatsappNumber: BRANCH_B_NUMBER,
+        confirmWhatsappDestinationChange: true,
       });
     expect(created.status).toBe(201);
     expect(created.body.data.whatsappRouting.source).toBe('BRANCH');
@@ -482,11 +496,57 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
     const cashier = await addStaff(world.restaurantId, 'CASHIER');
     const outsider = await addStaff(other.restaurantId, 'OWNER');
 
-    // A Branch-scoped manager can change their own Branch only.
-    const own = await patchBranch(manager, world.restaurantId, world.a.id, {
+    await prisma.branch.update({
+      where: { id: world.a.id },
+      data: { whatsappNumber: BRANCH_A_NUMBER },
+    });
+    // DEC-078: a Branch-scoped manager keeps editing their own Branch's other fields...
+    const otherFields = await patchBranch(
+      manager,
+      world.restaurantId,
+      world.a.id,
+      {
+        phone: '16512',
+        address: '7 Nile Street',
+      },
+    );
+    expect(otherFields.status).toBe(200);
+    expect(otherFields.body.data).toMatchObject({
+      phone: '16512',
+      address: '7 Nile Street',
       whatsappNumber: BRANCH_A_NUMBER,
     });
-    expect(own.status).toBe(200);
+    // ...but can never choose the WhatsApp destination: not a new number, not a reset, not even the
+    // number it already has, not with the confirmation flag. Nothing changes.
+    for (const body of [
+      { whatsappNumber: BRANCH_B_NUMBER },
+      { whatsappNumber: null },
+      { whatsappNumber: BRANCH_A_NUMBER },
+      { confirmWhatsappDestinationChange: true },
+    ]) {
+      const refused = await patchBranch(
+        manager,
+        world.restaurantId,
+        world.a.id,
+        body,
+      );
+      expect(refused.status).toBe(403);
+      expect(refused.body.error.code).toBe('PERMISSION_DENIED');
+    }
+    expect(
+      (await prisma.branch.findUniqueOrThrow({ where: { id: world.a.id } }))
+        .whatsappNumber,
+    ).toBe(BRANCH_A_NUMBER);
+    // An all-Branches manager can (with confirmation).
+    const wide = await addStaff(world.restaurantId, 'MANAGER');
+    const wideSet = await patchBranch(wide, world.restaurantId, world.a.id, {
+      whatsappNumber: BRANCH_B_NUMBER,
+    });
+    expect(wideSet.status).toBe(200);
+    await prisma.branch.update({
+      where: { id: world.a.id },
+      data: { whatsappNumber: BRANCH_A_NUMBER },
+    });
     const foreignBranch = await patchBranch(
       manager,
       world.restaurantId,
@@ -835,5 +895,285 @@ describeSandbox('Branch WhatsApp routing (real PostgreSQL)', () => {
     expect(today.status).toBe(200);
     expect(today.body.data.count).toBe(0);
     await noStoredOrderOrTracking(world);
+  });
+  it('DEC-078: a changed or cleared effective destination needs explicit confirmation (set, replace, reset, create)', async () => {
+    const world = await seedWorld('wa-confirm');
+    const owner = await addStaff(world.restaurantId, 'OWNER');
+    const stored = async (id: string) =>
+      (await prisma.branch.findUniqueOrThrow({ where: { id } })).whatsappNumber;
+    const noConfirm = { confirm: false };
+
+    // Setting a different number: 409 carrying both effective numbers; nothing stored.
+    const set = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      { whatsappNumber: BRANCH_A_NUMBER },
+      noConfirm,
+    );
+    expect(set.status).toBe(409);
+    expect(set.body.error).toMatchObject({
+      code: 'WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED',
+      details: {
+        currentNumber: RESTAURANT_NUMBER,
+        nextNumber: BRANCH_A_NUMBER,
+      },
+    });
+    expect(await stored(world.a.id)).toBeNull();
+    // A literal false is not a confirmation.
+    const falseFlag = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      {
+        whatsappNumber: BRANCH_A_NUMBER,
+        confirmWhatsappDestinationChange: false,
+      },
+      noConfirm,
+    );
+    expect(falseFlag.status).toBe(409);
+    expect(await stored(world.a.id)).toBeNull();
+    // Orders still go to the Restaurant number while it is unconfirmed.
+    expect(
+      waTarget(await whatsappOrder(world.genericQr, pickup(world, world.a.id))),
+    ).toBe('https://wa.me/201012345678');
+
+    // Confirmed: saved.
+    const confirmed = await patchBranch(owner, world.restaurantId, world.a.id, {
+      whatsappNumber: BRANCH_A_NUMBER,
+    });
+    expect(confirmed.status).toBe(200);
+    expect(await stored(world.a.id)).toBe(BRANCH_A_NUMBER);
+
+    // Re-saving the same number (any formatting) changes nothing: no confirmation.
+    const same = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      { whatsappNumber: '+20 (119) 999-9999' },
+      noConfirm,
+    );
+    expect(same.status).toBe(200);
+    // Omitting the field (editing other fields) never needs it.
+    expect(
+      (
+        await patchBranch(
+          owner,
+          world.restaurantId,
+          world.a.id,
+          { phone: '16512' },
+          noConfirm,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Replacing, then clearing (reset), are changes too.
+    const replace = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      { whatsappNumber: BRANCH_B_NUMBER },
+      noConfirm,
+    );
+    expect(replace.status).toBe(409);
+    expect(replace.body.error.details).toEqual({
+      currentNumber: BRANCH_A_NUMBER,
+      nextNumber: BRANCH_B_NUMBER,
+    });
+    const reset = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      { whatsappNumber: null },
+      noConfirm,
+    );
+    expect(reset.status).toBe(409);
+    expect(reset.body.error.details).toEqual({
+      currentNumber: BRANCH_A_NUMBER,
+      nextNumber: RESTAURANT_NUMBER,
+    });
+    expect(await stored(world.a.id)).toBe(BRANCH_A_NUMBER);
+    expect(
+      (
+        await patchBranch(owner, world.restaurantId, world.a.id, {
+          whatsappNumber: null,
+        })
+      ).status,
+    ).toBe(200);
+    expect(await stored(world.a.id)).toBeNull();
+    // Clearing nothing is not a change.
+    expect(
+      (
+        await patchBranch(
+          owner,
+          world.restaurantId,
+          world.b.id,
+          { whatsappNumber: null },
+          noConfirm,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Create: a number that differs from the inherited one needs it too; no row is created without it.
+    const before = await prisma.branch.count({
+      where: { restaurantId: world.restaurantId },
+    });
+    const post = (body: Record<string, unknown>) =>
+      owner.cookie === undefined
+        ? Promise.reject(new Error('login first'))
+        : request(app.getHttpServer())
+            .post(branchPath(world.restaurantId))
+            .set('Cookie', owner.cookie)
+            .set('Origin', origin)
+            .send({ name: 'Created', timezone: 'Africa/Cairo', ...body });
+    const refused = await post({ whatsappNumber: BRANCH_B_NUMBER });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe(
+      'WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED',
+    );
+    expect(
+      await prisma.branch.count({
+        where: { restaurantId: world.restaurantId },
+      }),
+    ).toBe(before);
+    expect(
+      (
+        await post({
+          whatsappNumber: BRANCH_B_NUMBER,
+          confirmWhatsappDestinationChange: true,
+        })
+      ).status,
+    ).toBe(201);
+    // Creating with the Restaurant number itself needs none.
+    expect((await post({ whatsappNumber: RESTAURANT_NUMBER })).status).toBe(
+      201,
+    );
+  });
+
+  it('same number: an override equal to the Restaurant primary number is the connected number, not an untracked one', async () => {
+    const world = await seedWorld('wa-same');
+    const owner = await addStaff(world.restaurantId, 'OWNER');
+
+    // Typed in another format, no confirmation (the effective destination does not change).
+    const set = await patchBranch(
+      owner,
+      world.restaurantId,
+      world.a.id,
+      { whatsappNumber: '+20 (101) 234-5678' },
+      { confirm: false },
+    );
+    expect(set.status).toBe(200);
+    expect(set.body.data.whatsappRouting).toEqual({
+      override: RESTAURANT_NUMBER,
+      restaurantNumber: RESTAURANT_NUMBER,
+      effectiveNumber: RESTAURANT_NUMBER,
+      source: 'BRANCH',
+      matchesRestaurantNumber: true,
+      tracking: 'RESTAURANT_CONNECTION',
+    });
+
+    // The Guest response is attempted as tracked (reason is the connection, not the destination).
+    const order = await whatsappOrder(
+      world.genericQr,
+      pickup(world, world.a.id),
+    );
+    expect(waTarget(order)).toBe('https://wa.me/201012345678');
+    expect(order.body.data.routing).toEqual({
+      source: 'BRANCH',
+      tracking: 'NOT_VERIFIABLE',
+      trackingReason: 'CONNECTION_NOT_VERIFIED',
+    });
+
+    // A distinct number on the other Branch stays routable but untracked.
+    await patchBranch(owner, world.restaurantId, world.b.id, {
+      whatsappNumber: BRANCH_B_NUMBER,
+    });
+    const distinct = await whatsappOrder(
+      world.genericQr,
+      pickup(world, world.b.id),
+    );
+    expect(waTarget(distinct)).toBe('https://wa.me/966501234567');
+    expect(distinct.body.data.routing.trackingReason).toBe(
+      'DESTINATION_NOT_CONNECTED',
+    );
+    expect(
+      rows(await listBranches(owner, world.restaurantId)).find(
+        (row) => row.id === world.b.id,
+      )?.whatsappRouting,
+    ).toMatchObject({
+      matchesRestaurantNumber: false,
+      tracking: 'NOT_CONNECTED',
+    });
+
+    // Clearing the same-number override leaves the destination unchanged: no confirmation.
+    expect(
+      (
+        await patchBranch(
+          owner,
+          world.restaurantId,
+          world.a.id,
+          { whatsappNumber: null },
+          { confirm: false },
+        )
+      ).status,
+    ).toBe(200);
+    await noStoredOrderOrTracking(world);
+  });
+
+  it('keeps the primary-number requirement and the Guest contact behaviour while Branches have overrides', async () => {
+    const world = await seedWorld('wa-primary', { whatsapp: false });
+    const owner = await addStaff(world.restaurantId, 'OWNER');
+    await prisma.restaurant.update({
+      where: { id: world.restaurantId },
+      data: { whatsappNumber: null },
+    });
+    await patchBranch(owner, world.restaurantId, world.a.id, {
+      whatsappNumber: BRANCH_A_NUMBER,
+    });
+    const restaurantPath = `/api/v1/restaurants/${world.restaurantId}`;
+    const send = async (path: string, body: Record<string, unknown>) =>
+      request(app.getHttpServer())
+        .patch(`${restaurantPath}/${path}`)
+        .set('Cookie', await login(owner))
+        .set('Origin', origin)
+        .send(body);
+
+    // A Branch number does not satisfy the primary-number requirement.
+    const refused = await send('ordering-options', {
+      whatsappOrderingEnabled: true,
+    });
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.code).toBe('WHATSAPP_NUMBER_REQUIRED');
+    expect(
+      (await send('contact', { whatsapp: RESTAURANT_NUMBER })).status,
+    ).toBe(200);
+    expect(
+      (await send('ordering-options', { whatsappOrderingEnabled: true }))
+        .status,
+    ).toBe(200);
+
+    // The Guest contact channel is the Restaurant's own contact, never a Branch number.
+    const menu = await request(app.getHttpServer()).get(
+      `/api/v1/public/qr/${world.genericQr}/menu`,
+    );
+    expect(menu.body.data.context.restaurant.contact.whatsapp).toBe(
+      RESTAURANT_NUMBER,
+    );
+    expect(JSON.stringify(menu.body)).not.toContain('1199999999');
+
+    // Clearing the primary number still switches ordering off although a Branch has its own number.
+    expect((await send('contact', { whatsapp: null })).status).toBe(200);
+    const row = await prisma.restaurant.findUniqueOrThrow({
+      where: { id: world.restaurantId },
+    });
+    expect(row.whatsappOrderingEnabled).toBe(false);
+    expect(
+      (await whatsappOrder(world.genericQr, pickup(world, world.a.id))).body
+        .error.code,
+    ).toBe('WHATSAPP_ORDERING_UNAVAILABLE');
+    expect(
+      (await prisma.branch.findUniqueOrThrow({ where: { id: world.a.id } }))
+        .whatsappNumber,
+    ).toBe(BRANCH_A_NUMBER);
   });
 });

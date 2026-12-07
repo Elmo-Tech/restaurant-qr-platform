@@ -45,6 +45,7 @@ const RESTAURANT_ROUTING = {
   restaurantNumber: RESTAURANT_NUMBER,
   effectiveNumber: RESTAURANT_NUMBER,
   source: 'RESTAURANT',
+  matchesRestaurantNumber: true,
   tracking: 'RESTAURANT_CONNECTION',
 } as const;
 
@@ -138,7 +139,9 @@ describe('BranchesService', () => {
           .mockResolvedValue([]),
       },
       restaurant: {
-        findUniqueOrThrow: jest.fn().mockResolvedValue({ defaultLocale: 'en' }),
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({ defaultLocale: 'en', whatsappNumber: RESTAURANT_NUMBER }),
         findUnique: jest.fn().mockResolvedValue({ whatsappNumber: RESTAURANT_NUMBER }),
       },
       branchTranslation: {
@@ -743,7 +746,7 @@ describe('BranchesService', () => {
 
       expect(prisma.restaurant.findUniqueOrThrow).toHaveBeenCalledWith({
         where: { id: 'restaurant-1' },
-        select: { defaultLocale: true },
+        select: { defaultLocale: true, whatsappNumber: true },
       });
     });
   });
@@ -757,11 +760,23 @@ describe('BranchesService', () => {
       phone: null,
       address: null,
     };
+    const UPDATE_BASE = { restaurantId: 'restaurant-1', branchId: 'branch-1' };
 
-    it('creates with a normalized international number and reports it as the effective, untracked destination', async () => {
+    /** The Branch row currently stored (what `branch.findUnique` returns inside `updateBranch`). */
+    function storedBranchNumber(value: string | null) {
+      (prisma.branch as unknown as { findUnique: jest.Mock }).findUnique = jest
+        .fn()
+        .mockResolvedValue({ whatsappNumber: value });
+    }
+
+    it('creates with a confirmed, normalized international number: effective, routed and untracked', async () => {
       prisma.branch.create.mockResolvedValue({ ...CREATED_ROW, whatsappNumber: '+201111111111' });
 
-      const result = await service.createBranch({ ...CREATE_INPUT, whatsappNumber: '+20 (111) 111-1111' });
+      const result = await service.createBranch({
+        ...CREATE_INPUT,
+        whatsappNumber: '+20 (111) 111-1111',
+        confirmWhatsappDestinationChange: true,
+      });
 
       expect(prisma.branch.create.mock.calls[0][0].data.whatsappNumber).toBe('+201111111111');
       expect(result).toMatchObject({
@@ -773,15 +788,44 @@ describe('BranchesService', () => {
             restaurantNumber: RESTAURANT_NUMBER,
             effectiveNumber: '+201111111111',
             source: 'BRANCH',
+            matchesRestaurantNumber: false,
             tracking: 'NOT_CONNECTED',
           },
         },
       });
     });
 
-    it('creating without a number stores NULL (inherits the Restaurant number)', async () => {
+    it('creating without a number stores NULL (inherits the Restaurant number) and needs no confirmation', async () => {
       await service.createBranch(CREATE_INPUT);
       expect(prisma.branch.create.mock.calls[0][0].data.whatsappNumber).toBeNull();
+    });
+
+    it('creating with a number that differs from the inherited one requires confirmation and writes nothing', async () => {
+      const result = await service.createBranch({ ...CREATE_INPUT, whatsappNumber: '+201111111111' });
+      expect(result).toEqual({
+        outcome: 'destinationConfirmationRequired',
+        current: RESTAURANT_NUMBER,
+        next: '+201111111111',
+      });
+      expect(prisma.branch.create).not.toHaveBeenCalled();
+    });
+
+    it('creating with a number equal to the Restaurant number changes nothing and needs no confirmation', async () => {
+      prisma.branch.create.mockResolvedValue({ ...CREATED_ROW, whatsappNumber: RESTAURANT_NUMBER });
+      const result = await service.createBranch({
+        ...CREATE_INPUT,
+        whatsappNumber: '+20 100 000 0000',
+      });
+      expect(result).toMatchObject({
+        outcome: 'created',
+        data: {
+          whatsappRouting: {
+            source: 'BRANCH',
+            matchesRestaurantNumber: true,
+            tracking: 'RESTAURANT_CONNECTION',
+          },
+        },
+      });
     });
 
     it.each(['01012345678', '+12', 'call me', '+20 1012 abc', '+1234567890123456'])(
@@ -790,24 +834,126 @@ describe('BranchesService', () => {
         expect(await service.createBranch({ ...CREATE_INPUT, whatsappNumber: bad })).toEqual({
           outcome: 'invalidWhatsappNumber',
         });
-        expect(
-          await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', whatsappNumber: bad }),
-        ).toEqual({ outcome: 'invalidWhatsappNumber' });
+        expect(await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: bad })).toEqual({
+          outcome: 'invalidWhatsappNumber',
+        });
         expect(prisma.branch.create).not.toHaveBeenCalled();
         expect(prisma.branch.update).not.toHaveBeenCalled();
       },
     );
 
-    it('update: omitted leaves the number untouched, a value sets it, null clears it (reset)', async () => {
+    it('update: omitted leaves the number untouched and needs no confirmation or Branch read', async () => {
       prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: null });
-      await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', name: 'Maadi' });
+      await service.updateBranch({ ...UPDATE_BASE, name: 'Maadi' });
       expect(prisma.branch.update.mock.calls[0][0].data).not.toHaveProperty('whatsappNumber');
+    });
 
-      await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', whatsappNumber: '+971 50 123 4567' });
-      expect(prisma.branch.update.mock.calls[1][0].data).toEqual({ whatsappNumber: '+971501234567' });
+    describe('changed or cleared effective destination needs explicit confirmation (DEC-078)', () => {
+      it('setting a different number is refused without confirmation and nothing is written', async () => {
+        storedBranchNumber(null);
+        const result = await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: '+971 50 123 4567' });
+        expect(result).toEqual({
+          outcome: 'destinationConfirmationRequired',
+          current: RESTAURANT_NUMBER,
+          next: '+971501234567',
+        });
+        expect(prisma.branch.update).not.toHaveBeenCalled();
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
 
-      await service.updateBranch({ restaurantId: 'restaurant-1', branchId: 'branch-1', whatsappNumber: null });
-      expect(prisma.branch.update.mock.calls[2][0].data).toEqual({ whatsappNumber: null });
+      it('...and is saved when explicitly confirmed', async () => {
+        storedBranchNumber(null);
+        prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: '+971501234567' });
+        const result = await service.updateBranch({
+          ...UPDATE_BASE,
+          whatsappNumber: '+971 50 123 4567',
+          confirmWhatsappDestinationChange: true,
+        });
+        expect(result.outcome).toBe('updated');
+        expect(prisma.branch.update.mock.calls[0][0].data).toEqual({ whatsappNumber: '+971501234567' });
+      });
+
+      it('clearing an override that differs from the Restaurant number is a changed destination', async () => {
+        storedBranchNumber('+971501234567');
+        const result = await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: null });
+        expect(result).toEqual({
+          outcome: 'destinationConfirmationRequired',
+          current: '+971501234567',
+          next: RESTAURANT_NUMBER,
+        });
+        expect(prisma.branch.update).not.toHaveBeenCalled();
+
+        prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: null });
+        await service.updateBranch({
+          ...UPDATE_BASE,
+          whatsappNumber: null,
+          confirmWhatsappDestinationChange: true,
+        });
+        expect(prisma.branch.update.mock.calls[0][0].data).toEqual({ whatsappNumber: null });
+      });
+
+      it('replacing one override with another is a change', async () => {
+        storedBranchNumber('+971501234567');
+        expect(
+          await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: '+201111111111' }),
+        ).toMatchObject({
+          outcome: 'destinationConfirmationRequired',
+          current: '+971501234567',
+          next: '+201111111111',
+        });
+      });
+
+      it('re-saving the same number (any formatting) and clearing nothing is not a change', async () => {
+        storedBranchNumber('+971501234567');
+        prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: '+971501234567' });
+        expect(
+          (await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: '+971 (50) 123-4567' })).outcome,
+        ).toBe('updated');
+        storedBranchNumber(null);
+        prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: null });
+        expect((await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: null })).outcome).toBe(
+          'updated',
+        );
+      });
+
+      it('same-number: an override equal to the Restaurant primary number, or clearing it, changes no destination', async () => {
+        storedBranchNumber(null);
+        prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: RESTAURANT_NUMBER });
+        const set = await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: '+20 100 000 0000' });
+        expect(set.outcome).toBe('updated');
+        expect(set).toMatchObject({
+          data: { whatsappRouting: { source: 'BRANCH', matchesRestaurantNumber: true, tracking: 'RESTAURANT_CONNECTION' } },
+        });
+        storedBranchNumber(RESTAURANT_NUMBER);
+        prisma.branch.update.mockResolvedValue({ ...UPDATED_BRANCH, whatsappNumber: null });
+        expect((await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: null })).outcome).toBe(
+          'updated',
+        );
+      });
+
+      it('a missing Restaurant number makes any new override a change and clearing one a loss of destination', async () => {
+        prisma.restaurant.findUniqueOrThrow.mockResolvedValue({ defaultLocale: 'en', whatsappNumber: null });
+        storedBranchNumber(null);
+        expect(
+          await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: '+971501234567' }),
+        ).toEqual({ outcome: 'destinationConfirmationRequired', current: null, next: '+971501234567' });
+        storedBranchNumber('+971501234567');
+        expect(await service.updateBranch({ ...UPDATE_BASE, whatsappNumber: null })).toEqual({
+          outcome: 'destinationConfirmationRequired',
+          current: '+971501234567',
+          next: null,
+        });
+      });
+
+      it('only a literal true confirms', async () => {
+        storedBranchNumber(null);
+        const refused = await service.updateBranch({
+          ...UPDATE_BASE,
+          whatsappNumber: '+971501234567',
+          confirmWhatsappDestinationChange: false,
+        });
+        expect(refused.outcome).toBe('destinationConfirmationRequired');
+      });
     });
 
     it('reports no destination when neither the Branch nor the Restaurant has a number', async () => {
@@ -823,6 +969,7 @@ describe('BranchesService', () => {
         restaurantNumber: null,
         effectiveNumber: null,
         source: 'NONE',
+        matchesRestaurantNumber: false,
         tracking: 'NONE',
       });
     });
@@ -831,6 +978,7 @@ describe('BranchesService', () => {
       prisma.branch.findMany.mockResolvedValue([
         { id: 'b1', name: 'A', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: '+201222222222' },
         { id: 'b2', name: 'B', translations: [], status: 'INACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: null },
+        { id: 'b3', name: 'C', translations: [], status: 'ACTIVE', timezone: 'Africa/Cairo', phone: null, address: null, whatsappNumber: '+20 100 000 0000' },
       ]);
 
       const result = await service.listBranches(ALL_BRANCHES_SCOPE);
@@ -839,9 +987,18 @@ describe('BranchesService', () => {
         where: { id: 'restaurant-1' },
         select: { whatsappNumber: true },
       });
-      expect(result.map((row) => [row.whatsappRouting.source, row.whatsappRouting.effectiveNumber])).toEqual([
-        ['BRANCH', '+201222222222'],
-        ['RESTAURANT', RESTAURANT_NUMBER],
+      expect(
+        result.map((row) => [
+          row.whatsappRouting.source,
+          row.whatsappRouting.effectiveNumber,
+          row.whatsappRouting.matchesRestaurantNumber,
+          row.whatsappRouting.tracking,
+        ]),
+      ).toEqual([
+        ['BRANCH', '+201222222222', false, 'NOT_CONNECTED'],
+        ['RESTAURANT', RESTAURANT_NUMBER, true, 'RESTAURANT_CONNECTION'],
+        // Same number typed on the Branch: stored on the Branch, but it IS the connected primary number.
+        ['BRANCH', '+201000000000', true, 'RESTAURANT_CONNECTION'],
       ]);
     });
   });

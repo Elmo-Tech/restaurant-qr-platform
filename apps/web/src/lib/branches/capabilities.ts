@@ -20,3 +20,12 @@ export function canManageBranches(membership: AuthContextMembership): boolean {
 export function canCreateBranch(membership: AuthContextMembership): boolean {
   return canManageBranches(membership) && membership.allBranches === true;
 }
+
+/**
+ * DEC-078: choosing where a Branch's WhatsApp orders go is Restaurant-wide authority, so it needs
+ * `branches.manage` AND Restaurant-wide Branch scope. A Branch-scoped manager keeps editing every other
+ * Branch field. UX only: the Backend answers 403 PERMISSION_DENIED otherwise.
+ */
+export function canEditBranchWhatsapp(membership: AuthContextMembership): boolean {
+  return canManageBranches(membership) && membership.allBranches === true;
+}

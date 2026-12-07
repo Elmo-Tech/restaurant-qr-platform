@@ -33,6 +33,8 @@ export interface BranchesWorkspaceProps {
   canCreate: boolean;
   /** Delivery workspace requires restaurant.view (independent of branches.view). */
   canViewDelivery: boolean;
+  /** DEC-078: `branches.manage` AND all-branches scope -- may choose a Branch's WhatsApp destination. UX only. */
+  canEditWhatsapp: boolean;
 }
 
 function browserTimezone(): string {
@@ -56,6 +58,7 @@ export function BranchesWorkspace({
   canManage,
   canCreate,
   canViewDelivery,
+  canEditWhatsapp,
 }: BranchesWorkspaceProps) {
   const { t, locale } = useStaffI18n();
   const [branches, setBranches] = useState<BranchItem[] | null>(null);
@@ -220,9 +223,11 @@ export function BranchesWorkspace({
                             <>
                               <bdi dir="ltr">{branch.whatsappRouting.effectiveNumber}</bdi>
                               <Badge variant="neutral">
-                                {branch.whatsappRouting.source === 'BRANCH'
-                                  ? t('branches.whatsapp.fromBranch')
-                                  : t('branches.whatsapp.fromRestaurant')}
+                                {branch.whatsappRouting.matchesRestaurantNumber && branch.whatsappRouting.source === 'BRANCH'
+                                  ? t('branches.whatsapp.sameAsRestaurant')
+                                  : branch.whatsappRouting.source === 'BRANCH'
+                                    ? t('branches.whatsapp.fromBranch')
+                                    : t('branches.whatsapp.fromRestaurant')}
                               </Badge>
                               {branch.whatsappRouting.tracking === 'NOT_CONNECTED' ? (
                                 <Badge variant="warning">{t('branches.whatsapp.notTracked')}</Badge>
@@ -304,6 +309,7 @@ export function BranchesWorkspace({
         defaultLocale={defaultLocale}
         target={formTarget}
         defaultTimezone={browserTimezone()}
+        canEditWhatsapp={canEditWhatsapp}
         restaurantWhatsappNumber={
           branches && branches.length > 0 ? branches[0].whatsappRouting.restaurantNumber : undefined
         }

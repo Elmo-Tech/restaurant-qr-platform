@@ -1,5 +1,12 @@
 import { Transform } from 'class-transformer';
-import { IsNotEmpty, IsOptional, IsString, IsTimeZone, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsTimeZone,
+  MaxLength,
+} from 'class-validator';
 import { NameTranslationDto, NameTranslationsProperty } from '../../common/name-translations';
 
 /** Trims a string value; leaves non-string values untouched for @IsString() to reject. */
@@ -63,4 +70,12 @@ export class CreateBranchDto {
   @IsString()
   @MaxLength(40)
   whatsappNumber?: string | null;
+
+  /**
+   * Explicit confirmation that saving `whatsappNumber` changes (or clears) the number this Branch's orders go
+   * to (DEC-078). Without it a changing save is answered `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirmWhatsappDestinationChange?: boolean;
 }

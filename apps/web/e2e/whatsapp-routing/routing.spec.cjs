@@ -33,7 +33,16 @@ const card = (page, branch) => page.locator('li', { has: page.getByTestId(`branc
 const patchWait = (page, w, branch) => page.waitForResponse(r => r.request().method() === 'PATCH' &&
   r.url() === `${API()}/api/v1/restaurants/${w.restaurantId}/branches/${branch.id}`);
 
-test('Staff sets, sees and resets a Branch WhatsApp number (English)', async ({ page }) => {
+const noPatch = (page, w, branch) => {
+  const seen = [];
+  const listener = request => {
+    if (request.method() === 'PATCH' && request.url().includes(branch.id)) seen.push(request.postDataJSON());
+  };
+  page.on('request', listener);
+  return { seen, stop: () => page.off('request', listener) };
+};
+
+test('Staff sets, confirms, sees and resets a Branch WhatsApp number (English)', async ({ page }) => {
   const w = await seedWorld();
   await login(page, await addStaff(w, 'OWNER'));
   await page.goto(`/staff/restaurants/${w.restaurantId}/settings/branches`);
@@ -49,26 +58,47 @@ test('Staff sets, sees and resets a Branch WhatsApp number (English)', async ({ 
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText(RESTAURANT_NUMBER);
   await expect(dialog.getByRole('button', { name: 'Use the restaurant number' })).toHaveCount(0);
+  const field = dialog.getByRole('textbox', { name: /WhatsApp orders number/ });
 
   // An invalid number is refused in the field, and nothing is sent.
-  const requests = [];
-  page.on('request', request => { if (request.method() === 'PATCH') requests.push(request.url()); });
-  await dialog.getByRole('textbox', { name: /WhatsApp orders number/ }).fill('123');
+  const requests = noPatch(page, w, nile);
+  await field.fill('123');
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await expect(dialog).toContainText('Enter a valid WhatsApp number');
-  expect(requests).toEqual([]);
+  expect(requests.seen).toEqual([]);
 
-  // A valid national number is normalized through the shared international field.
-  await dialog.getByRole('textbox', { name: /WhatsApp orders number/ }).fill(BRANCH_NATIONAL);
+  // Same number as the Restaurant: effective destination unchanged => no confirmation, tracked like the primary.
+  await field.fill('01012345678');
+  await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText('Same as the restaurant number');
+  await expect(dialog).not.toContainText('are not tracked');
+
+  // A different number is normalized through the shared international field, labelled untracked and
+  // NOT sent on the first Save: an explicit confirmation step comes first.
+  await field.fill(BRANCH_NATIONAL);
   await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText(BRANCH_NUMBER);
   await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText('Branch number');
   await expect(dialog).toContainText('are not tracked');
-  const saved = patchWait(page, w, nile);
   await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const confirm = dialog.getByTestId('branch-whatsapp-confirm');
+  await expect(confirm).toContainText('Confirm the new WhatsApp destination');
+  await expect(confirm).toContainText(BRANCH_NUMBER);
+  await expect(confirm).toContainText(RESTAURANT_NUMBER);
+  expect(requests.seen).toEqual([]);
+  expect(await storedBranchNumber(nile)).toBeNull();
+  // Editing the number withdraws the pending confirmation (it must be confirmed again for the new value).
+  await field.fill('01299999999');
+  await expect(confirm).toHaveCount(0);
+  await field.fill(BRANCH_NATIONAL);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await expect(confirm).toBeVisible();
+
+  const saved = patchWait(page, w, nile);
+  await dialog.getByRole('button', { name: 'Confirm and save' }).click();
   const response = await saved;
-  expect(response.request().postDataJSON().whatsappNumber).toBe(BRANCH_NUMBER);
+  expect(response.request().postDataJSON()).toMatchObject({ whatsappNumber: BRANCH_NUMBER, confirmWhatsappDestinationChange: true });
   expect(response.status()).toBe(200);
   await expect(dialog).toHaveCount(0);
+  requests.stop();
 
   // The card shows the effective number, its source, and that it is routed but not tracked.
   await expect(page.getByTestId(`branch-whatsapp-${nile.id}`)).toContainText(BRANCH_NUMBER);
@@ -78,17 +108,36 @@ test('Staff sets, sees and resets a Branch WhatsApp number (English)', async ({ 
   expect(await storedBranchNumber(nile)).toBe(BRANCH_NUMBER);
   expect(await storedBranchNumber(giza)).toBeNull();
 
-  // Reset: one action returns the Branch to the Restaurant number and sends an explicit null.
+  // Reset needs the same explicit confirmation, then sends an explicit null.
   await card(page, nile).getByRole('button', { name: 'Edit', exact: true }).click();
-  await expect(dialog.getByRole('textbox', { name: /WhatsApp orders number/ })).toHaveValue(/^011\s?99999999$/);
+  await expect(field).toHaveValue(/^011\s?99999999$/);
   await dialog.getByRole('button', { name: 'Use the restaurant number' }).click();
   await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText(RESTAURANT_NUMBER);
-  const cleared = patchWait(page, w, nile);
+  const resetRequests = noPatch(page, w, nile);
   await dialog.getByRole('button', { name: 'Save changes' }).click();
-  expect((await cleared).request().postDataJSON().whatsappNumber).toBeNull();
+  await expect(dialog.getByTestId('branch-whatsapp-confirm')).toContainText(RESTAURANT_NUMBER);
+  expect(resetRequests.seen).toEqual([]);
+  expect(await storedBranchNumber(nile)).toBe(BRANCH_NUMBER);
+  const cleared = patchWait(page, w, nile);
+  await dialog.getByRole('button', { name: 'Confirm and save' }).click();
+  expect((await cleared).request().postDataJSON()).toMatchObject({ whatsappNumber: null, confirmWhatsappDestinationChange: true });
+  resetRequests.stop();
   await expect(page.getByTestId(`branch-whatsapp-${nile.id}`)).toContainText(RESTAURANT_NUMBER);
   await expect(page.getByTestId(`branch-whatsapp-${nile.id}`)).not.toContainText('Not tracked');
   expect(await storedBranchNumber(nile)).toBeNull();
+
+  // Same number saved on the Branch: no confirmation, and it is labelled as the (trackable) restaurant number.
+  await card(page, giza).getByRole('button', { name: 'Edit', exact: true }).click();
+  await field.fill('01012345678');
+  const same = patchWait(page, w, giza);
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const sameResponse = await same;
+  expect(sameResponse.status()).toBe(200);
+  expect(sameResponse.request().postDataJSON().confirmWhatsappDestinationChange).toBeUndefined();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId(`branch-whatsapp-${giza.id}`)).toContainText('Same as the restaurant number');
+  await expect(page.getByTestId(`branch-whatsapp-${giza.id}`)).not.toContainText('Not tracked');
+  expect(await storedBranchNumber(giza)).toBe(RESTAURANT_NUMBER);
 
   // Saving unrelated Branch details never touches the number (an untouched field is not sent).
   await card(page, giza).getByRole('button', { name: 'Edit', exact: true }).click();
@@ -97,7 +146,7 @@ test('Staff sets, sees and resets a Branch WhatsApp number (English)', async ({ 
   expect(Object.keys((await untouched).request().postDataJSON())).not.toContain('whatsappNumber');
 });
 
-test('Staff Branch settings are bilingual and right-to-left (Arabic)', async ({ page, context }) => {
+test('Staff Branch settings are bilingual and right-to-left (Arabic), with the confirmation step', async ({ page, context }) => {
   const w = await seedWorld();
   await prisma.branch.update({ where: { id: w.branches.nile.id }, data: { whatsappNumber: BRANCH_NUMBER } });
   await login(page, await addStaff(w, 'OWNER'));
@@ -117,38 +166,55 @@ test('Staff Branch settings are bilingual and right-to-left (Arabic)', async ({ 
   await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText('طلبات هذا الفرع تذهب إلى');
   await dialog.getByRole('button', { name: 'استخدام رقم المطعم' }).click();
   await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText('رقم المطعم');
-  const saved = patchWait(page, w, w.branches.nile);
   await dialog.getByRole('button', { name: 'حفظ التغييرات' }).click();
-  expect((await saved).request().postDataJSON().whatsappNumber).toBeNull();
+  await expect(dialog.getByTestId('branch-whatsapp-confirm')).toContainText('أكّد وجهة واتساب الجديدة');
+  expect(await storedBranchNumber(w.branches.nile)).toBe(BRANCH_NUMBER);
+  const saved = patchWait(page, w, w.branches.nile);
+  await dialog.getByRole('button', { name: 'تأكيد وحفظ' }).click();
+  expect((await saved).request().postDataJSON()).toMatchObject({ whatsappNumber: null, confirmWhatsappDestinationChange: true });
   await expect(page.getByTestId(`branch-whatsapp-${w.branches.nile.id}`)).toContainText('رقم المطعم');
 });
 
-test('Branch permissions and Tenancy hold in the browser', async ({ page, browser }) => {
+test('Branch authority and Tenancy hold in the browser: all-branches managers only, others keep the rest', async ({ page, browser }) => {
   const w = await seedWorld();
   const other = await seedWorld();
+  await prisma.branch.update({ where: { id: w.branches.nile.id }, data: { whatsappNumber: BRANCH_NUMBER } });
   const scoped = await addStaff(w, 'MANAGER', { branchIds: [w.branches.nile.id] });
   const cashier = await addStaff(w, 'CASHIER');
   const outsider = await addStaff(other, 'OWNER');
 
-  // A Branch-scoped manager sees and edits only their own Branch.
+  // A Branch-scoped manager sees only their Branch and its effective number, can edit its OTHER fields,
+  // but is given no way to change the WhatsApp destination.
   await login(page, scoped);
   await page.goto(`/staff/restaurants/${w.restaurantId}/settings/branches`);
-  await expect(page.getByTestId(`branch-whatsapp-${w.branches.nile.id}`)).toBeVisible();
+  await expect(page.getByTestId(`branch-whatsapp-${w.branches.nile.id}`)).toContainText(BRANCH_NUMBER);
   await expect(page.getByTestId(`branch-whatsapp-${w.branches.giza.id}`)).toHaveCount(0);
   await card(page, w.branches.nile).getByRole('button', { name: 'Edit', exact: true }).click();
-  await page.getByRole('dialog').getByRole('textbox', { name: /WhatsApp orders number/ }).fill(BRANCH_NATIONAL);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('textbox', { name: /WhatsApp orders number/ })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Use the restaurant number' })).toHaveCount(0);
+  await expect(dialog.getByTestId('branch-whatsapp-restricted')).toContainText('Only users with access to all branches');
+  await expect(dialog.getByTestId('branch-whatsapp-effective')).toContainText(BRANCH_NUMBER);
+  await dialog.getByRole('textbox', { name: /Address/ }).fill('9 Corniche Road');
   const saved = patchWait(page, w, w.branches.nile);
-  await page.getByRole('dialog').getByRole('button', { name: 'Save changes' }).click();
-  expect((await saved).status()).toBe(200);
-  expect(await storedBranchNumber(w.branches.giza)).toBeNull();
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  const response = await saved;
+  expect(response.status()).toBe(200);
+  expect(Object.keys(response.request().postDataJSON())).not.toContain('whatsappNumber');
+  expect((await response.json()).data).toMatchObject({ address: '9 Corniche Road', whatsappNumber: BRANCH_NUMBER });
+  expect(await storedBranchNumber(w.branches.nile)).toBe(BRANCH_NUMBER);
 
-  // The same session cannot change another Branch through the API either.
+  // The Backend enforces it independently of the UI: the same session is refused for any WhatsApp change.
   const cookies = await page.context().cookies();
   const header = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
-  const forbidden = await page.request.patch(`${API()}/api/v1/restaurants/${w.restaurantId}/branches/${w.branches.giza.id}`, {
-    headers: { cookie: header, origin: process.env.WR_WEB_ORIGIN }, data: { whatsappNumber: BRANCH_NUMBER },
+  const patch = (branch, data) => page.request.patch(`${API()}/api/v1/restaurants/${w.restaurantId}/branches/${branch.id}`, {
+    headers: { cookie: header, origin: process.env.WR_WEB_ORIGIN }, data,
   });
-  expect([403, 404]).toContain(forbidden.status());
+  for (const data of [{ whatsappNumber: '+201555555555', confirmWhatsappDestinationChange: true }, { whatsappNumber: null, confirmWhatsappDestinationChange: true }]) {
+    expect((await patch(w.branches.nile, data)).status()).toBe(403);
+  }
+  expect([403, 404]).toContain((await patch(w.branches.giza, { whatsappNumber: BRANCH_NUMBER, confirmWhatsappDestinationChange: true })).status());
+  expect(await storedBranchNumber(w.branches.nile)).toBe(BRANCH_NUMBER);
   expect(await storedBranchNumber(w.branches.giza)).toBeNull();
 
   // Without branches.manage the number is visible but read-only.
@@ -159,6 +225,16 @@ test('Branch permissions and Tenancy hold in the browser', async ({ page, browse
   await expect(readPage.getByTestId(`branch-whatsapp-${w.branches.nile.id}`)).toContainText(BRANCH_NUMBER);
   await expect(readPage.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
   await readOnly.close();
+
+  // An all-branches manager can change it (with confirmation).
+  const wide = await addStaff(w, 'MANAGER');
+  const wideContext = await browser.newContext();
+  const widePage = await wideContext.newPage();
+  await login(widePage, wide);
+  await widePage.goto(`/staff/restaurants/${w.restaurantId}/settings/branches`);
+  await card(widePage, w.branches.giza).getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(widePage.getByRole('dialog').getByRole('textbox', { name: /WhatsApp orders number/ })).toBeVisible();
+  await wideContext.close();
 
   // Another Tenant's Owner never sees this Restaurant's numbers.
   const foreign = await browser.newContext();

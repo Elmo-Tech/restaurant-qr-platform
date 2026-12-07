@@ -37,6 +37,7 @@ function buildActivateRequest(params: {
   restaurantId: string;
   branchId: string;
   routeParamBranchId?: string;
+  allBranches?: boolean;
 }): BranchAuthorizedRequest {
   return {
     params: {
@@ -47,7 +48,7 @@ function buildActivateRequest(params: {
       membershipId: 'membership-1',
       restaurantId: params.restaurantId,
       role: 'OWNER',
-      allBranches: true,
+      allBranches: params.allBranches ?? true,
     },
     branchAccess: { branchId: params.branchId },
   } as unknown as BranchAuthorizedRequest;
@@ -604,6 +605,87 @@ describe('BranchesController', () => {
             details: { fields: [{ field: 'whatsappNumber', code: 'INVALID_PHONE' }] },
           },
         },
+      });
+    });
+
+    describe('WhatsApp destination authority (DEC-078)', () => {
+      const scoped = () =>
+        buildActivateRequest({ restaurantId: 'restaurant-1', branchId: 'branch-1', allBranches: false });
+
+      it.each([
+        ['a number', { whatsappNumber: '+201012345678' }],
+        ['a reset (null)', { whatsappNumber: null }],
+        ['the unchanged-looking empty string value', { whatsappNumber: '' }],
+        ['only a confirmation flag', { confirmWhatsappDestinationChange: true }],
+      ])(
+        'refuses %s from a Branch-scoped Membership with the generic denial and does no work',
+        async (_label, dto) => {
+          await expect(controller.updateBranch(dto, scoped())).rejects.toMatchObject({
+            status: 403,
+            response: { error: { code: 'PERMISSION_DENIED', details: { field: 'whatsappNumber' } } },
+          });
+          expect(branchesService.updateBranch).not.toHaveBeenCalled();
+        },
+      );
+
+      it('keeps every other Branch field available to a Branch-scoped manager', async () => {
+        await controller.updateBranch(
+          { name: 'Maadi', timezone: 'Africa/Cairo', phone: null, address: '1 Nile Street' },
+          scoped(),
+        );
+
+        const forwarded = branchesService.updateBranch.mock.calls[0][0] as Record<string, unknown>;
+        expect(forwarded).toMatchObject({ name: 'Maadi', address: '1 Nile Street', branchId: 'branch-1' });
+        expect(forwarded.whatsappNumber).toBeUndefined();
+        expect(forwarded.confirmWhatsappDestinationChange).toBeUndefined();
+      });
+
+      it('allows an all-Branches Membership, forwarding the explicit confirmation', async () => {
+        await controller.updateBranch(
+          { whatsappNumber: '+201012345678', confirmWhatsappDestinationChange: true },
+          buildActivateRequest({ restaurantId: 'restaurant-1', branchId: 'branch-1' }),
+        );
+        expect(branchesService.updateBranch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            whatsappNumber: '+201012345678',
+            confirmWhatsappDestinationChange: true,
+          }),
+        );
+      });
+
+      it('answers a changing save without confirmation 409 with both numbers, on update and on create', async () => {
+        branchesService.updateBranch.mockResolvedValue({
+          outcome: 'destinationConfirmationRequired',
+          current: '+201000000000',
+          next: '+201012345678',
+        });
+        const expected = {
+          status: 409,
+          response: {
+            error: {
+              code: 'WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED',
+              details: { currentNumber: '+201000000000', nextNumber: '+201012345678' },
+            },
+          },
+        };
+        await expect(
+          controller.updateBranch(
+            { whatsappNumber: '+201012345678' },
+            buildActivateRequest({ restaurantId: 'restaurant-1', branchId: 'branch-1' }),
+          ),
+        ).rejects.toMatchObject(expected);
+
+        branchesService.createBranch.mockResolvedValue({
+          outcome: 'destinationConfirmationRequired',
+          current: '+201000000000',
+          next: '+201012345678',
+        });
+        await expect(
+          controller.createBranch(
+            { name: 'New', timezone: 'Africa/Cairo', whatsappNumber: '+201012345678' },
+            buildRequest({ restaurantId: 'restaurant-1', membershipId: 'membership-1', allBranches: true }),
+          ),
+        ).rejects.toMatchObject(expected);
       });
     });
   });

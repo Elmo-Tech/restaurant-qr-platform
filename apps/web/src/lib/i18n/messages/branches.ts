@@ -61,6 +61,13 @@ export const branchesMessages = defineMessages({
     'branches.form.whatsappReset': 'Use the restaurant number',
     'branches.form.whatsappEffective': 'Orders from this branch go to:',
     'branches.form.whatsappRestaurantNone': 'The restaurant has no WhatsApp number yet.',
+    'branches.whatsapp.sameAsRestaurant': 'Same as the restaurant number',
+    'branches.form.whatsappRestricted':
+      'Only users with access to all branches can change the WhatsApp number that receives this branch\'s orders. Your other changes to this branch are still saved.',
+    'branches.form.whatsappConfirmTitle': 'Confirm the new WhatsApp destination',
+    'branches.form.whatsappConfirmBody':
+      'WhatsApp orders from this branch will go to {to} instead of {from}. Check the number carefully: a wrong number sends your customers\' orders to someone else.',
+    'branches.form.whatsappConfirmSubmit': 'Confirm and save',
   },
   ar: {
     'settings.tab.profile': 'الملف التعريفي',
@@ -121,5 +128,12 @@ export const branchesMessages = defineMessages({
     'branches.form.whatsappReset': 'استخدام رقم المطعم',
     'branches.form.whatsappEffective': 'طلبات هذا الفرع تذهب إلى:',
     'branches.form.whatsappRestaurantNone': 'لا يوجد رقم واتساب للمطعم بعد.',
+    'branches.whatsapp.sameAsRestaurant': 'نفس رقم المطعم',
+    'branches.form.whatsappRestricted':
+      'فقط المستخدمون الذين لديهم وصول إلى كل الفروع يمكنهم تغيير رقم واتساب الذي يستقبل طلبات هذا الفرع. تُحفظ تعديلاتك الأخرى على الفرع كما هي.',
+    'branches.form.whatsappConfirmTitle': 'أكّد وجهة واتساب الجديدة',
+    'branches.form.whatsappConfirmBody':
+      'ستذهب طلبات واتساب من هذا الفرع إلى {to} بدلًا من {from}. راجع الرقم جيدًا: الرقم الخاطئ يرسل طلبات عملائك إلى شخص آخر.',
+    'branches.form.whatsappConfirmSubmit': 'تأكيد وحفظ',
   },
 });
