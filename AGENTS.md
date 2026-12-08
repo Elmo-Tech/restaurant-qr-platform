@@ -16,6 +16,8 @@ The goal is to keep implementation aligned with the approved Product, Domain, Te
 
 The repository documentation is authoritative.
 
+**Session handoff (read first):** [docs/00-product/DEVELOPMENT_HANDOFF.md](docs/00-product/DEVELOPMENT_HANDOFF.md) records the active track, paused work, verified merges and next decision. Check it before choosing scope; reverify current main and PRs. Keep it updated after owner decisions, merges and changes of priority. It is not approval to implement a deferred proposal or deploy.
+
 Before implementing or modifying a feature, read the relevant specifications under:
 
 ```text

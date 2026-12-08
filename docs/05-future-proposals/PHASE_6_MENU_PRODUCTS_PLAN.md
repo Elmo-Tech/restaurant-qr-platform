@@ -1,6 +1,6 @@
 # Phase 6 — Menu & Products: audit and implementation plan
 
-Status: **PROPOSAL for owner approval (2026-12-01). This is not authorization to code, migrate, merge or deploy.** Phase 6 implementation does not start until the owner approves this plan and, for 6B, the contract review in section 5.
+Status: **6A in progress**. Original proposal dated 2026-12-01; 6A-0 through 6A-8 merged. Owner direction (2026-12-08): pause F3/F4 and resume UX. See [Development handoff](../00-product/DEVELOPMENT_HANDOFF.md) for the current queue. 6A-9 is a documentation-only reconciliation in that handoff update; 6A-10 still requires D9 approval, and 6B requires the contract review in section 5. This is not authorization to migrate, merge application changes or deploy.
 
 Basis: `main` at `92444f031acb6ff49adbd0cf89bbf62bc9889370` (Phase 5 merged). Source of truth for intent: `docs/03-ui-ux/wayta-approved/MENU_PRODUCTS_APPROVED_UX.md` and the Phase 6A / 6B paragraphs of `WAYTA_RESTAURANT_UX_MASTER_PLAN.md`.
 
@@ -8,7 +8,7 @@ Method: three read-only code audits (staff Web workspace; backend Product contra
 
 Tags: **[FE]** frontend-only (no API, schema or dependency change). **[XL]** cross-layer (API contract and/or data), needs explicit review.
 
-## Implementation status (updated 2026-12-07)
+## Implementation status (updated 2026-12-08)
 
 | Step | State | Evidence |
 | --- | --- | --- |
@@ -19,7 +19,9 @@ Tags: **[FE]** frontend-only (no API, schema or dependency change). **[XL]** cro
 | **6A-6 First-use guidance and secondary actions** | **Merged, not deployed.** PR #128, merge commit `9092097ed39677170e87753d3296b683dc10ed2c` (parents: `87885871…` and the approved head `9dd22720…`). Frontend only: contextual empty states for first Menu → first Category → first Product, Add Product kept visible with actionable guidance while no Category exists, and "Start fresh" moved into a secondary "Manage" menu with its confirmation, permissions and request body unchanged. | PR #128 |
 | **6A-7 Reorder safety and list performance** | **Merged, not deployed.** PR #129, merge commit `bc743549b396fba6db1e66f57ed59d9ffbfcf4f4` (parents: `9092097e…` and `f21d57d5bc253e88fb031a2267ef8e82420174c9`). Frontend only: one reorder write per list at a time (a synchronous lock; a move made during a write is queued and sent after it; a write whose list the User has left is never applied), `ORDER_MISMATCH` with its own localized message and an authoritative reload, and the Restaurant's Product catalogue read once per workspace visit instead of on every change of the Category list. The editor's single-Product read is deferred to D8 (see section 4, 6A-7). | PR #129 |
 | **6A-8 Import review and image-flow recovery** | **Merged, not deployed.** PR #131, merge commit `d5b10bf43887144a85d80ec480e8384c363ee8a8` (parents: `d02e3799e0918b58c38707fa8e88a7dde59e69e7` and the approved head `c8ae084fa2115656a150526d368031c37a210f59`). Frontend only: approval recovery settled from the job's own status, `FOOD_IMAGE_CHANGED` localized and a failed edit-mode image assignment that keeps the choice and retries only the image, bounded non-overlapping import polling with back-off, and a usable mobile review footer with 44 px targets. D7 stays pending (the review's default status remains `ACTIVE`). Details in section 4, 6A-8. | PR #131 |
-| 6A-9 and later | Not started | — |
+| **6A-9 Documentation drift** | Reconciled in the 2026-12-08 docs-only handoff update; verify merge. | Smart Image Matching handoff, MENU_SPEC sections 8/9, owner-approved image amendments |
+| **6A-10 Desktop split editor** | Next, pending D9 approval. Not started. | Section 4 below |
+| 6B-0 and later | Not started; contract review and explicit approval required. | Section 5 |
 
 ## 1. Summary
 
@@ -249,8 +251,8 @@ Backend has no ordering version to merge two writers (that is 6B/D5).
 
 *Not changed / remaining.* D7 is pending: the review's default status stays `ACTIVE`. `FoodImagePicker` (the "More alternatives" dialog, shared with the product editor) was not resized. A poll that is paused is not resumed on its own when the connection returns (by design: explicit recovery).
 
-### 6A-9 — Documentation drift (docs-only, needs owner OK)
-- Update the stale status of `docs/05-future-proposals/SMART_PRODUCT_IMAGE_MATCHING_HANDOFF.md` (still says draft PR #111) and `MENU_SPEC.md:210` (says the primary image is not client-writable; the code is). Per repository rules these are reported, not silently rewritten.
+### 6A-9 — Documentation drift (docs-only)
+- Reconciled as part of the owner's 2026-12-08 request to record the current decisions and resume UX. PR #111 and #125 are verified merged; their handoff records historical draft checkpoints as historical. MENU_SPEC clarifies that generic Product/Category create/update DTOs still do not accept raw image paths; authorized dedicated upload/remove and shared-library assignment flows already exist under the approved image amendments. No API, permissions, storage or product behavior changed. Verify the docs update is merged before marking this milestone closed.
 
 ### 6A-10 — Desktop split editor (gated on owner decision D9)
 - **Files:** new route-preserving layout under `M/`, `M/products/ProductEditor.tsx` (extract data loading into a hook; keep mobile as the focused page), `M/ProductList.tsx`.

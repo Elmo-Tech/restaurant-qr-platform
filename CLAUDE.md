@@ -22,7 +22,7 @@ This file adds Claude Code workflow guidance so changes stay controlled, reviewa
 
 Before modifying code or documentation:
 
-1. Read `AGENTS.md`.
+1. Read `AGENTS.md` and [the current development handoff](docs/00-product/DEVELOPMENT_HANDOFF.md). Verify main and PR status; continue the active track, not paused work.
 2. Read the relevant specification files.
 3. Inspect the existing implementation.
 4. Check `git status`.

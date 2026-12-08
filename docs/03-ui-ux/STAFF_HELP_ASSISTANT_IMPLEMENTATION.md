@@ -1,11 +1,11 @@
 # F2 — Staff Help Assistant (interactive FAQ chatbot)
 
-Status: **Draft PR, awaiting review (not merged, not deployed).** Rule-based MVP, frontend only: no LLM, no external
+Status: **Merged** — PR #134, merge commit `74e15d003ba26e58dba4f3b159f7eecbbe742ed0`, final reviewed head `b2c3d8d2a1234523d97f1335aed617880ee62419`. Production deployment not independently verified. Final CI: 17/17 after rerun of an existing clock-dependent WhatsApp D1 test; 71/71 Help browser and 460/460 Menu browser verified from GitHub logs; 76 Help unit tests reported locally. Rule-based MVP, frontend only: no LLM, no external
 API, no new endpoint, no database or schema change, no dependency.
 
 Context: F1 (DEC-078 Branch-level WhatsApp routing, PR #133, merge commit `5a614b85…`) and Phase 6A-8 (PR #131, merge
 commit `d5b10bf4…`) are merged and are the base of this work (`main` at `5a614b855a6431355a8ecf9b0be9f2269685f13a`).
-F3 is not started.
+F3 is not started and is paused by the owner as of 2026-12-08, alongside F4. See [Development handoff](../00-product/DEVELOPMENT_HANDOFF.md) for the resumed UX track.
 
 ## 1. What it is
 
