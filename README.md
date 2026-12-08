@@ -10,9 +10,9 @@ The Platform provides a mobile-first Guest Menu and ordering experience, Restaur
 
 ## Project Status
 
-The product, domain, technical, UI/UX, and AI architecture specifications are complete.
+**Current implementation and next task:** [Development handoff](docs/00-product/DEVELOPMENT_HANDOFF.md). Read it before resuming development; it records verified merges, owner priorities, deferred proposals and release gates.
 
-Application scaffolding has **not** started yet.
+The original documentation/scaffolding milestone below is historical; application implementation is in progress. The product, domain, technical, UI/UX, and AI architecture specifications established the initial baseline.
 
 Current completed documentation milestones:
 
@@ -22,7 +22,7 @@ Current completed documentation milestones:
 - UI/UX architecture
 - AI architecture
 
-The next implementation phase is repository guidance, environment configuration, and application scaffolding.
+Repository guidance, environment configuration and scaffolding were the original next phase. Use the development handoff for the current implementation phase instead.
 
 ---
 
