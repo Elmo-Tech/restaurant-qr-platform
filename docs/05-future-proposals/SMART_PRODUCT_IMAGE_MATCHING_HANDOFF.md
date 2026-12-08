@@ -4,8 +4,8 @@
 **Repository:** `Elmo-Tech/restaurant-qr-platform`
 **Feature branch:** `feat/smart-product-image-matching`
 **Branch base at creation:** `f73b8517aaa8c00764549c80197408a99bf13330` (latest main verified immediately before branch creation)
-**Status:** Initial implementation delivered on the feature branch; draft PR #111, QA and owner acceptance pending. The scope amendment below supersedes automatic matching and expands to Categories. No production database writes, merge to main or deployment authorized.
-**Next conversation:** Read this handoff, especially the latest implementation checkpoint, and inspect the live branch, PR #111, and current CI results. Sections 1–9 preserve historical discovery; the subsequent approved scope amendment and implementation checkpoint take precedence. Do not restart functional discovery.
+**Status (updated 2026-12-08):** Initial Smart Image Matching PR #111 merged at `6a19adde6e822c1839d300bd721d5f0920f4bd46`; shared Image Picker extension PR #125 merged at `f7e8f99617dbb370e3de9890360b47e848ea2674`. Phase 6A-8 recovery PR #131 merged at `d5b10bf43887144a85d80ec480e8384c363ee8a8`. Actual production deployment/inventory not independently verified. Sections below retain historical discovery/draft evidence; later owner-approved amendments take precedence. No production writes or rollout authorized by this record.
+**Next conversation:** Start from [Development handoff](../00-product/DEVELOPMENT_HANDOFF.md), verify current main, and read this file only when image behavior is relevant. Do not reopen merged PRs or restart functional discovery.
 
 ## 1. Goal and boundaries
 
