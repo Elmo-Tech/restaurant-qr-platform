@@ -143,7 +143,7 @@ A Category may contain:
 - Active state
 - Customer-facing translations
 
-**Settled (Day 1 Menu Vertical Slice Batch C/F, API_CONVENTIONS.md #108B):** "Name"/"Description" are `CategoryTranslation.name`/`description` (default-locale only), editable through the generic Update endpoint; "Active state" is `Category.status`, also editable; "Image where useful" is `Category.imageAssetPath`, deliberately not client-writable yet (always persisted `null` -- image upload/storage infrastructure is intentionally deferred, DATABASE_SPEC.md #62A). Every Category belongs to exactly one Menu (`Category.menuId`), Tenant-validated against the authorized Restaurant at both creation time and, when moving a Category to another Menu, at Update time.
+**Settled (Day 1 Menu Vertical Slice Batch C/F, API_CONVENTIONS.md #108B):** "Name"/"Description" are `CategoryTranslation.name`/`description` (default-locale only), editable through the generic Update endpoint; "Active state" is `Category.status`, also editable; "Image where useful" is `Category.imageAssetPath`. The original Batch C generic create/update DTOs do not accept arbitrary client image paths; the historical deferred-upload statement is superseded by FT-2 dedicated image upload/removal and the later owner-approved Smart Image Matching / Picker amendments below (PRs #111 and #125 merged). The server owns asset-path assignment and lifecycle validation. Every Category belongs to exactly one Menu (`Category.menuId`), Tenant-validated against the authorized Restaurant at both creation time and, when moving a Category to another Menu, at Update time.
 
 ---
 
@@ -207,7 +207,7 @@ Optional metadata may include:
 - Nutrition information
 - Preparation notes for display where appropriate
 
-**Settled (Day 1 Menu Vertical Slice Batch D, API_CONVENTIONS.md #108C):** "Name"/"Description" are `ProductTranslation.name`/`description` (default-locale only, matching Menu/Category); "Base price" is `Product.basePrice`; "Category" is `Product.categoryId`, Tenant-validated against the authorized Restaurant at Create/Update time; "Active state" is `Product.status`; "Availability state" is `Product.availability`; "Display order" is `Product.displayOrder`. "Primary image" (`Product.primaryImageAssetPath`) exists in persistence but is not yet client-writable -- image upload/storage infrastructure remains deferred (DATABASE_SPEC.md #62A). The optional metadata list (dietary/nutrition/allergens) also remains deferred.
+**Settled (Day 1 Menu Vertical Slice Batch D, API_CONVENTIONS.md #108C):** "Name"/"Description" are `ProductTranslation.name`/`description` (default-locale only, matching Menu/Category); "Base price" is `Product.basePrice`; "Category" is `Product.categoryId`, Tenant-validated against the authorized Restaurant at Create/Update time; "Active state" is `Product.status`; "Availability state" is `Product.availability`; "Display order" is `Product.displayOrder`. "Primary image" (`Product.primaryImageAssetPath`) remains server-authoritative: generic Product create/update DTOs do not accept arbitrary client image paths. FT-2 dedicated image upload/removal and the later owner-approved Smart Image Matching / Picker amendments below (PRs #111 and #125 merged) provide authorized image changes through dedicated flows with ownership, eligibility and lifecycle safeguards. This supersedes the historical deferral of upload/storage infrastructure; it does not make the raw path client-writable. The optional metadata list (dietary/nutrition/allergens) also remains deferred.
 
 ---
 
