@@ -177,6 +177,21 @@ for (const [vpName, viewport] of [['1024', { width: 1024, height: 768 }], ['768'
   }
 }
 
+// The review's owner decision (DEC-079) forbids changing the editor or Guest preview dimensions: the form column and the
+// 380 px preview column are exactly what the measurements in the review recorded.
+for (const [vpName, viewport, editorWidth] of [['1365', DESKTOP[0][1], 625], ['1440', DESKTOP[1][1], 700], ['1920', DESKTOP[2][1], 1116]]) {
+  test(`the editor column (${editorWidth}px) and the Guest preview column (380px) keep their widths at ${vpName}px`, async ({ page, context }) => {
+    await page.setViewportSize(viewport);
+    await openSized(page, context, 'en');
+    const widths = await page.evaluate(() => {
+      const grid = document.querySelector('form > div.grid');
+      return { editor: grid.children[0].getBoundingClientRect().width, previewCard: document.querySelector('form aside section').getBoundingClientRect().width };
+    });
+    expect(Math.round(widths.editor)).toBe(editorWidth);
+    expect(Math.round(widths.previewCard)).toBe(380);
+  });
+}
+
 test('a product without sizes keeps its single price and the same preview geometry', async ({ page, context }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await h.openEditor(page, context, pid(5));
