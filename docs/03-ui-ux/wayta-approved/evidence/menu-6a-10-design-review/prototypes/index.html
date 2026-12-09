@@ -1,0 +1,1413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6A-10 design review prototype — Menu & Products ProductEditor (static, no API)</title>
+<style>
+/* ===== Tokens copied from apps/web/src/app/globals.css (@theme block) ===== */
+:root {
+  --color-background: #f7f8fa;
+  --color-foreground: #171a1f;
+  --color-card: #ffffff;
+  --color-card-foreground: #171a1f;
+  --color-popover: #ffffff;
+  --color-muted: #eef0f3;
+  --color-muted-foreground: #5b6472;
+  --color-border: #e2e5ea;
+  --color-input: #e2e5ea;
+  --color-ring: #bf5700;
+  --color-primary: #bf5700;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #f1f2f5;
+  --color-secondary-foreground: #171a1f;
+  --color-accent: #ffead2;
+  --color-accent-foreground: #9a3e00;
+  --color-destructive: #dc2626;
+  --color-destructive-foreground: #ffffff;
+  --color-destructive-soft: #fee2e2;
+  --color-success: #15803d;
+  --color-success-soft: #dcfce7;
+  --color-warning: #b45309;
+  --color-warning-soft: #fef3c7;
+  --color-info: #1d4ed8;
+  --color-info-soft: #dbeafe;
+  --color-sidebar: #14171c;
+  --color-sidebar-foreground: #ffffff;
+  --color-sidebar-muted-foreground: #98a2b3;
+  --color-sidebar-surface: #1b1f26;
+  --color-sidebar-border: #262b33;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.125rem;
+  --shadow-sm: 0 1px 2px 0 rgb(23 26 31 / 0.04);
+  --shadow-md: 0 1px 3px 0 rgb(23 26 31 / 0.06), 0 1px 2px -1px rgb(23 26 31 / 0.04);
+  --shadow-lg: 0 4px 12px -2px rgb(23 26 31 / 0.09), 0 2px 6px -2px rgb(23 26 31 / 0.05);
+  --shadow-xl: 0 12px 28px -6px rgb(23 26 31 / 0.13), 0 4px 10px -4px rgb(23 26 31 / 0.07);
+  /* Review chrome palette: deliberately NOT the app palette */
+  --rc-bg: #231a4a;
+  --rc-bg2: #2f2362;
+  --rc-fg: #ece8ff;
+  --rc-mut: #a99fd6;
+  --rc-hi: #ff4fa3;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  /* IBM Plex Sans is not available offline: system-ui fallback (see README). */
+  font-family: "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: #c9ccd4;
+  color: var(--color-foreground);
+  font-size: 14px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ===================== REVIEW CHROME ===================== */
+.chrome { flex: none; background: var(--rc-bg); color: var(--rc-fg); font-size: 12px; border-bottom: 3px solid var(--rc-hi); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+body.nochrome .chrome { display: none; }
+.chrome .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 12px; }
+.chrome .row + .row { border-top: 1px solid rgb(255 255 255 / 0.1); }
+.chrome .grp { display: inline-flex; align-items: center; gap: 4px; }
+.chrome .lbl { color: var(--rc-mut); text-transform: uppercase; letter-spacing: .06em; font-size: 10px; margin-inline-end: 2px; }
+.chrome .tag { background: var(--rc-hi); color: #fff; padding: 1px 6px; border-radius: 3px; font-weight: 700; font-size: 10px; letter-spacing: .08em; }
+.chrome button, .chrome select { background: var(--rc-bg2); color: var(--rc-fg); border: 1px solid rgb(255 255 255 / 0.18); border-radius: 4px; padding: 3px 9px; font-size: 12px; font-family: inherit; }
+.chrome button[aria-pressed="true"], .chrome button[aria-checked="true"] { background: var(--rc-hi); border-color: var(--rc-hi); color: #fff; font-weight: 700; }
+.chrome button:focus-visible, .chrome select:focus-visible, .chrome input:focus-visible { outline: 2px solid #ffd166; outline-offset: 1px; }
+.chrome .stat b { color: #ffd166; font-size: 14px; }
+.chrome .task { flex: 1 1 420px; min-width: 260px; color: #d9d3f7; line-height: 1.35; }
+.chrome .foot { color: var(--rc-mut); }
+.chrome kbd { background: var(--rc-bg2); border: 1px solid rgb(255 255 255 / 0.25); border-radius: 3px; padding: 0 4px; }
+.chrome label { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+.restore-tab { position: fixed; top: 0; inset-inline-end: 0; z-index: 9999; opacity: 0; background: var(--rc-bg); color: #fff; border: 0; padding: 4px 10px; font: 11px ui-monospace, Menlo, monospace; }
+.restore-tab:hover, .restore-tab:focus-visible { opacity: 1; }
+body:not(.nochrome) .restore-tab { display: none; }
+
+.stage-area { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; justify-content: flex-start; align-items: flex-start; }
+body.nochrome .stage-area { padding: 0; }
+body.nochrome .fbox { margin: 0; }
+.fbox { position: relative; flex: none; margin-inline: auto; }
+.frame { position: absolute; top: 0; left: 0; transform-origin: 0 0; overflow: hidden; background: var(--color-background); color: var(--color-foreground); box-shadow: 0 0 0 1px rgb(0 0 0 / .25), 0 10px 40px rgb(0 0 0 / .25); font-size: 14px; line-height: 1.5; }
+body.nochrome .frame { box-shadow: none; }
+
+/* ===================== APP (inside .frame) ===================== */
+.app { position: absolute; inset: 0; display: flex; }
+.main { flex: 1; min-width: 0; height: 100%; overflow-y: auto; overflow-x: hidden; position: relative; scrollbar-width: thin; }
+.sidebar { display: none; width: 256px; flex: none; background: var(--color-sidebar); color: var(--color-sidebar-foreground); flex-direction: column; height: 100%; }
+.frame.lg .sidebar { display: flex; }
+.sb-logo { padding: 18px 20px 14px; display: flex; align-items: center; gap: 8px; height: 70px; }
+.sb-logo .mark { width: 32px; height: 32px; flex: none; }
+.sb-logo .wm { font-weight: 800; font-size: 28px; letter-spacing: -.01em; line-height: 1; color: #fff; font-family: "Trebuchet MS", ui-rounded, system-ui, sans-serif; }
+.sb-logo .bar { width: 2px; height: 26px; background: #f59e0b; border-radius: 2px; }
+.sb-logo .ar { font-weight: 800; font-size: 28px; color: #f59e0b; line-height: 1; }
+.sb-rest { margin: 4px 12px 0; padding: 12px; background: var(--color-sidebar-surface); border-radius: var(--radius-lg); }
+.sb-lbl { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--color-sidebar-muted-foreground); font-weight: 500; }
+:lang(ar) .sb-lbl, :lang(ar) .caps { letter-spacing: 0; text-transform: none; }
+.sb-rest .nm { font-size: 14px; font-weight: 600; margin-top: 4px; }
+.sb-group { padding: 0 12px; margin-top: 22px; }
+.sb-group .sb-lbl { padding: 0 12px; margin-bottom: 8px; }
+.sb-item { display: flex; align-items: center; gap: 12px; padding: 0 12px; height: 36px; border-radius: var(--radius-md); font-size: 14px; font-weight: 500; color: #fff; text-decoration: none; background: none; border: 0; width: 100%; text-align: start; }
+.sb-item svg { width: 18px; height: 18px; flex: none; opacity: .75; }
+.sb-item.active { background: var(--color-primary); color: #fff; }
+.sb-item.active svg { opacity: 1; }
+.sb-fill { flex: 1; }
+.sb-foot { border-top: 1px solid var(--color-sidebar-border); padding: 14px 12px 16px; display: flex; flex-direction: column; gap: 14px; }
+.langpill { align-self: flex-end; display: inline-flex; padding: 3px; background: var(--color-sidebar-border); border-radius: 999px; }
+.langpill button { border: 0; background: none; color: var(--color-sidebar-muted-foreground); font-size: 12px; font-weight: 500; padding: 2px 12px; border-radius: 999px; height: 24px; }
+.langpill button[aria-pressed="true"] { background: var(--color-primary); color: #fff; font-weight: 600; }
+.userchip { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 12px; background: var(--color-sidebar-surface); border-radius: var(--radius-xl); height: 56px; }
+.userchip .av { width: 32px; height: 32px; border-radius: 50%; background: var(--color-primary); display: grid; place-items: center; font-weight: 700; font-size: 12px; flex: none; }
+.userchip .em { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: ltr; text-align: start; }
+.userchip svg { width: 16px; height: 16px; color: var(--color-sidebar-muted-foreground); flex: none; }
+
+.topbar { display: none; height: 56px; align-items: center; padding-inline: 32px; background: #fff; border-bottom: 1px solid var(--color-border); font-size: 14px; color: var(--color-muted-foreground); gap: 8px; white-space: nowrap; }
+.frame.lg .topbar { display: flex; }
+.topbar .sep { color: #9aa3b0; }
+.topbar .cur { color: var(--color-foreground); font-weight: 500; }
+
+.mhdr { display: none; height: 65px; align-items: center; gap: 12px; padding-inline: 16px; background: #fff; border-bottom: 1px solid var(--color-border); }
+.frame:not(.lg) .mhdr { display: flex; }
+.frame.md:not(.lg) .mhdr { padding-inline: 24px; }
+.mhdr .n { width: 40px; height: 40px; border-radius: 12px; background: #fbeadd; color: var(--color-primary); font-weight: 700; display: grid; place-items: center; font-size: 18px; flex: none; }
+.mhdr .t { flex: 1; min-width: 0; line-height: 1.25; }
+.mhdr .t b { display: block; font-size: 15px; font-weight: 600; }
+.mhdr .t span { font-size: 12px; color: var(--color-muted-foreground); }
+.mhdr .help { display: inline-flex; align-items: center; gap: 8px; height: 44px; padding-inline: 16px; border-radius: var(--radius-lg); background: var(--color-secondary); border: 1px solid var(--color-border); font-weight: 500; }
+.mhdr .help svg { width: 16px; height: 16px; }
+
+.bnav { display: none; position: absolute; inset-inline: 0; bottom: 0; height: 72px; background: #fff; border-top: 1px solid var(--color-border); z-index: 60; padding: 6px 10px 8px; gap: 8px; justify-content: space-around; align-items: stretch; }
+.frame:not(.lg) .bnav { display: flex; }
+.bnav button { flex: 1; border: 0; background: none; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--color-muted-foreground); min-height: 44px; }
+.bnav button.active { background: #faece0; color: var(--color-primary); flex: 1.2; }
+.bnav svg { width: 20px; height: 20px; }
+.chatfab { position: absolute; inset-inline-end: 24px; bottom: 56px; width: 48px; height: 48px; border-radius: 50%; border: 1px solid var(--color-border); background: #fff; box-shadow: var(--shadow-lg); display: none; place-items: center; color: var(--color-primary); z-index: 55; }
+.frame.lg .chatfab { display: grid; }
+.chatfab svg { width: 22px; height: 22px; }
+
+.page { padding: 16px 16px 120px; max-width: 1600px; }
+.frame.md .page { padding: 24px 32px 120px; }
+.frame.lg .page { padding: 24px 40px 48px; }
+.pagein { width: 100%; }
+
+/* ---------- generic primitives ---------- */
+.card { background: var(--color-card); border: 1px solid var(--color-border); border-radius: var(--radius-xl); box-shadow: var(--shadow-sm); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding-inline: 12px; border-radius: var(--radius-md); font-size: 13px; font-weight: 500; border: 1px solid transparent; background: var(--color-secondary); color: var(--color-secondary-foreground); white-space: nowrap; }
+.btn:hover { background: #e7e9ee; }
+.btn.primary { background: var(--color-primary); color: #fff; font-weight: 600; }
+.btn.primary:hover { background: #a94c00; }
+.btn.danger { background: var(--color-destructive); color: #fff; font-weight: 600; }
+.btn.danger:hover { background: #b91c1c; }
+.btn.outline { background: #fff; border-color: var(--color-border); }
+.btn.lg { height: 40px; padding-inline: 16px; font-size: 14px; }
+.btn.dis { opacity: .55; pointer-events: none; }
+.btn svg { width: 16px; height: 16px; flex: none; }
+.frame:not(.lg) .btn, .frame:not(.lg) .pill, .frame:not(.lg) select, .frame:not(.lg) input:not([type=checkbox]):not([type=radio]), .frame:not(.lg) .chip, .frame:not(.lg) .tab, .frame:not(.lg) .segb { min-height: 44px; }
+.frame:not(.lg) .nrow, .frame:not(.lg) .ibtn { min-height: 44px; }
+.ibtn { width: 36px; height: 36px; border-radius: var(--radius-md); border: 0; background: none; color: var(--color-muted-foreground); display: inline-grid; place-items: center; }
+.ibtn:hover { background: var(--color-secondary); }
+.ibtn svg { width: 16px; height: 16px; }
+.frame:not(.lg) .ibtn { width: 44px; height: 44px; }
+.field { display: block; }
+.field > .fl { display: block; font-size: 14px; font-weight: 500; margin-bottom: 6px; }
+input[type=text], input[type=search], input[type=date], input:not([type]), select, textarea { width: 100%; height: 40px; border: 1px solid var(--color-input); border-radius: var(--radius-md); padding-inline: 12px; background: #fff; font-size: 14px; text-align: start; }
+textarea { height: 80px; padding-block: 8px; resize: vertical; line-height: 1.5; }
+select { appearance: none; -webkit-appearance: none; padding-inline-end: 34px; }
+.selw { position: relative; display: block; }
+.selw > svg { position: absolute; inset-inline-end: 12px; top: 50%; margin-top: -8px; width: 16px; height: 16px; color: #6b7280; pointer-events: none; }
+.selw.sm select { height: 36px; font-size: 13px; }
+input.num { direction: ltr; }
+.caps { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--color-muted-foreground); }
+.note { display: flex; justify-content: flex-end; margin: 10px 0 14px; }
+.note span { font-size: 11px; font-weight: 500; padding: 2px 12px; border-radius: 999px; background: var(--color-secondary); border: 1px solid var(--color-border); color: var(--color-muted-foreground); line-height: 18px; }
+.badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; padding: 1px 10px; border-radius: 999px; line-height: 18px; white-space: nowrap; }
+.badge.accent { background: var(--color-accent); color: var(--color-accent-foreground); }
+.badge.green { background: var(--color-success-soft); color: var(--color-success); }
+.badge.red { background: var(--color-destructive-soft); color: #b91c1c; }
+.badge.amber { background: var(--color-warning-soft); color: var(--color-warning); }
+.badge.gray { background: var(--color-muted); color: var(--color-muted-foreground); }
+.badge.blue { background: var(--color-info-soft); color: var(--color-info); }
+.badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
+.flip { display: inline-block; }
+[dir=rtl] .flip { transform: scaleX(-1); }
+
+/* switch */
+.sw { position: relative; width: 48px; height: 28px; flex: none; border-radius: 999px; border: 0; padding: 0; background: #cdd2da; transition: background 120ms; }
+.sw[aria-checked="true"] { background: var(--color-primary); }
+.sw > span { position: absolute; top: 3px; inset-inline-start: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: inset-inline-start 120ms; }
+.sw[aria-checked="true"] > span { inset-inline-start: 23px; }
+.sw::before { content: ""; position: absolute; inset: -8px -2px; }
+.sw.sm { width: 44px; height: 26px; } .sw.sm > span { width: 20px; height: 20px; } .sw.sm[aria-checked="true"] > span { inset-inline-start: 21px; }
+.swrow { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 12px; }
+.swrow + .swrow { border-top: 1px solid var(--color-border); }
+.swl { font-size: 14px; font-weight: 500; }
+.swh { font-size: 12px; color: var(--color-muted-foreground); margin-top: 1px; }
+.swbox { border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: #fff; }
+
+/* ---------- list screen ---------- */
+.backbtn { text-decoration: none; display: inline-flex; align-items: center; gap: 12px; height: 38px; padding-inline: 12px; border: 1px solid var(--color-border); background: #fff; border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); color: var(--color-primary); font-size: 12px; font-weight: 600; }
+.backbtn .circ { width: 24px; height: 24px; border-radius: 50%; background: var(--color-accent); display: grid; place-items: center; }
+.backbtn .circ svg { width: 14px; height: 14px; }
+.backbtn.big { height: 46px; font-size: 14px; padding-inline: 12px 18px; }
+.backbtn.big .circ { width: 28px; height: 28px; }
+.lh { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-top: 24px; flex-wrap: wrap; }
+.lh h1 { font-size: 28px; line-height: 1.2; font-weight: 700; margin: 0; letter-spacing: -.01em; }
+.frame:not(.md) .lh h1 { font-size: 26px; }
+.lh p { margin: 8px 0 0; color: var(--color-muted-foreground); font-size: 14px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px 8px; border-bottom: 1px solid var(--color-border); margin-top: 28px; }
+.tab { border: 0; background: none; padding: 12px 16px; font-size: 14px; font-weight: 500; color: var(--color-muted-foreground); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tab[aria-current="page"] { color: var(--color-primary); border-bottom-color: var(--color-primary); font-weight: 600; }
+.menubar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 16px; margin-top: 24px; }
+.menubar .ml { font-size: 12px; font-weight: 600; color: var(--color-muted-foreground); }
+.menubar .selw { width: 340px; max-width: 100%; }
+.menubar .sp { flex: 1; }
+.lgrid { display: grid; gap: 24px; margin-top: 24px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.frame.xl .lgrid { grid-template-columns: 260px minmax(0, 1fr); }
+.crail .ch { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 18px 20px 16px; border-bottom: 1px solid var(--color-border); flex-wrap: wrap; }
+.crail h2, .plist h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.crail .cl { padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 6px; }
+.frame:not(.xl) .crail .cl { flex-direction: row; overflow-x: auto; padding: 14px 16px; }
+.crow { display: flex; align-items: center; gap: 8px; width: 100%; border: 1px solid transparent; background: none; border-radius: var(--radius-md); padding: 7px 6px 7px 0; padding-inline: 0 8px; text-align: start; font-size: 14px; position: relative; min-height: 46px; }
+.crow .dh { width: 24px; flex: none; color: #9aa3b0; display: grid; place-items: center; }
+.crow .dh svg { width: 14px; height: 14px; }
+.crow .th { width: 36px; height: 36px; border-radius: 10px; background: var(--color-secondary); color: #6b7280; display: grid; place-items: center; flex: none; }
+.crow .th svg { width: 18px; height: 18px; }
+.crow .nm { flex: 1; min-width: 0; }
+.crow .ct { font-size: 11px; font-weight: 600; background: var(--color-muted); color: var(--color-muted-foreground); border-radius: 999px; padding: 0 8px; line-height: 18px; }
+.crow.all { padding-inline: 14px 8px; }
+.crow.all .dh { display: none; }
+.crow[aria-current="true"] { background: var(--color-accent); border-color: #f3b777; color: var(--color-accent-foreground); font-weight: 600; }
+.crow[aria-current="true"] .ct { background: var(--color-primary); color: #fff; }
+.crow[aria-current="true"]::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--color-primary); border-start-start-radius: 8px; border-end-start-radius: 8px; }
+.frame:not(.xl) .crow { width: auto; flex: none; border: 1px solid var(--color-border); background: #fff; padding-inline: 14px; }
+.frame:not(.xl) .crow .dh, .frame:not(.xl) .crow .th { display: none; }
+.frame:not(.xl) .crow[aria-current="true"] { background: var(--color-accent); border-color: #f3b777; }
+.frame:not(.xl) .crow[aria-current="true"]::after { display: none; }
+.plist .ph { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--color-border); flex-wrap: wrap; }
+.plist .ph small { display: block; color: var(--color-muted-foreground); font-size: 12px; margin-top: 2px; }
+.plist .pb { padding: 20px; }
+.attn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--color-border); background: var(--color-secondary); border-radius: var(--radius-lg); margin-bottom: 16px; font-size: 12px; }
+.attn .al { color: var(--color-muted-foreground); font-weight: 500; margin-inline-end: 4px; }
+.attn .ap { display: inline-flex; align-items: center; gap: 8px; background: #fff; border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 6px 10px; font-size: 12px; font-weight: 500; }
+.attn .ap i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; }
+.filters .sf { position: relative; flex: 1 1 320px; max-width: 320px; }
+.filters .sf svg { position: absolute; inset-inline-start: 12px; top: 12px; width: 16px; height: 16px; color: #6b7280; }
+.filters .sf input { padding-inline-start: 34px; }
+.filters .selw { flex: 0 1 208px; }
+.frame:not(.md) .filters .sf, .frame:not(.md) .filters .selw { flex: 1 1 100%; max-width: none; }
+.hint { font-size: 12px; color: var(--color-muted-foreground); margin: 14px 0 0; }
+.phead, .prow { display: grid; grid-template-columns: 24px 44px minmax(0, 1fr) 140px 180px 44px; align-items: center; column-gap: 12px; }
+.frame:not(.md) .phead { display: none; }
+.frame:not(.md) .prow { grid-template-columns: 44px minmax(0, 1fr) 44px; grid-template-areas: "th nm ed" "th pr av"; row-gap: 2px; padding-block: 12px; }
+.frame:not(.md) .prow .dh { display: none; }
+.frame:not(.md) .prow .th { grid-area: th; align-self: start; }
+.frame:not(.md) .prow .nmc { grid-area: nm; }
+.frame:not(.md) .prow .prc { grid-area: pr; }
+.frame:not(.md) .prow .avc { grid-area: av; grid-column: 2 / 4; }
+.frame:not(.md) .prow .edc { grid-area: ed; }
+.phead { margin-top: 16px; font-size: 12px; font-weight: 500; color: var(--color-muted-foreground); padding: 10px 0; border-bottom: 1px solid var(--color-border); }
+.phead > :nth-child(1), .phead > :nth-child(2) { }
+.prow { padding: 10px 0; min-height: 68px; border-bottom: 1px solid transparent; cursor: pointer; border-radius: var(--radius-md); }
+.prow:hover { background: #fafbfc; }
+.prow .dh { color: #9aa3b0; display: grid; place-items: center; }
+.prow .dh svg { width: 14px; height: 14px; }
+.th { width: 44px; height: 44px; border-radius: 10px; background: var(--color-secondary); display: grid; place-items: center; color: #6b7280; overflow: hidden; flex: none; }
+.th svg { width: 20px; height: 20px; }
+.th img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.prow .nm { font-size: 16px; font-weight: 600; background: none; border: 0; padding: 0; text-align: start; line-height: 1.3; }
+.prow .nmc { min-width: 0; }
+.prow .sub { font-size: 12px; color: var(--color-muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prow .bd { display: flex; gap: 6px; margin: 3px 0; flex-wrap: wrap; }
+.prc .old { font-size: 12px; text-decoration: line-through; color: var(--color-muted-foreground); display: block; }
+.prc .cur { font-size: 14px; font-weight: 600; display: block; }
+.avc { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
+.avc.ok span { color: var(--color-success); }
+.avc.no span { color: #b91c1c; }
+.avc .hid { color: var(--color-muted-foreground); font-weight: 500; }
+.avc .sw { flex: none; }
+.edc { display: grid; place-items: center; }
+.empty { padding: 32px 0; text-align: center; color: var(--color-muted-foreground); }
+
+/* ---------- editor ---------- */
+.hdr { position: relative; padding: 13px 16px 14px; }
+.frame.lg .hdr { position: sticky; top: 8px; z-index: 30; }
+.hdr-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.hdr-main { min-width: 0; flex: 1; }
+.hdr-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.ttlrow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; min-height: 24px; }
+.ttl { font-size: 18px; line-height: 24px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.dirty { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--color-warning); min-height: 20px; }
+.dirty:empty { display: none; }
+.dirty i { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; display: inline-block; }
+.dirty.ok { color: var(--color-success); }
+.dirty.ok i { background: var(--color-success); }
+.hdr-actions { display: flex; gap: 8px; align-items: center; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.frame:not(.lg) .hdr-actions .save-h { display: none; }
+.hdr-actions .btn.save-h { height: 40px; padding-inline: 16px; font-size: 14px; }
+.pills { display: flex; gap: 8px; margin-top: 14px; overflow-x: auto; scrollbar-width: none; }
+.pill { flex: none; height: 44px; padding-inline: 14px; border-radius: 999px; background: var(--color-secondary); border: 1px solid var(--color-border); font-size: 13px; font-weight: 500; }
+.pill:hover { background: #e9ebef; }
+.navbtns { display: inline-flex; align-items: center; gap: 6px; }
+.navbtns .pos { font-size: 12px; color: var(--color-muted-foreground); white-space: nowrap; }
+.navbtns .btn { height: 38px; }
+.navbtns .ibtn.b { width: 38px; height: 38px; border: 1px solid var(--color-border); background: #fff; }
+.navbtns .ibtn.b[disabled] { opacity: .4; cursor: not-allowed; }
+.frame:not(.lg) .navbtns .ibtn.b { width: 44px; height: 44px; }
+
+.egrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin-top: 20px; align-items: start; }
+.egrid.dock { grid-template-columns: minmax(0, 1fr) 380px; }
+.ecol { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.pvwrap { min-width: 0; }
+.egrid.dock .pvwrap { position: sticky; top: 8px; }
+.sec { padding: 24px; scroll-margin-top: 176px; }
+.frame:not(.md) .sec { padding: 20px 16px; }
+.frame:not(.lg) .sec { scroll-margin-top: 12px; }
+.sec .caps { margin-bottom: 14px; }
+.sec .intro { font-size: 14px; color: var(--color-muted-foreground); margin: 0 0 12px; }
+.imgrow { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.imgrow .th80 { width: 80px; height: 80px; border-radius: 10px; overflow: hidden; background: var(--color-secondary); display: grid; place-items: center; color: #9aa3b0; flex: none; }
+.imgrow .th80 img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.imgbtns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-width: 0; }
+.imgcol { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.imgcol small { font-size: 12px; color: var(--color-muted-foreground); }
+.frame:not(.md) .imgcol { flex-basis: 100%; }
+.lang-tabs { display: flex; gap: 8px; margin-top: 6px; }
+.ltab { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 4px 12px 5px; border: 1px solid var(--color-border); background: #fff; border-radius: var(--radius-lg); font-size: 14px; font-weight: 600; line-height: 1.25; color: var(--color-muted-foreground); text-align: start; }
+.ltab small { font-size: 12px; font-weight: 400; color: var(--color-muted-foreground); }
+.ltab[aria-pressed="true"] { background: var(--color-accent); border-color: #f0a458; color: var(--color-accent-foreground); }
+.ltab[aria-pressed="true"] small { color: var(--color-accent-foreground); }
+.fieldlbl { font-size: 14px; font-weight: 500; margin: 0 0 8px; display: block; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.hr { border: 0; border-top: 1px solid var(--color-border); margin: 14px 0 18px; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.frame:not(.md) .grid2.stackm { grid-template-columns: minmax(0, 1fr); }
+.psub { display: flex; align-items: baseline; gap: 12px; font-size: 16px; font-weight: 500; flex-wrap: wrap; }
+.psub a, .link { color: var(--color-primary); font-weight: 600; text-decoration: underline; background: none; border: 0; padding: 0; font-size: 14px; }
+.pvbox { border: 1px solid var(--color-border); background: var(--color-secondary); border-radius: var(--radius-lg); padding: 14px 16px; margin-top: 16px; }
+.pvbox .pt { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+.pvbox .big { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.pvbox .big b { font-size: 22px; font-weight: 700; }
+.pvbox .big s { color: var(--color-muted-foreground); font-size: 14px; }
+.pvbox .pct { background: var(--color-primary); color: #fff; font-size: 12px; font-weight: 700; padding: 0 8px; border-radius: 6px; }
+.pvbox p { margin: 6px 0 0; font-size: 12px; color: var(--color-muted-foreground); }
+.sizecard { border: 1px solid var(--color-border); border-radius: var(--radius-xl); padding: 16px; background: #fff; }
+.sizecard + .sizecard { margin-top: 12px; }
+.sizecard .nm2 { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: 16px; }
+.frame:not(.md) .sizecard .nm2 { grid-template-columns: minmax(0, 1fr) 110px; gap: 10px; }
+.sizecard .tags { margin: 10px 0; min-height: 24px; }
+.sizecard .acts { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.sizecard .acts .mv { display: flex; gap: 8px; }
+.sizecard .acts .ibtn { border: 1px solid var(--color-border); background: var(--color-secondary); width: 44px; height: 40px; }
+.newsize { border: 1px dashed #c4c9d2; background: #fcfcfd; }
+.mscope { border: 1px solid var(--color-border); background: #fafbfc; border-radius: var(--radius-xl); padding: 14px; }
+.mscope + .mscope { margin-top: 20px; }
+.mscope h3 { font-size: 14px; font-weight: 600; margin: 0; }
+.mscope .sh { font-size: 12px; color: var(--color-muted-foreground); margin: 2px 0 12px; }
+.mgroup { background: #fff; border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: 14px 16px 16px; margin-bottom: 12px; }
+.mgroup.off { opacity: .65; }
+.mgh { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.mgh .l { min-width: 0; }
+.mgh .t { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mgh .s { font-size: 12px; color: var(--color-muted-foreground); }
+.mgh .r { display: flex; gap: 8px; flex-wrap: wrap; }
+.mopt { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: #eef0f3; border-radius: var(--radius-lg); padding: 8px 8px 8px 12px; padding-inline: 12px 8px; margin-top: 8px; min-height: 56px; }
+.mopt .on { font-size: 14px; min-width: 0; }
+.mopt .on em { font-style: normal; color: var(--color-muted-foreground); margin-inline-start: 8px; }
+.mopt .r { display: flex; gap: 8px; flex: none; }
+.mopt.off .on { text-decoration: line-through; opacity: .7; }
+.mopt .btn, .mgh .btn { height: 40px; }
+.addopt { margin-top: 12px; }
+.alert { border: 1px solid #b6cdfb; background: var(--color-info-soft); color: var(--color-info); border-radius: var(--radius-lg); padding: 12px 16px; font-size: 14px; margin: 12px 0 16px; }
+
+/* guest preview */
+.pv { padding: 16px; }
+.pvh { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pvh h2 { font-size: 14px; font-weight: 600; margin: 0; }
+.seg { display: inline-flex; padding: 3px; background: var(--color-muted); border-radius: var(--radius-md); gap: 2px; }
+.segb { border: 0; background: none; height: 28px; padding-inline: 10px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--color-muted-foreground); display: inline-flex; align-items: center; gap: 6px; }
+.segb[aria-pressed="true"] { background: #fff; color: var(--color-foreground); box-shadow: var(--shadow-sm); }
+.segb .cnt { background: var(--color-primary); color: #fff; font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 14px; font-weight: 700; }
+.pvctl { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.pvstage { margin-top: 12px; border-radius: var(--radius-xl); padding: 16px; background: #fbf5ea; }
+.pvstage.dark { background: #1d1813; color: #f4ece0; }
+.pc { display: flex; gap: 12px; padding: 12px; border-radius: 18px; background: #fff; border: 1px solid #efe4d2; box-shadow: var(--shadow-sm); position: relative; }
+.pvstage.dark .pc { background: #2a231b; border-color: #3a3025; }
+.pc .pi { width: 100px; height: 118px; flex: none; border-radius: 12px; position: relative; overflow: hidden; background: #e6dccb; }
+.pc .pi img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pc .pi.noimg { display: grid; place-items: center; color: #b9a98f; }
+.pc.so .pi img { filter: grayscale(1) opacity(.6); }
+.pc .bdg { position: absolute; top: 8px; inset-inline-start: 6px; font-size: 10px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: #f59e0b; color: #1f1300; }
+.pc .bdg.so { background: #111; color: #fff; }
+.pc .pb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.pc .pn { font-size: 17px; font-weight: 600; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
+.pc .pd { font-size: 13px; color: #6b5d49; line-height: 1.7; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 0; }
+.pvstage.dark .pc .pd { color: #c9bda9; }
+.pl { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.pl .pn1 { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl .ld { flex: 1 1 24px; min-width: 24px; border-bottom: 1px dotted #c9b99c; height: 1px; align-self: center; }
+.pl .pq { flex: none; text-align: end; line-height: 1.5; min-width: 96px; }
+.pl.one .pq { margin-inline-start: 0; text-align: start; }
+.pl .pq b { color: var(--color-primary); font-size: 16px; }
+.pl .pq b small, .big small, .cur small { font-size: 10px; font-weight: 600; }
+.pl .pq s { display: block; font-size: 11px; color: #8a7d68; }
+.pc.so .pl { opacity: .55; }
+.pvstage.dark .pl .pq b { color: #f5b25b; }
+.pc .add { align-self: flex-end; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #f0b46a; background: #ffe6c2; color: #3b2a12; border-radius: 999px; padding: 0 22px; height: 44px; font-weight: 600; font-size: 14px; }
+.pc .unav { font-size: 13px; font-weight: 600; color: #6b5d49; }
+.pvstage.wide { padding: 10px; }
+.pvstage.wide .pc .pi { width: 150px; height: 150px; }
+.pvstage.wide .pc .pn { font-size: 19px; }
+.pvnotes { margin-top: 12px; font-size: 12px; line-height: 1.5; color: var(--color-muted-foreground); }
+.pvnotes p { margin: 0 0 6px; }
+.pp { margin: -16px; border-radius: var(--radius-xl); overflow: hidden; background: #fbf5ea; max-height: 640px; overflow-y: auto; position: relative; scrollbar-width: thin; }
+.pvstage.dark .pp { background: #1d1813; color: #f4ece0; }
+.pp .hero { position: relative; height: 230px; background: #c8741e; }
+.pp .hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pp .hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, rgb(0 0 0 / .78), rgb(0 0 0 / 0) 70%); }
+.pp .hero .hi { position: absolute; inset-inline: 16px; bottom: 12px; z-index: 1; color: #fff; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+.pp .hero h3 { margin: 0; font-size: 26px; line-height: 1.15; font-weight: 700; overflow-wrap: anywhere; }
+.pp .hero .hp { text-align: end; flex: none; }
+.pp .hero .hp b { font-size: 22px; color: #ffb454; display: block; }
+.pp .hero .hp s { font-size: 12px; opacity: .8; display: block; }
+.pp .hero .hp .off { display: inline-block; background: #f59e0b; color: #1f1300; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; }
+.pp .hero .bdg { position: absolute; top: 12px; inset-inline-start: 12px; z-index: 1; background: #f59e0b; color: #1f1300; font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 999px; }
+.pp .pdesc { padding: 16px; font-size: 14px; line-height: 1.8; color: #5e513d; }
+.pvstage.dark .pp .pdesc { color: #c9bda9; }
+.pp .og { padding: 4px 16px 12px; }
+.pp .og .oh { display: flex; justify-content: space-between; align-items: center; }
+.pp .og .oh b { font-size: 16px; }
+.pp .og .oh .req { font-size: 11px; font-weight: 700; padding: 1px 10px; border-radius: 999px; background: #ffe0a8; color: #7a4300; }
+.pp .og .sh2 { font-size: 12px; color: #8a7d68; margin: 2px 0 8px; }
+.pp .opt { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border-radius: 12px; background: #f1e8d8; margin-top: 6px; border: 1px solid transparent; font-size: 14px; font-weight: 600; cursor: pointer; }
+.pvstage.dark .pp .opt { background: #2a231b; }
+.pp .opt.sel { border-color: #f0b46a; background: #ffe9c9; }
+.pvstage.dark .pp .opt.sel { background: #4a3517; }
+.pp .opt input { accent-color: var(--color-primary); width: 18px; height: 18px; margin: 0; }
+.pp .opt .nm3 { flex: 1; min-width: 0; }
+.pp .opt .pr3 { font-size: 13px; color: #7a4300; white-space: nowrap; }
+.pp .opt .pr3 s { color: #8a7d68; margin-inline-start: 6px; font-size: 11px; }
+.pp .bar { position: sticky; bottom: 0; display: flex; gap: 10px; padding: 12px 16px; background: #f4eadb; border-top: 1px solid #e8d9bf; }
+.pvstage.dark .pp .bar { background: #261f17; border-color: #3a3025; }
+.pp .bar .q { display: inline-flex; align-items: center; gap: 14px; background: #e9dcc5; border-radius: 12px; padding: 0 14px; font-weight: 700; height: 48px; }
+.pp .bar .go { flex: 1; height: 48px; border-radius: 12px; border: 0; background: #e9dcc5; font-weight: 700; font-size: 16px; color: #3b2a12; }
+
+.savebar { display: none; position: sticky; bottom: 84px; z-index: 40; margin-top: 20px; padding: 10px; border-radius: var(--radius-2xl); background: #fff; border: 1px solid var(--color-border); box-shadow: var(--shadow-lg); }
+.frame:not(.lg) .savebar { display: block; }
+.savebar .btn { width: 100%; height: 48px; font-size: 16px; }
+
+/* ---------- navigator (B overlay / B pinned / C column) ---------- */
+.split { display: grid; grid-template-columns: var(--listw, 320px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.navcol { position: sticky; top: 8px; display: flex; flex-direction: column; overflow: hidden; }
+.navpanel { position: absolute; z-index: 50; top: calc(100% + 8px); inset-inline-start: 0; width: min(420px, 100%); max-height: calc(var(--vh, 800px) - 190px); box-shadow: var(--shadow-xl); display: flex; flex-direction: column; overflow: hidden; }
+.nav-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 8px 16px; padding-inline: 16px 10px; }
+.nav-h h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.nav-h .r { display: flex; gap: 4px; }
+.nav-s { padding: 0 12px 8px; position: relative; }
+.nav-s svg { position: absolute; inset-inline-start: 24px; top: 12px; width: 16px; height: 16px; color: #6b7280; }
+.nav-s input { padding-inline-start: 34px; }
+.nav-c { padding: 0 12px 8px; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; }
+.chip { flex: none; height: 30px; padding-inline: 12px; border-radius: 999px; border: 1px solid var(--color-border); background: #fff; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.chip[aria-pressed="true"] { background: var(--color-accent); border-color: #f0a458; color: var(--color-accent-foreground); font-weight: 600; }
+.nav-list { list-style: none; margin: 0; padding: 4px 8px 8px; overflow-y: auto; flex: 1; min-height: 0; border-top: 1px solid var(--color-border); scrollbar-width: thin; }
+.nav-list li { margin: 0; }
+.nrow { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; text-align: start; border: 1px solid transparent; background: none; border-radius: var(--radius-lg); padding: 8px; margin-top: 2px; position: relative; }
+.nrow:hover { background: var(--color-secondary); }
+.nrow[aria-current="true"] { background: var(--color-accent); border-color: #f0a458; }
+.nrow[aria-current="true"]::before { content: ""; position: absolute; inset-block: 6px; inset-inline-start: 0; width: 3px; border-radius: 3px; background: var(--color-primary); }
+.nrow .th { width: 40px; height: 40px; border-radius: 8px; }
+.nrow .nt { min-width: 0; }
+.nrow .nn { font-size: 13px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.nrow .nm2 { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 3px; align-items: center; }
+.nrow .nm2 .st { font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+.nrow .nm2 .st.ok { color: var(--color-success); }
+.nrow .px { font-size: 12px; font-weight: 600; text-align: end; white-space: nowrap; }
+.nrow .px small { display: block; font-size: 10px; font-weight: 500; color: var(--color-muted-foreground); }
+.nav-foot { padding: 8px 16px 10px; border-top: 1px solid var(--color-border); font-size: 11px; color: var(--color-muted-foreground); }
+
+/* ---------- overlays ---------- */
+.overlay { position: absolute; inset: 0; z-index: 120; pointer-events: none; }
+.overlay > * { pointer-events: auto; }
+.scrim { position: absolute; inset: 0; background: rgb(15 17 21 / .45); }
+.slide { position: absolute; top: 0; bottom: 0; inset-inline-end: 0; width: 420px; max-width: 100%; background: var(--color-background); box-shadow: var(--shadow-xl); display: flex; flex-direction: column; border-inline-start: 1px solid var(--color-border); }
+.slide .sh { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: #fff; border-bottom: 1px solid var(--color-border); font-weight: 600; }
+.slide .sb { flex: 1; overflow-y: auto; padding: 16px; }
+.slide .pvh h2 { display: none; }
+.slide .pvh { justify-content: flex-end; }
+.slide .pv { border: 0; box-shadow: none; background: none; padding: 0; }
+.dlg { position: absolute; top: 50%; inset-inline-start: 50%; transform: translate(-50%, -50%); width: min(440px, calc(100% - 32px)); background: #fff; border-radius: var(--radius-2xl); box-shadow: var(--shadow-xl); padding: 24px; border: 1px solid var(--color-border); }
+[dir=rtl] .dlg { transform: translate(50%, -50%); }
+.dlg h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+.dlg p { margin: 0 0 20px; color: var(--color-muted-foreground); }
+.dlg .bt { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.toast { position: absolute; bottom: 24px; inset-inline-start: 50%; transform: translateX(-50%); z-index: 130; background: #171a1f; color: #fff; padding: 8px 16px; border-radius: 999px; font-size: 13px; opacity: 0; pointer-events: none; max-width: 90%; }
+[dir=rtl] .toast { transform: translateX(50%); }
+.toast.on { opacity: 1; }
+
+/* ---------- measurement layer ---------- */
+.mlayer { position: absolute; inset: 0; z-index: 400; pointer-events: none; overflow: hidden; direction: ltr; font-family: ui-monospace, Menlo, monospace; }
+.mbox { position: absolute; border: 2px dashed; }
+.mtag { position: absolute; font-size: 11px; font-weight: 700; line-height: 1.2; padding: 2px 6px; border-radius: 4px; color: #fff; white-space: nowrap; box-shadow: 0 1px 4px rgb(0 0 0 / .4); }
+.mbadge { position: absolute; top: 8px; right: 8px; max-width: 62%; z-index: 2; background: rgb(35 26 74 / .96); color: #fff; font-size: 11px; line-height: 1.45; border-radius: 8px; padding: 8px 10px; box-shadow: 0 4px 16px rgb(0 0 0 / .4); border-left: 4px solid #ff4fa3; }
+.frame:not(.lg) .mbadge { top: auto; right: auto; bottom: 84px; left: 8px; max-width: calc(100% - 16px); }
+.mbadge b.red { color: #ff8b8b; } .mbadge b.amber { color: #ffd166; } .mbadge b.green { color: #7ee0a1; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+</style>
+</head>
+<body>
+<div class="chrome" id="chrome" role="region" aria-label="Review chrome (not part of the application)">
+  <div class="row">
+    <span class="tag">REVIEW</span>
+    <div class="grp" role="group" aria-label="Approach"><span class="lbl">Approach</span>
+      <button type="button" data-c="a" data-v="A" aria-pressed="false">A Focused editor (current)</button>
+      <button type="button" data-c="a" data-v="B" aria-pressed="false">B Optional product navigator</button>
+      <button type="button" data-c="a" data-v="C" aria-pressed="false">C Persistent split editor</button></div>
+    <div class="grp" role="group" aria-label="Viewport width"><span class="lbl">Viewport</span>
+      <button type="button" data-c="w" data-v="1365" aria-pressed="false">1365</button><button type="button" data-c="w" data-v="1440" aria-pressed="false">1440</button><button type="button" data-c="w" data-v="1920" aria-pressed="false">1920</button><button type="button" data-c="w" data-v="1024" aria-pressed="false">1024</button><button type="button" data-c="w" data-v="768" aria-pressed="false">768</button><button type="button" data-c="w" data-v="390" aria-pressed="false">390</button></div>
+    <div class="grp" role="group" aria-label="Language"><span class="lbl">Language</span>
+      <button type="button" data-c="l" data-v="en" aria-pressed="false">EN LTR</button><button type="button" data-c="l" data-v="ar" aria-pressed="false">AR RTL</button></div>
+    <div class="grp"><label class="lbl" for="cprod">Product</label>
+      <select id="cprod"><option value="list">(Burgers list — start)</option><option value="combo">Smokehouse Double Burger</option><option value="pizza">Margherita Napoletana</option><option value="platter">Charcoal-Grilled Chicken Shawarma Family Platter…</option><option value="lemonade">Fresh Mint Lemonade</option><option value="hidden">Basbousa with Ice Cream (inactive)</option></select></div>
+    <div class="grp"><button type="button" id="cmeas" aria-pressed="false">Show measurements</button><button type="button" id="cfit" aria-pressed="true">Fit to window</button><button type="button" id="chide" title="Hide this bar (H)">Hide chrome <kbd>H</kbd></button></div>
+  </div>
+  <div class="row">
+    <span class="stat">clicks <b id="sclk">0</b></span><span class="stat">page changes <b id="spg">0</b></span><span class="stat">product switches <b id="ssw">0</b></span>
+    <button type="button" id="creset" title="Zero the counters and go back to the Burgers list">Reset</button>
+    <span class="task"><span class="tag">TASK</span> Task: check the Large-size price of Margherita Napoletana, then the "For 4" price of the Shawarma Platter, then the Double price of the Smokehouse Burger, starting on the Burgers list. <span class="lbl" style="text-transform:none">(counts only; it does not automate)</span></span>
+    <div class="grp" id="coptions" style="display:none"><span class="lbl">C options</span><label><input type="checkbox" id="cfd"> Force-dock preview</label><label>list width <select id="clw"><option>280</option><option>300</option><option selected>320</option><option>360</option></select></label></div>
+    <span class="foot" id="cscale"></span>
+  </div>
+  <div class="row foot">Prototype — static data, no API. Not application code. · Click/page counts are a prototype counter, not user testing. · "Today" is fixed at 2026-12-09. · Font: system-ui fallback (IBM Plex Sans unavailable offline).</div>
+</div>
+<button type="button" class="restore-tab" id="restore">Show review chrome (H)</button>
+<div class="stage-area" id="stage"><div class="fbox" id="fbox"><div class="frame" id="frame">
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" data-m="sidebar" aria-label="Restaurant navigation"></aside>
+    <div class="main" id="main">
+      <header class="mhdr" id="mhdr"></header>
+      <div class="topbar" id="topbar" role="navigation" aria-label="Breadcrumb"></div>
+      <div class="page" id="page"><div class="pagein" id="pagein" data-m="content"></div></div>
+    </div>
+  </div>
+  <nav class="bnav" id="bnav" aria-label="Restaurant mobile navigation"></nav>
+  <button type="button" class="chatfab" aria-label="Help" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></button>
+  <div class="overlay" id="overlay"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="mlayer" id="mlayer" aria-hidden="true"></div>
+</div></div></div>
+<script>
+'use strict';
+/* =====================================================================
+ * 6A-10 design review prototype. STATIC DATA, NO API. NOT APPLICATION CODE.
+ * Data copied from docs/03-ui-ux/wayta-approved/evidence/menu-6a-10-design-review/capture/fixtures.cjs
+ * ===================================================================== */
+const TODAY = '2026-12-09'; // fixed so the scheduled discount is deterministic
+
+/* ---------------- strings ----------------
+ * E  = English Staff copy (real, from apps/web/src/lib/i18n/messages/*.ts or the screenshots)
+ * A  = Arabic copy that exists in the app (messages/*.ts or visible in editor-combo-ar-1440-top.png / list-ar-1440.png)
+ * AP = PROTOTYPE-ONLY Arabic copy (no real string found; listed in README)
+ */
+const E = {
+  restaurant: 'Restaurant', navDaily: 'Daily operations', navMgmt: 'Restaurant management', navDash: 'Dashboard', navMenu: 'Electronic Menu',
+  bcMenu: 'Electronic Menu', bcProducts: 'Menus & Products', bcEditor: 'Product editor', logout: 'Log out', help: 'Help',
+  mHome: 'Home', mMenu: 'Menu', mMore: 'More',
+  backElectronic: 'Back to Electronic Menu', menuTitle: 'Menu Management', menuSub: 'Manage menus, categories, products, pricing and availability.', openMenu: 'Open the menu',
+  tabProducts: 'Menu & Products', tabLibrary: 'Modifier Library', tabOffers: 'Offers',
+  menuLbl: 'Menu', primary: 'Primary', active: 'Active', editMenu: 'Edit Menu', newMenu: 'New Menu', manage: 'Manage',
+  categories: 'Categories', addCategory: 'Add Category', allProducts: 'All products', products: 'Products', addProduct: 'Add Product',
+  needsAttention: 'Needs attention', soldOutN: '{n} sold out temporarily', hiddenN: '{n} hidden from guest menu',
+  search: 'Search products…', searchAria: 'Search products', allStatuses: 'All statuses', stActive: 'Active', stInactive: 'Inactive', allAvail: 'All availability', avAvailable: 'Available', avSold: 'Sold out',
+  colProduct: 'Product', colPrice: 'Price', colAvail: 'Availability', available: 'Available', soldTemp: 'Sold out', hidden: 'Hidden from guest menu',
+  featured: 'Featured', discount: 'Discount', discountSched: 'Discount scheduled', discountEnded: 'Discount ended', discountOff: 'Discount off', noMatch: 'No products match the current filters.',
+  reorderAll: 'Products are listed in category order here. Open a category to change the order of its products.', editAria: 'Edit {name}', availAria: 'Available: {name}', dragAria: 'Drag to reorder {name}',
+  back: 'Back to Menu', editTitle: 'Edit {name}', save: 'Save changes', unsaved: 'Unsaved changes', saved: 'Saved.',
+  pBasics: 'Basics', pPricing: 'Pricing', pSizes: 'Sizes', pVis: 'Visibility', pAddons: 'Add-ons', pSugg: 'Suggestions', sections: 'Sections',
+  image: 'Image', moreAlt: 'More alternatives', replaceImg: 'Replace image', suggestOther: 'Suggest other images', removeImg: 'Remove image', addImg: 'Add image', suggestImg: 'Suggest images',
+  imgHint: 'JPEG, PNG, or WebP, up to 5 MB.', saveImmediate: 'Saved immediately as you change it', saveHeader: 'Saved with "Save changes"', saveOwn: 'Saved with its own Save button',
+  contentLangs: 'Content languages', contentLangLbl: 'Content language (what guests read)', langDefault: 'Default', langTranslated: 'Translated', langNone: 'Not translated yet',
+  name: 'Name', description: 'Description',
+  secPricing: 'Pricing & discount', from: 'From', editSizes: 'Edit sizes', priceLbl: 'Price ({c})', priceFromSizes: 'This product has sizes: its price is the cheapest size. Change the prices in Sizes below.',
+  discType: 'Discount', discNone: 'No discount', discPct: 'Percentage off', discFixed: 'Fixed amount off', discValPct: 'Discount (%)', discValFix: 'Discount ({c})',
+  discOn: 'Discount is on', discOnHint: 'Turn it off to pause the discount without losing its settings.', startsOn: 'Starts on (optional)', endsOn: 'Ends on (optional)',
+  datesHint: 'Dates follow the local time of each branch. The start and end days are both included. After the end date the discount stops by itself.',
+  gpTitle: 'Guest price preview', gpOrig: 'Original price', gpSaves: 'Guest saves {a} {c}', gpNow: 'Guests currently pay {a} {c}', gpNote: 'Paid extras (modifiers) are not discounted. Totals are always calculated by the system.',
+  gpInactive: 'Shown for preview only: the discount is not active yet or is turned off.', dsACTIVE: 'Active now', dsSCHEDULED: 'Scheduled', dsEXPIRED: 'Expired', dsDISABLED: 'Turned off',
+  secSizes: 'Sizes', sizesIntro: 'Use sizes when the same item comes in different sizes at different prices (Small, Medium, Large). Enter each size with its full price, as on your menu.',
+  sizeNameDef: 'Name in {l} (default language)', sizeNameIn: 'Name in {l}', sizePrice: 'Price ({c})', sizeDefTag: 'Selected by default', sizeActive: 'Available to Guests', sizeDefault: 'Selected by default', sizeDefaultHint: 'The size chosen first when a Guest opens the Product.',
+  sizeDisc: 'Discount applies', sizeDiscHint: 'Untick to keep this size at full price while the Product discount is on.', moveUp: 'Move up', moveDown: 'Move down', del: 'Delete',
+  newSize: 'New size', addSize: 'Add size', sizeNamePh: 'e.g. Large', sizeEmpty: 'No sizes yet. This Product has a single price.',
+  secVis: 'Visibility & organization', category: 'Category', selectCat: 'Select a category…', swActive: 'Shown on the menu', swActiveH: 'Turn off to hide the product from guests without deleting it.',
+  swAvail: 'Available to order', swAvailH: 'Turn off when it is sold out. Guests still see it, marked unavailable.', swFeat: 'Featured', swFeatH: 'Highlighted in the "Our picks" section at the top of the menu.',
+  swNotes: 'Allow customer notes', swNotesH: 'Guests can write a note for this item (for example "no onions").',
+  modTitle: 'Modifiers', modIntro: 'Required or optional choices Guests select before adding this Product to their Cart (e.g. Size, Extras). Deactivating a Group/Option hides it from the Guest Menu without affecting past Orders.',
+  modNone: 'No Modifier Groups yet.', modAdd: '+ Add Modifier', scopeProduct: 'Product add-ons', scopeAll: 'Add-ons for every size', scopeAllH: 'Shown with whichever size the Guest picks.', scopeSize: 'Add-ons for size: {s}', scopeSizeH: 'Shown only when the Guest picks this size.',
+  basedOn: 'Based on preset', optional: 'Optional', required: 'Required', selRange: '{k} · min {a} · max {b}', removeFromProduct: 'Remove from Product', addOption: 'Add Option', edit: 'Edit', deactivate: 'Deactivate', activate: 'Activate', inactiveTag: 'Inactive',
+  suggTitle: 'Suggestions', suggDesc: 'Dishes suggested in the cart when a guest orders this product. Up to {n}.', suggOff: 'Smart suggestions are off, so guests do not see these yet. Turn them on in Settings > Suggestions.', suggEmpty: 'No suggestions chosen for this product.', suggChoose: 'Choose a product...', suggSave: 'Save suggestions',
+  pvTitle: 'Guest preview', pvCard: 'Card', pvPage: 'Product page', pvPhone: 'Phone', pvWide: 'Wide', pvLight: 'Light', pvDark: 'Dark', pvLang: 'Language: {l}',
+  pvDiscNote: 'Shown with the discount applied now; the real discount follows its dates.', pvScope: 'The card as it appears on the guest menu. Add-ons and the full product page are not shown here.',
+  pvSizesNote: 'The card shows the lowest price. Open the product page to try the sizes.', pvScopePage: 'The page a guest opens from the card, with its add-ons. You can try the options; nothing is ordered.', pvInactive: 'This product is switched off, so guests will not see it.',
+  pvFallback: 'No text in this language yet: guests will see the default language.', pvPlaceholder: 'Product name',
+  gFeatured: 'Featured', gAdd: 'Add', gSold: 'Sold out', gUnavail: 'Unavailable now', gSize: 'Size', gChoose1: 'Choose 1', gUpTo: 'Up to {n}', gReq: 'Required', gOpt: 'Optional', gOff: '{p}% OFF', gOffFixed: '{p} EGP OFF', gDefault: 'Default',
+  guardTitle: 'Unsaved changes', guardBody: 'You have unsaved changes on this product. Leave without saving?', guardSave: 'Save', guardDiscard: 'Discard', guardStay: 'Stay',
+  navProducts: 'Products', navOpen: 'Open the product navigator', navPrev: 'Previous product', navNext: 'Next product', navPos: '{i} of {n} in {c}', navClose: 'Close', navPin: 'Pin', navUnpin: 'Unpin', navAll: 'All', navCount: '{n} products',
+  navSearch: 'Search products', navCatSel: 'Category', navFrom: 'From', navHidden: 'Hidden', navAvail: 'Available', navSold: 'Sold out',
+  pvOpen: 'Guest preview', pvClose: 'Close preview', fromPrice: 'from {p}',
+  fake: 'Prototype: this control is not simulated.', toastModAdd: 'Prototype: add-on dialogs are not simulated.', iconAria: 'icon',
+};
+const A = {
+  restaurant: 'المطعم', navDaily: 'العمليات اليومية', navMgmt: 'إدارة المطعم', navDash: 'لوحة التحكم', navMenu: 'المنيو الإلكتروني',
+  bcMenu: 'المنيو الإلكتروني', bcProducts: 'القوائم والمنتجات', bcEditor: 'تعديل المنتج', logout: 'تسجيل الخروج',
+  mHome: 'الرئيسية', mMenu: 'المنيو', mMore: 'المزيد',
+  backElectronic: 'رجوع إلى المنيو الإلكتروني', menuTitle: 'إدارة القائمة', menuSub: 'إدارة القوائم والأقسام والمنتجات والأسعار والتوفر.', openMenu: 'فتح المنيو',
+  tabProducts: 'القائمة والمنتجات', tabLibrary: 'مكتبة الإضافات', tabOffers: 'العروض',
+  menuLbl: 'القائمة', primary: 'الرئيسية', active: 'مفعّل', editMenu: 'تعديل القائمة', newMenu: 'قائمة جديدة', manage: 'إدارة',
+  categories: 'الأقسام', addCategory: 'إضافة قسم', allProducts: 'كل المنتجات', products: 'المنتجات', addProduct: 'إضافة منتج',
+  needsAttention: 'يحتاج انتباهك', soldOutN: '{n} نفد مؤقتًا', hiddenN: '{n} مخفي عن قائمة الضيوف',
+  search: 'ابحث في المنتجات…', searchAria: 'البحث في المنتجات', allStatuses: 'كل الحالات', allAvail: 'كل حالات التوفر',
+  colProduct: 'المنتج', colPrice: 'السعر', colAvail: 'التوفر', available: 'متوفر', soldTemp: 'نفد', hidden: 'مخفي عن قائمة الضيوف',
+  featured: 'مميز', discount: 'خصم', discountSched: 'خصم مجدول', discountEnded: 'انتهى الخصم', discountOff: 'الخصم متوقف', noMatch: 'لا توجد منتجات تطابق التصفية الحالية.',
+  reorderAll: 'تُعرض المنتجات هنا بترتيب الأقسام. افتح قسمًا لتغيير ترتيب منتجاته.',
+  editAria: 'تعديل {name}', availAria: 'متوفر: {name}', dragAria: 'اسحب لإعادة ترتيب {name}',
+  back: 'العودة إلى القائمة', editTitle: 'تعديل {name}', save: 'حفظ التغييرات', unsaved: 'تغييرات غير محفوظة', saved: 'تم الحفظ.',
+  pBasics: 'الأساسيات', pPricing: 'السعر', pSizes: 'الأحجام', pVis: 'الظهور', pAddons: 'الإضافات', pSugg: 'الاقتراحات', sections: 'الأقسام',
+  image: 'الصورة', moreAlt: 'بدائل أكثر', replaceImg: 'استبدال الصورة', suggestOther: 'اقتراح صور أخرى', removeImg: 'إزالة الصورة', suggestImg: 'اقتراح صور',
+  imgHint: 'JPEG أو PNG أو WebP، حتى 5 ميجابايت.', saveImmediate: 'يُحفظ فورًا عند التغيير', saveHeader: 'يُحفظ بزر "حفظ التغييرات"', saveOwn: 'يُحفظ بزر الحفظ الخاص به',
+  contentLangs: 'لغات المحتوى', contentLangLbl: 'لغة المحتوى (ما يقرؤه الضيوف)', langDefault: 'الافتراضية', langTranslated: 'مترجم', langNone: 'لم تتم الترجمة بعد',
+  name: 'الاسم', description: 'الوصف',
+  secPricing: 'التسعير والخصم', from: 'يبدأ من', editSizes: 'تعديل الأحجام', priceLbl: 'السعر ({c})', priceFromSizes: 'هذا المنتج له أحجام: سعره هو أرخص حجم. عدّل الأسعار من قسم الأحجام بالأسفل.',
+  discType: 'الخصم', discNone: 'بدون خصم', discPct: 'نسبة مئوية', discFixed: 'مبلغ ثابت', discValPct: 'قيمة الخصم (%)', discValFix: 'قيمة الخصم ({c})',
+  discOn: 'الخصم مُفعّل', discOnHint: 'أوقفه لتعليق الخصم دون فقدان إعداداته.', startsOn: 'يبدأ في (اختياري)', endsOn: 'ينتهي في (اختياري)',
+  datesHint: 'التواريخ بحسب التوقيت المحلي لكل فرع، ويُحتسب يوم البداية ويوم النهاية معًا. بعد تاريخ الانتهاء يتوقف الخصم تلقائيًا.',
+  gpTitle: 'معاينة السعر للضيف', gpOrig: 'السعر الأصلي', gpSaves: 'يوفّر الضيف {a} {c}', gpNow: 'يدفع الضيوف حاليًا {a} {c}', gpNote: 'الإضافات المدفوعة لا يشملها الخصم. تُحسب الإجماليات دائمًا بواسطة النظام.',
+  gpInactive: 'للمعاينة فقط: الخصم لم يبدأ بعد أو أنه متوقف.', dsACTIVE: 'فعّال الآن', dsSCHEDULED: 'مجدول', dsEXPIRED: 'منتهٍ', dsDISABLED: 'متوقف',
+  secSizes: 'الأحجام', sizesIntro: 'استخدم الأحجام عندما يأتي نفس الصنف بأحجام وأسعار مختلفة (صغير، وسط، كبير). اكتب كل حجم بسعره الكامل كما في منيو المطعم.',
+  sizeNameDef: 'الاسم بـ{l} (اللغة الافتراضية)', sizeNameIn: 'الاسم بـ{l}', sizePrice: 'السعر ({c})', sizeDefTag: 'محدد افتراضيًا', sizeActive: 'متاح للضيوف', sizeDefault: 'محدد افتراضيًا', sizeDefaultHint: 'الحجم الذي يُختار أولًا عند فتح الضيف للمنتج.',
+  sizeDisc: 'ينطبق عليه الخصم', sizeDiscHint: 'ألغِ التحديد ليبقى هذا الحجم بسعره الكامل أثناء تفعيل خصم المنتج.', moveUp: 'تحريك لأعلى', moveDown: 'تحريك لأسفل', del: 'حذف',
+  newSize: 'حجم جديد', addSize: 'إضافة حجم', sizeNamePh: 'مثال: كبير', sizeEmpty: 'لا توجد أحجام بعد. لهذا المنتج سعر واحد.',
+  secVis: 'الظهور والتنظيم', category: 'القسم', selectCat: 'اختر قسمًا…', swActive: 'يظهر في القائمة', swActiveH: 'أوقفه لإخفاء المنتج عن الضيوف دون حذفه.',
+  swAvail: 'متاح للطلب', swAvailH: 'أوقفه عند نفاد المنتج. يراه الضيف مع علامة غير متاح.', swFeat: 'مميز', swFeatH: 'يظهر في قسم "اختياراتنا" أعلى القائمة.',
+  swNotes: 'السماح بملاحظات العميل', swNotesH: 'يمكن للضيف كتابة ملاحظة لهذا الصنف (مثل "بدون بصل").',
+  modTitle: 'الإضافات', modIntro: 'اختيارات إلزامية أو اختيارية يحددها الضيوف قبل إضافة هذا المنتج إلى سلتهم (مثل الحجم أو الإضافات). تعطيل مجموعة أو خيار يخفيه من قائمة الضيوف دون التأثير على الطلبات السابقة.',
+  modNone: 'لا توجد مجموعات إضافات بعد.', modAdd: '+ إضافة', scopeProduct: 'إضافات المنتج', scopeAll: 'إضافات لكل الأحجام', scopeAllH: 'تظهر للضيف مع أي حجم يختاره.', scopeSize: 'إضافات حجم: {s}', scopeSizeH: 'تظهر للضيف فقط عند اختيار هذا الحجم.',
+  basedOn: 'مبنية على قالب', optional: 'اختياري', required: 'إلزامي', selRange: '{k} · الحد الأدنى {a} · الحد الأقصى {b}', removeFromProduct: 'إزالة من المنتج', addOption: 'إضافة خيار', edit: 'تعديل',
+  suggTitle: 'الاقتراحات', suggDesc: null, suggOff: 'الاقتراحات الذكية متوقفة، فلا يراها الضيوف الآن. فعّلها من الإعدادات > الاقتراحات.', suggEmpty: 'لم تُختر اقتراحات لهذا المنتج.', suggChoose: 'اختر منتجًا...', suggSave: 'حفظ الاقتراحات',
+  pvTitle: 'معاينة كما يراها الضيف', pvCard: 'البطاقة', pvPage: 'صفحة المنتج', pvPhone: 'هاتف', pvWide: 'عريض', pvLight: 'فاتح', pvDark: 'داكن', pvLang: 'اللغة: {l}',
+  pvDiscNote: 'تظهر بالخصم المطبّق الآن؛ الخصم الفعلي يتبع تواريخه.', pvScope: 'البطاقة كما تظهر في قائمة الضيف. الإضافات وصفحة المنتج الكاملة غير معروضة هنا.',
+  pvSizesNote: 'تعرض البطاقة أقل سعر. افتح صفحة المنتج لتجربة الأحجام.', pvScopePage: 'الصفحة التي يفتحها الضيف من البطاقة مع إضافاتها. يمكنك تجربة الاختيارات؛ لا يتم طلب أي شيء.', pvInactive: 'هذا المنتج متوقف، فلن يراه الضيوف.',
+  pvFallback: 'لا يوجد نص بهذه اللغة بعد: سيرى الضيف اللغة الافتراضية.', pvPlaceholder: 'اسم المنتج',
+  guardBody: 'لديك تغييرات غير محفوظة على هذا المنتج. هل تريد المغادرة دون حفظ؟', guardSave: 'حفظ',
+};
+const AP = { // PROTOTYPE-ONLY Arabic (no real Staff string found)
+  help: 'مساعدة',
+  stActive: 'نشط', stInactive: 'غير نشط', avAvailable: 'متوفر', avSold: 'نفد',
+  addImg: 'إضافة صورة',
+  deactivate: 'تعطيل', activate: 'تفعيل', inactiveTag: 'معطّل',
+  suggDesc: 'أطباق تُقترح في السلة عندما يطلب الضيف هذا المنتج. حتى {n}.',
+  gFeatured: 'مميز', gAdd: 'أضف', gSold: 'نفد', gUnavail: 'غير متاح الآن', gSize: 'الحجم', gChoose1: 'اختر 1', gUpTo: 'حتى {n}', gReq: 'إلزامي', gOpt: 'اختياري', gOff: 'خصم {p}%', gOffFixed: 'خصم {p} EGP', gDefault: 'افتراضي',
+  guardTitle: 'تغييرات غير محفوظة', guardDiscard: 'تجاهل التغييرات', guardStay: 'البقاء هنا',
+  navProducts: 'المنتجات', navOpen: 'فتح متصفح المنتجات', navPrev: 'المنتج السابق', navNext: 'المنتج التالي', navPos: '{i} من {n} في {c}', navClose: 'إغلاق', navPin: 'تثبيت', navUnpin: 'إلغاء التثبيت', navAll: 'الكل', navCount: '{n} منتج',
+  navSearch: 'ابحث في المنتجات', navCatSel: 'القسم', navFrom: 'يبدأ من', navHidden: 'مخفي', navAvail: 'متوفر', navSold: 'نفد',
+  pvOpen: 'معاينة الضيف', pvClose: 'إغلاق المعاينة', fromPrice: 'من {p}',
+  fake: 'نموذج تجريبي: هذا الزر غير مفعّل.', toastModAdd: 'نموذج تجريبي: نوافذ الإضافات غير مفعّلة.',
+};
+
+/* ---------------- catalogue ---------------- */
+const CATS = [
+  { id: 'burgers', en: 'Burgers' }, { id: 'pizza', en: 'Pizza' }, { id: 'grills', en: 'Grills & Platters' },
+  { id: 'drinks', en: 'Drinks' }, { id: 'desserts', en: 'Desserts' },
+];
+const g = (en, ar, min, max, opts, x = {}) => ({ en, ar, min, max, helper: x.helper || '', arHelper: x.arHelper || '', preset: !!x.preset, size: x.size ?? null, active: true, opts: opts.map(([e, a, p]) => ({ en: e, ar: a, price: p, active: true })) });
+const sz = (en, ar, price, def) => ({ en, ar, price, def: !!def, active: true, disc: true });
+const mk = (o) => Object.assign({ status: 'ACTIVE', avail: 'AVAILABLE', featured: false, notes: true, img: null, ar: null, order: 0, disc: { type: 'NONE', on: false, value: '', from: '', to: '' }, sizes: [], groups: [], sugg: [] }, o);
+
+const PRODUCTS = [
+  mk({ id: 'combo', cat: 'burgers', order: 0, featured: true, img: 1, price: '165.00',
+    en: { name: 'Smokehouse Double Burger', desc: 'Two smashed beef patties, aged cheddar, smoked beef bacon, caramelised onions and house smoke sauce on a toasted brioche bun.' },
+    ar: { name: 'برجر سموكهاوس دبل', desc: 'قطعتان من اللحم البقري المفروم، جبنة شيدر معتقة، لحم بقري مدخن، بصل مكرمل وصوص السموك الخاص على خبز بريوش محمص.' },
+    disc: { type: 'PERCENTAGE', on: true, value: '15.00', from: '', to: '' },
+    sizes: [sz('Single', 'سنجل', '165.00', true), sz('Double', 'دبل', '215.00'), sz('Triple', 'تريبل', '265.00')],
+    groups: [
+      g('Cheese', 'الجبنة', 1, 1, [['Cheddar', 'شيدر', '0.00'], ['Swiss', 'سويسري', '8.00'], ['Pepper Jack', 'بيبر جاك', '8.00'], ['No cheese', 'بدون جبنة', '0.00']], { helper: 'Pick one', arHelper: 'اختر واحدة' }),
+      g('Extras', 'إضافات', 0, 4, [['Smoked bacon', 'لحم مقدد مدخن', '25.00'], ['Fried egg', 'بيضة مقلية', '12.00'], ['Grilled mushrooms', 'مشروم مشوي', '15.00'], ['Jalapeños', 'هالبينو', '8.00'], ['Extra patty', 'قطعة لحم إضافية', '55.00'], ['Caramelised onions', 'بصل مكرمل', '10.00']], { helper: 'Up to 4', arHelper: 'حتى ٤', preset: true }),
+      g('Sauce', 'الصوص', 0, 2, [['Smoke sauce', 'صوص سموك', '0.00'], ['Garlic mayo', 'مايونيز بالثوم', '0.00'], ['Hot chili', 'شطة حارة', '0.00']]),
+      g('Make it a meal', 'اجعلها وجبة', 0, 1, [['Fries + soft drink', 'بطاطس + مشروب غازي', '45.00'], ['Onion rings + soft drink', 'حلقات بصل + مشروب غازي', '55.00']], { size: 1, helper: 'Double only', arHelper: 'للدبل فقط' }),
+    ] }),
+  mk({ id: 'pizza', cat: 'pizza', order: 0, img: 2, price: '110.00',
+    en: { name: 'Margherita Napoletana', desc: 'San Marzano tomato, fior di latte mozzarella, fresh basil and extra virgin olive oil.' },
+    ar: { name: 'مارجريتا نابوليتانا', desc: 'طماطم سان مرزانو، موزاريلا فيور دي لاتيه، ريحان طازج وزيت زيتون بكر ممتاز.' },
+    disc: { type: 'FIXED_AMOUNT', on: true, value: '20.00', from: '2026-12-10', to: '2026-12-31' },
+    sizes: [sz('Small 22 cm', 'صغير ٢٢ سم', '110.00'), sz('Medium 30 cm', 'وسط ٣٠ سم', '150.00', true), sz('Large 36 cm', 'كبير ٣٦ سم', '190.00'), sz('Family 45 cm', 'عائلي ٤٥ سم', '260.00')],
+    groups: [
+      g('Crust', 'العجينة', 1, 1, [['Classic', 'كلاسيك', '0.00'], ['Thin', 'رقيقة', '0.00'], ['Stuffed cheese crust', 'حواف بالجبنة', '30.00']]),
+      g('Toppings', 'إضافات', 0, 5, [['Buffalo mozzarella', 'موزاريلا جاموسي', '35.00'], ['Black olives', 'زيتون أسود', '10.00'], ['Mushrooms', 'مشروم', '12.00'], ['Basil', 'ريحان', '5.00']]),
+      g('Dip', 'الدبس', 0, 1, [['Garlic dip', 'صوص ثوم', '8.00'], ['Ranch', 'رانش', '8.00']], { size: 3 }),
+    ] }),
+  mk({ id: 'platter', cat: 'grills', order: 0, img: 3, avail: 'SOLD_OUT', price: '295.00',
+    en: { name: 'Charcoal-Grilled Chicken Shawarma Family Platter with Garlic Toum, Pickles, Fries and Warm Pita', desc: 'Serves four. Marinated overnight and grilled over charcoal.' },
+    ar: { name: 'طبق شاورما الدجاج المشوي على الفحم العائلي مع التوم والمخلل والبطاطس والخبز البلدي الساخن', desc: 'يكفي أربعة أشخاص. متبل طوال الليل ومشوي على الفحم.' },
+    sizes: [sz('For 2', 'لشخصين', '295.00', true), sz('For 4', 'لأربعة', '520.00'), sz('For 6', 'لستة', '745.00')],
+    groups: [g('Sides', 'أطباق جانبية', 0, 3, [['Tabbouleh', 'تبولة', '25.00'], ['Hummus', 'حمص', '25.00'], ['Baba ghanoush', 'بابا غنوج', '28.00']])] }),
+  mk({ id: 'lemonade', cat: 'drinks', order: 0, img: 4, price: '48.00',
+    en: { name: 'Fresh Mint Lemonade', desc: 'Squeezed to order.' }, ar: { name: 'ليمون بالنعناع', desc: 'عصير طازج حسب الطلب.' } }),
+  mk({ id: 'hidden', cat: 'desserts', order: 0, status: 'INACTIVE', price: '75.00', en: { name: 'Basbousa with Ice Cream', desc: '' } }),
+];
+[
+  ['classic', 'Classic Cheeseburger', '120.00', 'burgers'], ['crispy', 'Crispy Chicken Burger', '115.00', 'burgers'], ['mushroom', 'Mushroom Swiss Burger', '135.00', 'burgers'],
+  ['veggie', 'Veggie Falafel Burger', '95.00', 'burgers'], ['pepperoni', 'Pepperoni', '140.00', 'pizza'], ['fourcheese', 'Four Cheese', '150.00', 'pizza'],
+  ['mixedgrill', 'Mixed Grill for Two', '380.00', 'grills'], ['kofta', 'Kofta Skewers', '170.00', 'grills'], ['icedcoffee', 'Iced Coffee', '55.00', 'drinks'],
+  ['smoothie', 'Mango Smoothie', '62.00', 'drinks'], ['cola', 'Cola', '30.00', 'drinks'], ['ummali', 'Umm Ali', '70.00', 'desserts'],
+].forEach(([id, name, price, cat], i) => PRODUCTS.push(mk({ id, cat, price, order: 1 + (i % 6), status: i === 4 ? 'INACTIVE' : 'ACTIVE', avail: i === 9 ? 'SOLD_OUT' : 'AVAILABLE', en: { name, desc: '' } })));
+
+const IMG_COLORS = { 1: ['#e0953f', '#8d4d1c', '#c8741e'], 2: ['#d9534a', '#7c1f18', '#b83a2e'], 3: ['#3ccf5a', '#157a35', '#22a84a'], 4: ['#e2d44f', '#8b8a1c', '#c1b933'] };
+function imgUri(n) {
+  const c = IMG_COLORS[n] || IMG_COLORS[1];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset="1" stop-color="${c[1]}"/></linearGradient></defs><rect width="120" height="120" fill="url(#g)"/><circle cx="60" cy="60" r="34" fill="none" stroke="#fff" stroke-opacity=".92" stroke-width="9"/><circle cx="60" cy="60" r="24" fill="${c[2]}"/><circle cx="52" cy="50" r="6" fill="#f3d36a" fill-opacity=".9"/><circle cx="70" cy="68" r="5" fill="#7a3f12" fill-opacity=".7"/></svg>`;
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+
+/* ===================== state & helpers ===================== */
+const VP = { 1365: 768, 1440: 900, 1920: 1080, 1024: 768, 768: 1024, 390: 844 };
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const frame = $('#frame');
+const S = {
+  a: 'A', w: 1440, l: 'en', p: 'combo', screen: 'list', cl: 'en',
+  list: { cat: 'burgers', q: '', st: 'all', av: 'all' }, nav: { q: '', cat: 'burgers' }, navScroll: 0,
+  navOpen: false, pinned: false, forceDock: false, listW: 320, prevOpen: false,
+  view: 'card', phone: 'phone', theme: 'light', pvSize: 0,
+  dirty: false, draft: null, guard: null, savedMsg: '', sizeNew: { name: '', price: '' },
+  clicks: 0, pages: 0, switches: 0, measure: false, chrome: true, fit: true, scale: 1,
+};
+const lg = () => S.w >= 1024, xl = () => S.w >= 1280, md = () => S.w >= 640, rtl = () => S.l === 'ar';
+const tl = (lang, k, v) => {
+  let s = (lang === 'ar' ? (A[k] ?? AP[k]) : null) ?? E[k];
+  if (s == null) s = k;
+  return v ? s.replace(/\{(\w+)\}/g, (_, x) => v[x] ?? '') : s;
+};
+const t = (k, v) => tl(S.l, k, v);
+const gt = (k, v) => tl(S.cl, k, v); // guest strings follow the CONTENT language
+const byId = (id) => PRODUCTS.find((p) => p.id === id);
+const catName = (id) => CATS.find((c) => c.id === id).en;
+const catIdx = (id) => CATS.findIndex((c) => c.id === id);
+const ordered = (arr) => [...arr].sort((a, b) => catIdx(a.cat) - catIdx(b.cat) || a.order - b.order);
+const catItems = (cat) => ordered(PRODUCTS.filter((p) => p.cat === cat));
+const pname = (p) => p.en.name;
+
+/* money: integer cents, display math only (prototype) */
+const toC = (s) => { const m = String(s ?? '').trim().match(/^(\d+)(?:\.(\d{0,2}))?/); return m ? parseInt(m[1], 10) * 100 + parseInt((m[2] || '0').padEnd(2, '0'), 10) : 0; };
+const fmt = (c) => Math.floor(c / 100) + '.' + String(c % 100).padStart(2, '0');
+const discC = (c, d, applies = true) => {
+  if (!d.on || d.type === 'NONE' || !applies || !d.value) return c;
+  const v = toC(d.value);
+  return d.type === 'PERCENTAGE' ? Math.round((c * (10000 - Math.min(v, 10000))) / 10000) : Math.max(0, c - v);
+};
+const discState = (p) => {
+  const d = p.disc;
+  if (d.type === 'NONE') return null;
+  if (!d.on) return 'DISABLED';
+  if (d.to && d.to < TODAY) return 'EXPIRED';
+  if (d.from && d.from > TODAY) return 'SCHEDULED';
+  return 'ACTIVE';
+};
+const activeSizes = (p) => p.sizes.filter((s) => s.active);
+const baseC = (p) => (p.sizes.length ? Math.min(...activeSizes(p).map((s) => toC(s.price)), Infinity) : toC(p.price));
+const baseCsafe = (p) => { const b = baseC(p); return Number.isFinite(b) ? b : toC(p.price); };
+const priceInfo = (p) => { const b = baseCsafe(p); const e = discState(p) === 'ACTIVE' ? discC(b, p.disc, p.sizes.length ? (activeSizes(p).sort((x, y) => toC(x.price) - toC(y.price))[0] || {}).disc !== false : true) : b; return { b, e }; };
+const bd = (x) => `<bdi dir="ltr">${x}</bdi>`;
+const cur = (c, small = true) => `${fmt(c)}${small ? ' <small>EGP</small>' : ' EGP'}`;
+
+/* icons */
+const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
+const I = {
+  back: svg('<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>'), pencil: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>'), chevD: svg('<path d="m6 9 6 6 6-6"/>'), plus: svg('<path d="M12 5v14"/><path d="M5 12h14"/>'),
+  image: svg('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>'),
+  grid: svg('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>'),
+  lines: svg('<path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h16"/>'), ext: svg('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
+  drag: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>',
+  logout: svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>'),
+  chat: svg('<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>'), close: svg('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+  pin: svg('<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"/>'),
+  chevL: svg('<path d="m15 18-6-6 6-6"/>'), chevR: svg('<path d="m9 18 6-6-6-6"/>'), more: svg('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
+  eye: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'), up: svg('<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>'), down: svg('<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>'),
+  cloche: '<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 22a13 13 0 0 1 26 0Z" fill="#f59e0b"/><rect x="2" y="23.5" width="28" height="3" rx="1.5" fill="#f59e0b"/><circle cx="16" cy="7" r="2.2" fill="#f59e0b"/><path d="M9 17a8 8 0 0 1 5-5" stroke="#14171c" stroke-opacity=".5" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>',
+};
+const flip = (i) => `<span class="flip">${i}</span>`;
+const selw = (inner) => `<span class="selw">${inner}${I.chevD}</span>`;
+const thumb = (p, cls = 'th') => `<span class="${cls}">${p.img ? `<img alt="" src="${imgUri(p.img)}">` : I.image}</span>`;
+
+/* ===================== hash ===================== */
+function readHash() {
+  const h = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const a = (h.get('a') || '').toUpperCase(); if (['A', 'B', 'C'].includes(a)) S.a = a;
+  const w = parseInt(h.get('w'), 10); if (VP[w]) S.w = w;
+  const l = h.get('l'); if (l === 'en' || l === 'ar') S.l = l;
+  S.measure = h.get('m') === '1'; S.chrome = h.get('h') !== '1'; S.forceDock = h.get('fd') === '1'; S.pinned = h.get('pin') === '1';
+  const lw = parseInt(h.get('lw'), 10); if (lw >= 240 && lw <= 420) S.listW = lw;
+  if (h.get('v') === 'page') S.view = 'page';
+  const p = h.get('p'); const s = h.get('s');
+  S.dirty = false; S.guard = null; S.prevOpen = false;
+  if (p && byId(p) && s !== 'list') { S.p = p; S.screen = 'editor'; S.nav.cat = byId(p).cat; loadDraft(); S.cl = h.get('cl') === 'ar' ? 'ar' : 'en'; if (h.get('dirty') === '1') { S.dirty = true; } S.navOpen = h.get('o') === '1'; }
+  else { S.screen = 'list'; S.draft = null; S.navOpen = false; }
+  const c = h.get('c'); if (c && (c === 'all' || CATS.some((x) => x.id === c))) S.list.cat = c;
+}
+function writeHash() {
+  const h = new URLSearchParams();
+  h.set('a', S.a); h.set('w', S.w); h.set('l', S.l);
+  if (S.screen === 'editor') { h.set('p', S.p); if (S.cl === 'ar') h.set('cl', 'ar'); if (S.view === 'page') h.set('v', 'page'); } else h.set('s', 'list');
+  if (S.measure) h.set('m', 1); if (!S.chrome) h.set('h', 1); if (S.navOpen) h.set('o', 1); if (S.forceDock) h.set('fd', 1); if (S.pinned) h.set('pin', 1);
+  if (S.listW !== 320) h.set('lw', S.listW);
+  history.replaceState(null, '', '#' + h.toString());
+}
+
+/* ===================== layout rules ===================== */
+const H = () => VP[S.w];
+const pageMax = () => Math.min(S.w - (lg() ? 256 : 0), 1600);
+const pagePad = () => (lg() ? 40 : md() ? 32 : 16);
+const contentW = () => pageMax() - 2 * pagePad();
+const canPin = () => S.a === 'B' && lg() && contentW() >= 1500;
+const isSplit = () => S.screen === 'editor' && ((S.a === 'C' && S.w >= 1365) || (S.a === 'B' && S.pinned && canPin()));
+const splitEditorW = () => contentW() - S.listW - 24; // editor+preview area in split
+const previewMode = () => {
+  if (S.a === 'C' && S.w >= 1365) return (S.forceDock || splitEditorW() - 24 - 380 >= 640) ? 'docked' : 'collapsed';
+  if (xl()) return 'docked';
+  return 'stacked';
+};
+
+/* ===================== product / draft ===================== */
+function loadDraft() {
+  S.draft = structuredClone(byId(S.p)); S.dirty = false; S.cl = 'en'; S.savedMsg = '';
+  const as = activeSizes(S.draft); const di = as.findIndex((s) => s.def); S.pvSize = Math.max(0, di);
+  S.sizeNew = { name: '', price: '' };
+}
+function saveDraft() {
+  const i = PRODUCTS.findIndex((x) => x.id === S.draft.id); PRODUCTS[i] = structuredClone(S.draft);
+  S.dirty = false; S.savedMsg = t('saved'); updateDirtyUI(); updatePreview(); refreshNavRows(); refreshListRows();
+  clearTimeout(saveDraft.tm); saveDraft.tm = setTimeout(() => { S.savedMsg = ''; updateDirtyUI(); }, 2500);
+}
+function markDirty() { S.dirty = true; S.savedMsg = ''; updateDirtyUI(); updatePreview(); }
+function updateDirtyUI() {
+  $$('.dirty').forEach((el) => {
+    el.classList.toggle('ok', !S.dirty && !!S.savedMsg);
+    el.innerHTML = S.dirty ? `<i></i>${esc(t('unsaved'))}` : S.savedMsg ? `<i></i>${esc(S.savedMsg)}` : '';
+  });
+}
+function modApply(fn) { fn(S.draft); const live = byId(S.p); if (live) fn(live); }
+let toastTm;
+function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastTm); toastTm = setTimeout(() => el.classList.remove('on'), 2200); }
+
+/* ===================== shell ===================== */
+function sidebarHTML() {
+  return `${`<div class="sb-logo">${I.cloche}<span class="wm">wayta</span><span class="bar"></span><span class="ar">ويتا</span></div>`}
+  <div class="sb-rest"><div class="sb-lbl">${esc(t('restaurant'))}</div><div class="nm">Nile Grill House</div></div>
+  <div class="sb-group"><div class="sb-lbl">${esc(t('navDaily'))}</div><a class="sb-item" href="javascript:void 0" data-act="fake">${I.grid}${esc(t('navDash'))}</a></div>
+  <div class="sb-group"><div class="sb-lbl">${esc(t('navMgmt'))}</div><a class="sb-item active" href="javascript:void 0" aria-current="page" data-act="toList">${I.lines}${esc(t('navMenu'))}</a></div>
+  <div class="sb-fill"></div>
+  <div class="sb-foot"><div class="langpill" role="group" aria-label="Language"><button type="button" data-act="ui-lang" data-v="en" aria-pressed="${S.l === 'en'}">English</button><button type="button" data-act="ui-lang" data-v="ar" aria-pressed="${S.l === 'ar'}" lang="ar">العربية</button></div>
+  <div class="userchip"><span class="av">K</span><span class="em">kitchen@example.com</span><span class="flip">${I.logout}</span></div></div>`;
+}
+function topbarHTML() {
+  const sep = `<span class="sep">${rtl() ? '\\' : '/'}</span>`;
+  const items = ['Nile Grill House', t('bcMenu'), t('bcProducts')];
+  if (S.screen === 'editor') items.push(null);
+  return items.map((x, i) => (x === null ? `<span class="cur">${esc(t('bcEditor'))}</span>` : (i === items.length - 1 && S.screen === 'list') ? `<span class="cur">${esc(x)}</span>` : `<span>${esc(x)}</span>`)).join(sep);
+}
+const mhdrHTML = () => `<span class="n">N</span><div class="t"><b>Nile Grill House</b><span>${esc(S.screen === 'editor' ? t('bcEditor') : t('bcProducts'))}</span></div><button type="button" class="help" data-act="fake" aria-label="${esc(t('help'))}">${I.chat}${esc(t('help'))}</button>`;
+const bnavHTML = () => `<button type="button" data-act="fake">${I.grid}<span>${esc(t('mHome'))}</span></button><button type="button" class="active" aria-current="page" data-act="toList">${I.lines}<span>${esc(t('mMenu'))}</span></button><button type="button" data-act="fake">${I.more}<span>${esc(t('mMore'))}</span></button>`;
+
+/* ===================== list screen ===================== */
+function listRows() {
+  const L = S.list; const q = L.q.trim().toLowerCase();
+  return ordered(PRODUCTS.filter((p) => (L.cat === 'all' || p.cat === L.cat) && (!q || p.en.name.toLowerCase().includes(q)) &&
+    (L.st === 'all' || (L.st === 'active') === (p.status === 'ACTIVE')) && (L.av === 'all' || (L.av === 'available') === (p.avail === 'AVAILABLE'))));
+}
+function discBadge(p) {
+  const s = discState(p); if (!s) return '';
+  const map = { ACTIVE: ['green', 'discount'], SCHEDULED: ['amber', 'discountSched'], EXPIRED: ['gray', 'discountEnded'], DISABLED: ['gray', 'discountOff'] }[s];
+  return `<span class="badge ${map[0]}">${esc(t(map[1]))}</span>`;
+}
+function rowHTML(p) {
+  const pi = priceInfo(p); const ok = p.avail === 'AVAILABLE';
+  const badges = [p.featured ? `<span class="badge accent">${esc(t('featured'))}</span>` : '', discBadge(p)].join('');
+  const sub = p.en.desc ? `${S.list.cat === 'all' ? esc(catName(p.cat)) + ' · ' : ''}${esc(p.en.desc)}` : (S.list.cat === 'all' ? esc(catName(p.cat)) : '');
+  return `<div class="prow" data-id="${p.id}" role="group" aria-label="${esc(pname(p))}">
+    <span class="dh" aria-hidden="true">${I.drag}</span>
+    ${thumb(p)}
+    <div class="nmc"><button type="button" class="nm" data-act="rowOpen" data-id="${p.id}">${esc(pname(p))}</button>${badges ? `<div class="bd">${badges}</div>` : ''}${sub ? `<div class="sub">${sub}</div>` : ''}</div>
+    <div class="prc">${pi.e !== pi.b ? `<span class="old">${bd(fmt(pi.b) + ' EGP')}</span>` : ''}<span class="cur">${bd(fmt(pi.e) + ' EGP')}</span></div>
+    <div class="avc ${ok ? 'ok' : 'no'}"><button type="button" role="switch" class="sw" aria-checked="${ok}" aria-label="${esc(t('availAria', { name: pname(p) }))}" data-act="togAvail" data-id="${p.id}" data-fk="av-${p.id}"><span></span></button>
+      ${p.status !== 'ACTIVE' ? `<span class="hid">${esc(t('hidden'))}</span>` : `<span>${esc(ok ? t('available') : t('soldTemp'))}</span>`}</div>
+    <div class="edc"><button type="button" class="ibtn" data-act="rowOpen" data-id="${p.id}" aria-label="${esc(t('editAria', { name: pname(p) }))}">${I.pencil}</button></div>
+  </div>`;
+}
+function listBodyHTML() {
+  const rows = listRows();
+  return rows.length ? rows.map(rowHTML).join('') : `<div class="empty">${esc(t('noMatch'))}</div>`;
+}
+function refreshListRows() { const el = $('#prows'); if (el) { el.innerHTML = listBodyHTML(); } }
+function listScreenHTML() {
+  const L = S.list; const sold = PRODUCTS.filter((p) => p.avail !== 'AVAILABLE').length; const hid = PRODUCTS.filter((p) => p.status !== 'ACTIVE').length;
+  const cats = [{ id: 'all', en: t('allProducts'), n: PRODUCTS.length }, ...CATS.map((c) => ({ id: c.id, en: c.en, n: PRODUCTS.filter((p) => p.cat === c.id).length }))];
+  const crow = (c) => `<button type="button" class="crow ${c.id === 'all' ? 'all' : ''}" data-act="listCat" data-v="${c.id}" aria-current="${L.cat === c.id}"><span class="dh" aria-hidden="true">${c.id === 'all' ? '' : I.drag}</span>${c.id === 'all' ? '' : `<span class="th" aria-hidden="true">${I.image}</span>`}<span class="nm">${esc(c.en)}</span><span class="ct">${c.n}</span></button>`;
+  return `<a class="backbtn big" href="javascript:void 0" data-act="fake"><span class="circ"><span class="flip">${I.back}</span></span>${esc(t('backElectronic'))}</a>
+  <div class="lh"><div><h1>${esc(t('menuTitle'))}</h1><p>${esc(t('menuSub'))}</p></div><button type="button" class="btn primary lg" data-act="fake">${I.ext}${esc(t('openMenu'))}</button></div>
+  <div class="tabs" role="tablist"><button type="button" class="tab" role="tab" aria-current="page" aria-selected="true">${esc(t('tabProducts'))}</button><button type="button" class="tab" role="tab" data-act="fake">${esc(t('tabLibrary'))}</button><button type="button" class="tab" role="tab" data-act="fake">${esc(t('tabOffers'))}</button></div>
+  <div class="card menubar"><span class="ml">${esc(t('menuLbl'))}</span><span class="selw" style="width:340px;max-width:100%"><select aria-label="${esc(t('menuLbl'))}"><option>Main Menu</option></select>${I.chevD}</span><span class="badge accent">${esc(t('primary'))}</span><span class="badge green"><i></i>${esc(t('active'))}</span><span class="sp"></span><button type="button" class="btn" data-act="fake">${esc(t('editMenu'))}</button><button type="button" class="btn" data-act="fake">${I.plus}${esc(t('newMenu'))}</button><button type="button" class="btn outline lg" data-act="fake">${esc(t('manage'))}${I.chevD}</button></div>
+  <div class="lgrid">
+   <section class="card crail" aria-label="${esc(t('categories'))}"><div class="ch"><h2>${esc(t('categories'))}</h2><button type="button" class="btn" data-act="fake">${I.plus}${esc(t('addCategory'))}</button></div><div class="cl">${cats.map(crow).join('')}</div></section>
+   <section class="card plist" data-m="list" aria-label="${esc(t('products'))}"><div class="ph"><div><h2>${esc(t('products'))}</h2><small>${L.cat === 'all' ? '' : esc(catName(L.cat)) + ' · '}Main Menu</small></div><button type="button" class="btn primary" data-act="fake">${I.plus}${esc(t('addProduct'))}</button></div>
+    <div class="pb">
+     ${L.cat === 'all' ? `<div class="attn"><span class="al">${esc(t('needsAttention'))}</span><span class="ap"><i style="background:#dc2626"></i>${esc(t('soldOutN', { n: sold }))}</span><span class="ap"><i style="background:#98a2b3"></i>${esc(t('hiddenN', { n: hid }))}</span></div>` : ''}
+     <div class="filters"><label class="sf"><span class="sr">${esc(t('searchAria'))}</span>${I.search}<input type="search" data-f="lq" value="${esc(L.q)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('searchAria'))}"></label>
+      ${selw(`<select data-f="lst" aria-label="${esc(t('allStatuses'))}"><option value="all">${esc(t('allStatuses'))}</option><option value="active" ${L.st === 'active' ? 'selected' : ''}>${esc(t('stActive'))}</option><option value="inactive" ${L.st === 'inactive' ? 'selected' : ''}>${esc(t('stInactive'))}</option></select>`)}
+      ${selw(`<select data-f="lav" aria-label="${esc(t('allAvail'))}"><option value="all">${esc(t('allAvail'))}</option><option value="available" ${L.av === 'available' ? 'selected' : ''}>${esc(t('avAvailable'))}</option><option value="sold" ${L.av === 'sold' ? 'selected' : ''}>${esc(t('avSold'))}</option></select>`)}</div>
+     ${L.cat === 'all' ? `<p class="hint">${esc(t('reorderAll'))}</p>` : ''}
+     <div class="phead" aria-hidden="true"><span></span><span></span><span>${esc(t('colProduct'))}</span><span>${esc(t('colPrice'))}</span><span>${esc(t('colAvail'))}</span><span></span></div>
+     <div id="prows">${listBodyHTML()}</div>
+    </div></section>
+  </div>`;
+}
+
+/* ===================== editor: header ===================== */
+function navPos() {
+  const p = byId(S.p); const items = catItems(p.cat); const i = items.findIndex((x) => x.id === p.id);
+  return { i, n: items.length, prev: items[i - 1], next: items[i + 1], cat: catName(p.cat) };
+}
+function hdrHTML() {
+  const p = byId(S.p); const pos = navPos();
+  const showNav = S.a === 'B' && lg();
+  const pinned = isSplit() && S.a === 'B';
+  const navCtl = showNav ? `<span class="navbtns">
+      ${pinned ? '' : `<button type="button" class="btn outline" data-act="navToggle" aria-haspopup="dialog" aria-expanded="${S.navOpen}" aria-controls="navpanel" aria-label="${esc(t('navOpen'))}">${I.lines}${esc(t('navProducts'))}${I.chevD}</button>`}
+      <button type="button" class="ibtn b" data-act="navPrev" aria-label="${esc(t('navPrev'))}" ${pos.prev ? '' : 'disabled'}>${flip(I.chevL)}</button>
+      <button type="button" class="ibtn b" data-act="navNext" aria-label="${esc(t('navNext'))}" ${pos.next ? '' : 'disabled'}>${flip(I.chevR)}</button>
+      <span class="pos">${esc(t('navPos', { i: pos.i + 1, n: pos.n, c: pos.cat }))}</span></span>` : '';
+  const prevBtn = isSplit() && previewMode() === 'collapsed' ? `<button type="button" class="btn outline lg" data-act="pvOpen" aria-haspopup="dialog" data-fk="pvOpen">${I.eye}${esc(t('pvOpen'))}</button>` : '';
+  const pills = [['basics', 'pBasics'], ['pricing', 'pPricing'], ['sizes', 'pSizes'], ['visibility', 'pVis'], ['addons', 'pAddons'], ['suggestions', 'pSugg']];
+  return `<div class="card hdr" id="hdr"><div class="hdr-row"><div class="hdr-main">
+      <div class="hdr-top"><button type="button" class="backbtn" data-act="back"><span class="circ"><span class="flip">${I.back}</span></span>${esc(t('back'))}</button>${navCtl}</div>
+      <div class="ttlrow"><h1 class="ttl" id="ttl" tabindex="-1">${esc(t('editTitle', { name: '' }).replace(/\s+$/, ''))} <bdi>${esc(pname(p))}</bdi></h1><span class="dirty" role="status" aria-live="polite"></span></div></div>
+      <div class="hdr-actions">${prevBtn}<button type="button" class="btn primary save-h" data-act="save">${esc(t('save'))}</button></div></div>
+    <nav class="pills" aria-label="${esc(t('sections'))}">${pills.map(([k, l]) => `<button type="button" class="pill" data-act="pill" data-k="${k}">${esc(t(l))}</button>`).join('')}</nav>
+    ${S.navOpen && showNav && !pinned ? navPanelHTML() : ''}</div>`;
+}
+
+/* ===================== editor: sections ===================== */
+const swHTML = (key, on, label, hint, act, extra = '') => `<div class="swrow"><div class="swt"><div class="swl">${esc(label)}</div>${hint ? `<div class="swh">${esc(hint)}</div>` : ''}</div><button type="button" role="switch" class="sw ${extra}" aria-checked="${on}" aria-label="${esc(label)}" data-act="${act}" data-fk="${key}"><span></span></button></div>`;
+const noteRow = (txt) => `<div class="note"><span>${esc(txt)}</span></div>`;
+function basicsHTML(d) {
+  const tr = d[S.cl] || { name: '', desc: '' }; const hasAr = !!(d.ar && d.ar.name);
+  const dirA = S.cl === 'ar' ? 'rtl' : 'ltr';
+  return `<section class="card sec" id="sec-basics" aria-label="${esc(t('pBasics'))}"><div class="caps">${esc(t('image'))}</div>
+    <div class="imgrow"><span class="th80">${d.img ? `<img alt="" src="${imgUri(d.img)}">` : I.image}</span><div class="imgcol"><div class="imgbtns">
+      ${d.img ? `<button type="button" class="btn" data-act="fake">${esc(t('moreAlt'))}</button><button type="button" class="btn" data-act="fake">${esc(t('replaceImg'))}</button><button type="button" class="btn" data-act="fake">${esc(t('suggestOther'))}</button><button type="button" class="btn danger" data-act="imgRemove">${esc(t('removeImg'))}</button>`
+        : `<button type="button" class="btn" data-act="fake">${esc(t('addImg'))}</button><button type="button" class="btn" data-act="fake">${esc(t('suggestImg'))}</button>`}</div><small>${esc(t('imgHint'))}</small></div></div>
+    ${noteRow(t('saveImmediate'))}
+    <div class="caps" style="margin-top:6px">${esc(t('contentLangs'))}</div>
+    <div class="fieldlbl" style="font-size:13px;font-weight:500">${esc(t('contentLangLbl'))}</div>
+    <div class="lang-tabs" role="group" aria-label="${esc(t('contentLangLbl'))}">
+      <button type="button" class="ltab" data-act="cl" data-v="en" aria-pressed="${S.cl === 'en'}" data-fk="cl-en" lang="en">English<small>${esc(t('langDefault'))}</small></button>
+      <button type="button" class="ltab" data-act="cl" data-v="ar" aria-pressed="${S.cl === 'ar'}" data-fk="cl-ar" lang="ar">العربية<small>${esc(hasAr ? t('langTranslated') : t('langNone'))}</small></button></div>
+    ${noteRow(t('saveHeader'))}
+    <div class="stack"><label class="field"><span class="fl">${esc(t('name'))}</span><input type="text" data-f="name" data-fk="f-name" dir="${dirA}" value="${esc(tr.name)}"></label>
+    <label class="field"><span class="fl">${esc(t('description'))}</span><textarea data-f="desc" data-fk="f-desc" dir="${dirA}">${esc(tr.desc)}</textarea></label></div></section>`;
+}
+function pricingHTML(d) {
+  const hasSizes = d.sizes.length > 0; const dc = d.disc; const sym = 'EGP';
+  const base = baseCsafe(d); const st = discState(d); const eff = discC(base, dc);
+  const stLabel = st ? t('ds' + st) : '';
+  const stCls = { ACTIVE: 'green', SCHEDULED: 'blue', EXPIRED: 'gray', DISABLED: 'gray' }[st] || 'gray';
+  const showPrev = dc.type !== 'NONE' && dc.value;
+  return `<section class="card sec" id="sec-pricing" aria-label="${esc(t('pPricing'))}"><div class="caps">${esc(t('secPricing'))}</div>${noteRow(t('saveHeader'))}
+    ${hasSizes ? `<div class="psub"><span>${esc(t('from'))} ${bd(fmt(base) + ' ' + sym)}</span><button type="button" class="link" data-act="pill" data-k="sizes">${esc(t('editSizes'))}</button></div>`
+      : `<label class="field"><span class="fl">${esc(t('priceLbl', { c: sym }))}</span><input type="text" inputmode="decimal" class="num" data-f="price" data-fk="f-price" value="${esc(d.price)}"></label>`}
+    <hr class="hr">
+    <div class="stack"><label class="field"><span class="fl">${esc(t('discType'))}</span>${selw(`<select data-f="dtype" data-fk="f-dtype"><option value="NONE" ${dc.type === 'NONE' ? 'selected' : ''}>${esc(t('discNone'))}</option><option value="PERCENTAGE" ${dc.type === 'PERCENTAGE' ? 'selected' : ''}>${esc(t('discPct'))}</option><option value="FIXED_AMOUNT" ${dc.type === 'FIXED_AMOUNT' ? 'selected' : ''}>${esc(t('discFixed'))}</option></select>`)}</label>
+    ${dc.type !== 'NONE' ? `<label class="field"><span class="fl">${esc(dc.type === 'PERCENTAGE' ? t('discValPct') : t('discValFix', { c: sym }))}</span><input type="text" inputmode="decimal" class="num" data-f="dval" data-fk="f-dval" value="${esc(dc.value)}"></label>
+      <div class="swbox">${swHTML('sw-disc', dc.on, t('discOn'), t('discOnHint'), 'swDisc')}</div>
+      <div class="grid2 stackm"><label class="field"><span class="fl">${esc(t('startsOn'))}</span><input type="date" data-f="dfrom" data-fk="f-dfrom" value="${esc(dc.from)}"></label><label class="field"><span class="fl">${esc(t('endsOn'))}</span><input type="date" data-f="dto" data-fk="f-dto" value="${esc(dc.to)}"></label></div>
+      <div class="swh" style="margin-top:-6px">${esc(t('datesHint'))}</div>` : ''}</div>
+    ${showPrev ? `<div class="pvbox"><div class="pt"><span>${esc(t('gpTitle'))}</span><span class="badge ${stCls}">${esc(stLabel)}</span></div>
+      <div class="big">${dc.type === 'PERCENTAGE' ? `<span class="pct">-${esc(String(parseFloat(dc.value)))}%</span>` : ''}<b>${bd(fmt(eff) + ' ' + sym)}</b><s>${bd(fmt(base) + ' ' + sym)}</s></div>
+      <p>${esc(t('gpSaves', { a: fmt(base - eff), c: sym }))}</p>${st === 'ACTIVE' ? `<p><b>${esc(t('gpNow', { a: fmt(eff), c: sym }))}</b></p>` : `<p>${esc(t('gpInactive'))}</p>`}<p>${esc(t('gpNote'))}</p></div>` : ''}</section>`;
+}
+function sizesHTML(d) {
+  const lang = S.cl; const langName = lang === 'ar' ? 'العربية' : 'English';
+  const cards = d.sizes.map((s, i) => `<div class="sizecard"><div class="nm2">
+      <label class="field"><span class="fl">${esc(lang === 'ar' ? t('sizeNameIn', { l: langName }) : t('sizeNameDef', { l: langName }))}</span><input type="text" data-f="sizeName:${i}" data-fk="sn-${i}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" value="${esc(lang === 'ar' ? s.ar : s.en)}"></label>
+      <label class="field"><span class="fl">${esc(t('sizePrice', { c: 'EGP' }))}</span><input type="text" class="num" inputmode="decimal" data-f="sizePrice:${i}" data-fk="sp-${i}" value="${esc(s.price)}"></label></div>
+      <div class="tags">${s.def ? `<span class="badge accent">${esc(t('sizeDefTag'))}</span>` : ''}</div>
+      <div class="swbox">${swHTML('sa-' + i, s.active, t('sizeActive'), '', 'sizeAct', 'sm').replace('data-act="sizeAct"', `data-act="sizeAct" data-i="${i}"`)}
+        ${swHTML('sd-' + i, s.def, t('sizeDefault'), t('sizeDefaultHint'), 'sizeDef', 'sm').replace('data-act="sizeDef"', `data-act="sizeDef" data-i="${i}"`)}
+        ${swHTML('sx-' + i, s.disc, t('sizeDisc'), t('sizeDiscHint'), 'sizeDisc', 'sm').replace('data-act="sizeDisc"', `data-act="sizeDisc" data-i="${i}"`)}</div>
+      <div class="acts"><div class="mv"><button type="button" class="ibtn" data-act="sizeUp" data-i="${i}" aria-label="${esc(t('moveUp'))}" ${i === 0 ? 'disabled style="opacity:.4"' : ''}>${I.up}</button><button type="button" class="ibtn" data-act="sizeDown" data-i="${i}" aria-label="${esc(t('moveDown'))}" ${i === d.sizes.length - 1 ? 'disabled style="opacity:.4"' : ''}>${I.down}</button></div>
+      <button type="button" class="btn danger" data-act="sizeDel" data-i="${i}">${esc(t('del'))}</button></div></div>`).join('');
+  return `<section class="card sec" id="sec-sizes" aria-label="${esc(t('pSizes'))}">${noteRow(t('saveImmediate'))}<div class="caps">${esc(t('secSizes'))}</div><p class="intro">${esc(t('sizesIntro'))}</p>
+    ${d.sizes.length ? cards : `<p class="intro">${esc(t('sizeEmpty'))}</p>`}
+    <div class="sizecard newsize"><div class="fieldlbl" style="font-weight:600">${esc(t('newSize'))}</div><div class="nm2"><label class="field"><span class="sr">${esc(t('newSize'))}</span><input type="text" data-f="newSizeName" data-fk="ns-name" placeholder="${esc(t('sizeNamePh'))}" value="${esc(S.sizeNew.name)}"></label><label class="field"><span class="sr">${esc(t('sizePrice', { c: 'EGP' }))}</span><input type="text" class="num" inputmode="decimal" data-f="newSizePrice" data-fk="ns-price" placeholder="0.00" value="${esc(S.sizeNew.price)}"></label></div>
+      <div style="margin-top:12px"><button type="button" class="btn" data-act="sizeAdd">${I.plus}${esc(t('addSize'))}</button></div></div></section>`;
+}
+function visHTML(d) {
+  return `<section class="card sec" id="sec-visibility" aria-label="${esc(t('pVis'))}"><div class="caps">${esc(t('secVis'))}</div>${noteRow(t('saveHeader'))}
+    <div class="stack"><label class="field"><span class="fl">${esc(t('category'))}</span>${selw(`<select data-f="cat" data-fk="f-cat"><option value="">${esc(t('selectCat'))}</option>${CATS.map((c) => `<option value="${c.id}" ${d.cat === c.id ? 'selected' : ''}>${esc(c.en)}</option>`).join('')}</select>`)}</label>
+    <div class="swbox">${swHTML('sw-active', d.status === 'ACTIVE', t('swActive'), t('swActiveH'), 'swActive')}${swHTML('sw-avail', d.avail === 'AVAILABLE', t('swAvail'), t('swAvailH'), 'swAvail')}${swHTML('sw-feat', d.featured, t('swFeat'), t('swFeatH'), 'swFeat')}${swHTML('sw-notes', d.notes, t('swNotes'), t('swNotesH'), 'swNotes')}</div></div></section>`;
+}
+function groupHTML(d, gi) {
+  const gr = d.groups[gi]; const L = S.cl;
+  const nm = (o) => (L === 'ar' ? o.ar : o.en); const helper = L === 'ar' ? gr.arHelper : gr.helper;
+  const req = gr.min >= 1;
+  const btns = (act, i, o, canDel = true) => `<button type="button" class="btn" data-act="fake">${esc(t('edit'))}</button><button type="button" class="btn" data-act="${act}Deact" data-g="${gi}" ${o != null ? `data-o="${o}"` : ''}>${esc((o != null ? gr.opts[o].active : gr.active) ? t('deactivate') : t('activate'))}</button><button type="button" class="btn danger" data-act="${act}Del" data-g="${gi}" ${o != null ? `data-o="${o}"` : ''}>${esc(t('del'))}</button>`;
+  return `<div class="mgroup ${gr.active ? '' : 'off'}"><div class="mgh"><div class="l"><div class="t">${esc(nm(gr))}${gr.preset ? `<span class="badge green">${esc(t('basedOn'))}</span>` : ''}${gr.active ? '' : `<span class="badge gray">${esc(t('inactiveTag'))}</span>`}</div>
+    ${helper ? `<div class="s">${esc(helper)}</div>` : ''}<div class="s">${esc(t('selRange', { k: req ? t('required') : t('optional'), a: gr.min, b: gr.max }))}</div></div>
+    <div class="r">${gr.preset ? `<button type="button" class="btn danger" data-act="grpDel" data-g="${gi}">${esc(t('removeFromProduct'))}</button>` : btns('grp', gi, null)}</div></div>
+    ${gr.opts.map((o, oi) => `<div class="mopt ${o.active ? '' : 'off'}"><div class="on">${esc(nm(o))}<em>${bd('+' + o.price + ' EGP')}</em></div><div class="r">${btns('opt', gi, oi)}</div></div>`).join('')}
+    <button type="button" class="btn addopt" data-act="fakeMod">${esc(t('addOption'))}</button></div>`;
+}
+function scopeHTML(d, title, hint, filter) {
+  const idx = d.groups.map((g, i) => [g, i]).filter(([g]) => filter(g)).map(([, i]) => i);
+  return `<div class="mscope"><h3>${esc(title)}</h3>${hint ? `<div class="sh">${esc(hint)}</div>` : '<div class="sh"></div>'}${idx.length ? idx.map((i) => groupHTML(d, i)).join('') : `<p style="margin:0 0 12px">${esc(t('modNone'))}</p>`}<button type="button" class="btn" data-act="fakeMod">${esc(t('modAdd'))}</button></div>`;
+}
+function addonsHTML(d) {
+  const L = S.cl;
+  const scopes = d.sizes.length
+    ? scopeHTML(d, t('scopeAll'), t('scopeAllH'), (g) => g.size == null) + d.sizes.map((s, i) => scopeHTML(d, t('scopeSize', { s: L === 'ar' ? s.ar : s.en }), t('scopeSizeH'), (g) => g.size === i)).join('')
+    : scopeHTML(d, t('scopeProduct'), '', () => true);
+  return `<section class="card sec" id="sec-addons" aria-label="${esc(t('pAddons'))}">${noteRow(t('saveImmediate'))}<div class="caps">${esc(t('modTitle'))}</div><p class="intro">${esc(t('modIntro'))}</p>${scopes}</section>`;
+}
+function suggHTML() {
+  return `<section class="card sec" id="sec-suggestions" aria-label="${esc(t('pSugg'))}">${noteRow(t('saveOwn'))}<div class="caps">${esc(t('suggTitle'))}</div><p class="intro" style="color:var(--color-foreground)">${esc(t('suggDesc', { n: 6 }))}</p>
+    <div class="alert">${esc(t('suggOff'))}</div><p class="intro">${esc(t('suggEmpty'))}</p>
+    <div class="stack">${selw(`<select aria-label="${esc(t('suggChoose'))}"><option>${esc(t('suggChoose'))}</option></select>`)}<div><button type="button" class="btn primary dis" disabled>${esc(t('suggSave'))}</button></div></div></section>`;
+}
+const sectionsHTML = () => { const d = S.draft; return basicsHTML(d) + pricingHTML(d) + sizesHTML(d) + visHTML(d) + addonsHTML(d) + suggHTML(); };
+
+/* ===================== guest preview ===================== */
+function pvData() {
+  const d = S.draft; const L = S.cl; const tr = d[L] && d[L].name ? d[L] : null; const fallback = !tr; const cur_ = tr || d.en;
+  return { d, L, tr: cur_, fallback };
+}
+function pcHTML(x) {
+  const { d, tr } = x; const so = d.avail !== 'AVAILABLE';
+  const as = activeSizes(d); const dc = d.disc;
+  const line = (name, c, applies) => { const e = discC(c, dc, applies); return `<div class="pl ${name == null ? 'one' : ''}">${name != null ? `<span class="pn1">${esc(name)}</span><span class="ld"></span>` : ''}<span class="pq"><b>${bd(fmt(e) + ' <small>EGP</small>')}</b>${e !== c ? `<s>${bd(fmt(c) + ' EGP')}</s>` : ''}</span></div>`; };
+  const lines = as.length ? as.map((s) => line(x.L === 'ar' ? s.ar : s.en, toC(s.price), s.disc)).join('') : line(null, toC(d.price), true);
+  return `<div class="pc ${so ? 'so' : ''}"><div class="pi ${d.img ? '' : 'noimg'}">${d.img ? `<img alt="" src="${imgUri(d.img)}">` : I.image}${so ? `<span class="bdg so">${esc(gt('gSold'))}</span>` : d.featured ? `<span class="bdg">${esc(gt('gFeatured'))}</span>` : ''}</div>
+    <div class="pb"><h3 class="pn">${esc(tr.name || t('pvPlaceholder'))}</h3>${tr.desc ? `<p class="pd">${esc(tr.desc)}</p>` : ''}${lines}
+    ${so ? `<div class="unav">${esc(gt('gUnavail'))}</div>` : `<span class="add">${I.plus}${esc(gt('gAdd'))}</span>`}</div></div>`;
+}
+function ppHTML(x) {
+  const { d, tr } = x; const as = activeSizes(d); const si = Math.min(S.pvSize, Math.max(0, as.length - 1)); const sel = as[si];
+  const allIdx = d.sizes.indexOf(sel);
+  const base = sel ? toC(sel.price) : toC(d.price); const e = discC(base, d.disc, sel ? sel.disc : true);
+  const badge = d.featured ? `<span class="bdg">★ ${esc(gt('gFeatured'))}</span>` : '';
+  const off = e !== base ? `<span class="off">${esc(d.disc.type === 'PERCENTAGE' ? gt('gOff', { p: parseFloat(d.disc.value) }) : gt('gOffFixed', { p: fmt(toC(d.disc.value)) }))}</span>` : '';
+  const sizeBlock = as.length ? `<div class="og"><div class="oh"><b>${esc(gt('gSize'))}</b><span class="req">${esc(gt('gReq'))}</span></div><div class="sh2">${esc(gt('gChoose1'))}</div>${as.map((s, i) => `<label class="opt ${i === si ? 'sel' : ''}"><input type="radio" name="pvsz" data-act="pvSize" data-i="${i}" ${i === si ? 'checked' : ''}><span class="nm3">${esc(x.L === 'ar' ? s.ar : s.en)}</span><span class="pr3">${fmt(discC(toC(s.price), d.disc, s.disc))} EGP${discC(toC(s.price), d.disc, s.disc) !== toC(s.price) ? `<s>${fmt(toC(s.price))} EGP</s>` : ''}</span></label>`).join('')}</div>` : '';
+  const groups = d.groups.filter((g) => g.active && (g.size == null || g.size === allIdx)).map((g) => {
+    const multi = g.max > 1; const nm = (o) => (x.L === 'ar' ? o.ar : o.en);
+    return `<div class="og"><div class="oh"><b>${esc(nm(g))}</b><span class="req">${esc(g.min >= 1 ? gt('gReq') : gt('gOpt'))}</span></div><div class="sh2">${esc(multi ? gt('gUpTo', { n: g.max }) : gt('gChoose1'))}</div>
+      ${g.opts.filter((o) => o.active).map((o, oi) => `<label class="opt"><input type="${multi ? 'checkbox' : 'radio'}" name="pvg${esc(g.en)}"><span class="nm3">${esc(nm(o))}</span><span class="pr3">${toC(o.price) ? '+' + o.price + ' EGP' : ''}</span></label>`).join('')}</div>`;
+  }).join('');
+  return `<div class="pp"><div class="hero">${d.img ? `<img alt="" src="${imgUri(d.img)}">` : ''}${badge}<div class="hi"><h3>${esc(tr.name || t('pvPlaceholder'))}</h3><div class="hp"><b>${fmt(e)} EGP</b>${e !== base ? `<s>${fmt(base)} EGP</s>` : ''}${off}</div></div></div>
+    ${tr.desc ? `<div class="pdesc">${esc(tr.desc)}</div>` : ''}${sizeBlock}${groups}<div class="bar"><span class="q"><span>+</span><span>1</span><span>−</span></span><button type="button" class="go" tabindex="-1">+ ${fmt(e)} EGP</button></div></div>`;
+}
+function previewHTML() {
+  const x = pvData(); const d = x.d; const nG = d.groups.filter((g) => g.active).length;
+  const langName = S.cl === 'ar' ? 'العربية' : 'English';
+  const seg = (grp, items) => `<div class="seg" role="group" aria-label="${esc(grp)}">${items.join('')}</div>`;
+  const sb = (act, v, label, on, extra = '') => `<button type="button" class="segb" data-act="${act}" data-v="${v}" aria-pressed="${on}" data-fk="${act}-${v}">${esc(label)}${extra}</button>`;
+  const notes = S.view === 'page' ? `<p>${esc(t('pvScopePage'))}</p>` : `${d.sizes.length ? `<p>${esc(t('pvSizesNote'))}</p>` : ''}<p>${esc(t('pvLang', { l: langName }))}</p>${x.fallback ? `<p>${esc(t('pvFallback'))}</p>` : ''}${d.status !== 'ACTIVE' ? `<p>${esc(t('pvInactive'))}</p>` : ''}${discState(d) ? `<p>${esc(t('pvDiscNote'))}</p>` : ''}<p>${esc(t('pvScope'))}</p>`;
+  return `<aside class="card pv" aria-label="${esc(t('pvTitle'))}" dir="${rtl() ? 'rtl' : 'ltr'}"><div class="pvh"><h2>${esc(t('pvTitle'))}</h2>${seg(t('pvTitle'), [sb('view', 'card', t('pvCard'), S.view === 'card'), sb('view', 'page', t('pvPage'), S.view === 'page', nG ? `<span class="cnt">${nG}</span>` : '')])}</div>
+    <div class="pvctl">${S.view === 'card' ? seg(t('pvPhone'), [sb('phone', 'phone', t('pvPhone'), S.phone === 'phone'), sb('phone', 'wide', t('pvWide'), S.phone === 'wide')]) : ''}${seg(t('pvLight'), [sb('theme', 'light', t('pvLight'), S.theme === 'light'), sb('theme', 'dark', t('pvDark'), S.theme === 'dark')])}</div>
+    <div class="pvstage ${S.theme} ${S.phone}" dir="${S.cl === 'ar' ? 'rtl' : 'ltr'}" lang="${S.cl}">${S.view === 'page' ? ppHTML(x) : pcHTML(x)}</div><div class="pvnotes">${notes}</div></aside>`;
+}
+function updatePreview() { keepFocus(() => { $$('.pvmount').forEach((m) => { m.innerHTML = previewHTML(); }); }); }
+function keepFocus(fn) {
+  const a = document.activeElement; const k = a && a.dataset ? a.dataset.fk : null; fn();
+  if (k) { const n = frame.querySelector(`[data-fk="${CSS.escape(k)}"]`); if (n) n.focus({ preventScroll: true }); }
+}
+
+/* ===================== navigator (B overlay, B pinned, C column) ===================== */
+function navItems() {
+  const q = S.nav.q.trim().toLowerCase();
+  return ordered(PRODUCTS.filter((p) => (S.nav.cat === 'all' || p.cat === S.nav.cat) && (!q || p.en.name.toLowerCase().includes(q))));
+}
+function navRowHTML(p, first) {
+  const pi = priceInfo(p); const so = p.avail !== 'AVAILABLE'; const off = p.status !== 'ACTIVE';
+  const st = off ? `<span class="badge gray">${esc(t('navHidden'))}</span>` : '';
+  const av = so ? `<span class="badge red">${esc(t('navSold'))}</span>` : `<span class="st ok">✓ ${esc(t('navAvail'))}</span>`;
+  const cur_ = p.id === S.p && S.screen === 'editor';
+  const from = p.sizes.length > 1 ? `<small>${esc(t('navFrom'))}</small>` : '';
+  return `<li><button type="button" class="nrow" data-act="pick" data-id="${p.id}" aria-current="${cur_}" tabindex="${cur_ || (first && !navItems().some((x) => x.id === S.p)) ? 0 : -1}">${thumb(p)}<span class="nt"><span class="nn">${esc(pname(p))}</span><span class="nm2">${st}${av}</span></span><span class="px">${from}${bd(fmt(pi.e) + ' EGP')}</span></button></li>`;
+}
+function navRowsHTML() { const it = navItems(); return it.length ? it.map((p, i) => navRowHTML(p, i === 0)).join('') : `<li><div class="empty">${esc(t('noMatch'))}</div></li>`; }
+function refreshNavRows() { $$('.nav-list').forEach((ul) => { ul.innerHTML = navRowsHTML(); }); $$('.navcount').forEach((el) => { el.textContent = t('navCount', { n: navItems().length }); }); }
+function navInner(kind) {
+  const chips = [['all', t('navAll')], ...CATS.map((c) => [c.id, c.en])];
+  const cat = kind === 'panel'
+    ? `<div class="chips" role="group" aria-label="${esc(t('navCatSel'))}">${chips.map(([id, l]) => `<button type="button" class="chip" data-act="navCat" data-v="${id}" aria-pressed="${S.nav.cat === id}">${esc(l)}</button>`).join('')}</div>`
+    : selw(`<select data-f="navcatsel" aria-label="${esc(t('navCatSel'))}">${chips.map(([id, l]) => `<option value="${id}" ${S.nav.cat === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`);
+  const ctl = kind === 'panel'
+    ? `${canPin() ? `<button type="button" class="btn" data-act="navPin" aria-label="${esc(t('navPin'))}">${I.pin}${esc(t('navPin'))}</button>` : ''}<button type="button" class="ibtn" data-act="navClose" aria-label="${esc(t('navClose'))}">${I.close}</button>`
+    : (S.a === 'B' ? `<button type="button" class="btn" data-act="navUnpin" aria-label="${esc(t('navUnpin'))}">${I.pin}${esc(t('navUnpin'))}</button>` : '');
+  return `<div class="nav-h"><h2 id="navh-${kind}">${esc(t('navProducts'))}</h2><div class="r">${ctl}</div></div>
+   <div class="nav-s"><label><span class="sr">${esc(t('navSearch'))}</span>${I.search}<input type="search" data-f="navq" data-fk="navq-${kind}" value="${esc(S.nav.q)}" placeholder="${esc(t('search'))}" aria-label="${esc(t('navSearch'))}"></label></div>
+   <div class="nav-c">${cat}</div><ul class="nav-list" id="${kind === 'panel' ? 'navlistp' : 'navlist'}" aria-label="${esc(t('navProducts'))}">${navRowsHTML()}</ul><div class="nav-foot navcount">${esc(t('navCount', { n: navItems().length }))}</div>`;
+}
+const navPanelHTML = () => `<div class="card navpanel" id="navpanel" role="dialog" aria-labelledby="navh-panel" aria-modal="false" data-m="navpanel">${navInner('panel')}</div>`;
+const navColHTML = () => `<nav class="card navcol" id="navcol" data-m="list" aria-label="${esc(t('navProducts'))}">${navInner('col')}</nav>`;
+function updateNavH() {
+  const col = $('#navcol'); if (!col) return; const main = $('#main'); const split = col.parentElement;
+  const top = Math.max(8, split.offsetTop + (split.offsetParent ? 0 : 0) - main.scrollTop + 0); // split.offsetTop relative to .page
+  const off = (split.getBoundingClientRect().top - main.getBoundingClientRect().top) / S.scale + main.scrollTop;
+  const t0 = Math.max(8, off - main.scrollTop);
+  col.style.height = `${H() - t0 - 8}px`;
+}
+
+/* ===================== editor region / page ===================== */
+function editorRegionHTML() {
+  const pm = previewMode();
+  const prev = pm === 'collapsed' ? '' : `<div class="pvwrap pvmount" data-m="preview">${previewHTML()}</div>`;
+  return `${hdrHTML()}<div class="egrid ${pm === 'docked' ? 'dock' : ''}"><div class="ecol" id="ecol" data-m="editor">${sectionsHTML()}</div>${prev}</div>
+    <div class="savebar"><button type="button" class="btn primary" data-act="save">${esc(t('save'))}</button></div>`;
+}
+function pageHTML() {
+  if (S.screen === 'list') return listScreenHTML();
+  if (isSplit()) return `<div class="split" style="--listw:${S.listW}px">${navColHTML()}<div id="ereg" style="min-width:0">${editorRegionHTML()}</div></div>`;
+  return `<div id="ereg">${editorRegionHTML()}</div>`;
+}
+function rerenderCol() { // structural change inside the editor column only
+  const main = $('#main'); const st = main.scrollTop;
+  keepFocus(() => { const c = $('#ecol'); if (c) c.innerHTML = sectionsHTML(); });
+  main.scrollTop = st; updatePreview(); scheduleMeasure();
+}
+function swap() { // product changed inside the persistent editor page
+  $('#ereg').innerHTML = editorRegionHTML(); $('#main').scrollTop = 0; updateDirtyUI();
+  $$('.nrow').forEach((b) => b.setAttribute('aria-current', String(b.dataset.id === S.p)));
+  const c = $('#navcol'); if (c) { updateNavH(); }
+  afterRender();
+}
+function renderOverlay() {
+  const ov = $('#overlay'); let h = '';
+  if (S.prevOpen) h += `<div class="scrim" data-act="pvClose"></div><div class="slide" role="dialog" aria-modal="true" aria-label="${esc(t('pvTitle'))}"><div class="sh"><span>${esc(t('pvTitle'))}</span><button type="button" class="ibtn" data-act="pvClose" aria-label="${esc(t('pvClose'))}" data-fk="pvCloseBtn">${I.close}</button></div><div class="sb"><div class="pvmount">${previewHTML()}</div></div></div>`;
+  if (S.guard) h += `<div class="scrim"></div><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="gt" aria-describedby="gb"><h2 id="gt">${esc(t('guardTitle'))}</h2><p id="gb">${esc(t('guardBody'))}</p><div class="bt"><button type="button" class="btn primary lg" data-act="gSave">${esc(t('guardSave'))}</button><button type="button" class="btn outline lg" data-act="gDiscard" style="color:var(--color-destructive)">${esc(t('guardDiscard'))}</button><button type="button" class="btn lg" data-act="gStay" data-fk="gStay">${esc(t('guardStay'))}</button></div></div>`;
+  ov.innerHTML = h;
+}
+function applyViewport() {
+  const W = S.w, Hh = H();
+  frame.style.width = W + 'px'; frame.style.height = Hh + 'px'; frame.style.setProperty('--vh', Hh + 'px');
+  frame.classList.toggle('lg', lg()); frame.classList.toggle('xl', xl()); frame.classList.toggle('md', md());
+  frame.dir = rtl() ? 'rtl' : 'ltr'; frame.lang = S.l;
+  const area = $('#stage'); const pad = S.chrome ? 24 : 0;
+  const aw = area.clientWidth - pad, ah = area.clientHeight - pad;
+  S.scale = S.fit ? Math.min(1, aw / W, ah / Hh) : 1;
+  frame.style.transform = `scale(${S.scale})`;
+  const box = $('#fbox'); box.style.width = W * S.scale + 'px'; box.style.height = Hh * S.scale + 'px';
+}
+function render(o = {}) {
+  applyViewport();
+  $('#sidebar').innerHTML = sidebarHTML(); $('#mhdr').innerHTML = mhdrHTML(); $('#topbar').innerHTML = topbarHTML(); $('#bnav').innerHTML = bnavHTML();
+  const main = $('#main'); const st = o.resetScroll ? 0 : main.scrollTop;
+  $('#pagein').innerHTML = pageHTML(); main.scrollTop = st;
+  const nl = $('#navlist'); if (nl) nl.scrollTop = S.navScroll;
+  renderOverlay(); updateDirtyUI(); updateNavH(); afterRender();
+  if (o.focus) { const n = typeof o.focus === 'string' ? $(o.focus) : null; if (n) n.focus({ preventScroll: true }); }
+}
+function afterRender() { syncChrome(); writeHash(); updateStats(); scheduleMeasure(); }
+
+/* ===================== navigation requests ===================== */
+function req(a, opener) {
+  const leaving = S.screen === 'editor' && (a.t === 'list' || a.id !== S.p);
+  if (S.dirty && leaving) { S.guard = { a, opener: opener || document.activeElement }; renderOverlay(); const b = $('[data-fk=gStay]'); if (b) b.focus(); return; }
+  run(a, opener);
+}
+function run(a, opener) {
+  if (a.t === 'list') { const left = S.p; S.screen = 'list'; S.pages++; S.navOpen = false; S.prevOpen = false; S.dirty = false; S.draft = null; S.guard = null; render({ resetScroll: true }); const r = $(`.prow[data-id="${left}"] .nm`); if (r) r.focus({ preventScroll: true }); return; }
+  const was = S.screen === 'editor';
+  if (was && a.id === S.p) { S.navOpen = false; render(); return; }
+  if (!was) { S.pages++; S.nav.cat = S.list.cat; S.nav.q = ''; S.navScroll = 0; }
+  S.switches++; S.p = a.id; S.screen = 'editor'; S.guard = null; const wasOpen = S.navOpen; S.navOpen = false; S.prevOpen = false; loadDraft();
+  if (was && $('#ereg')) { swap(); renderOverlay(); }
+  else render({ resetScroll: true });
+  const tt = $('#ttl');
+  if (wasOpen) { const b = $('[data-act=navToggle]'); if (b) b.focus(); }
+  else if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
+  else if (opener && opener.dataset && opener.dataset.act) { const b = $(`[data-act="${opener.dataset.act}"]`); if (b && !b.disabled) b.focus({ preventScroll: true }); else if (tt) tt.focus({ preventScroll: true }); }
+  else if (tt) tt.focus({ preventScroll: true });
+}
+function openNav() {
+  S.navOpen = true; S.nav.q = S.nav.q; const h = $('#hdr'); keepFocus(() => { h.outerHTML = hdrHTML(); }); updateDirtyUI();
+  const nl = $('#navlistp'); if (nl) { const cur0 = $('.nrow[aria-current=true]', nl); if (cur0) cur0.scrollIntoView({ block: 'nearest' }); }
+  const q = $('#navpanel input[type=search]'); if (q) q.focus({ preventScroll: true }); afterRender();
+}
+function closeNav(returnFocus) {
+  if (!S.navOpen) return; S.navOpen = false; const h = $('#hdr'); h.outerHTML = hdrHTML(); updateDirtyUI();
+  if (returnFocus) { const b = $('[data-act=navToggle]'); if (b) b.focus({ preventScroll: true }); } afterRender();
+}
+
+/* ===================== events ===================== */
+frame.addEventListener('click', () => { S.clicks++; updateStats(); }, true);
+frame.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (S.navOpen && !e.target.closest('.navpanel') && !(el && el.dataset.act === 'navToggle')) closeNav(false);
+  if (!el) {
+    const row = e.target.closest('.prow');
+    if (row && !e.target.closest('button,[role=switch],input,select,a')) req({ t: 'open', id: row.dataset.id }, row.querySelector('.nm'));
+    return;
+  }
+  const fn = ACT[el.dataset.act]; if (fn) fn(el, e);
+});
+const ACT = {
+  fake() { toast(t('fake')); }, fakeMod() { toast(t('toastModAdd')); },
+  toList() { if (S.screen === 'editor') req({ t: 'list' }); },
+  'ui-lang'(el) { S.l = el.dataset.v; render(); },
+  listCat(el) { S.list.cat = el.dataset.v; render(); const c = $(`.crow[data-v="${S.list.cat}"]`); if (c) c.focus({ preventScroll: true }); },
+  rowOpen(el) { req({ t: 'open', id: el.dataset.id }, el); },
+  togAvail(el) { const p = byId(el.dataset.id); p.avail = p.avail === 'AVAILABLE' ? 'SOLD_OUT' : 'AVAILABLE'; keepFocus(() => { $('#prows').innerHTML = listBodyHTML(); }); refreshNavRows(); },
+  back() { req({ t: 'list' }, $('[data-act=back]')); },
+  pick(el) { req({ t: 'open', id: el.dataset.id }, el); },
+  navPrev() { const p = navPos(); if (p.prev) req({ t: 'open', id: p.prev.id }, $('[data-act=navPrev]')); },
+  navNext() { const p = navPos(); if (p.next) req({ t: 'open', id: p.next.id }, $('[data-act=navNext]')); },
+  navToggle() { S.navOpen ? closeNav(true) : openNav(); }, navClose() { closeNav(true); },
+  navPin() { S.pinned = true; S.navOpen = false; render(); const r = $('#navcol .nrow[aria-current=true]'); if (r) r.focus({ preventScroll: true }); },
+  navUnpin() { S.pinned = false; render(); const b = $('[data-act=navToggle]'); if (b) b.focus({ preventScroll: true }); },
+  navCat(el) { S.nav.cat = el.dataset.v; keepFocus(() => { $$('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.v === S.nav.cat))); }); refreshNavRows(); const nl = $('#navlistp'); if (nl) nl.scrollTop = 0; },
+  pvOpen() { S.prevOpen = true; renderOverlay(); const b = $('[data-fk=pvCloseBtn]'); if (b) b.focus(); afterRender(); },
+  pvClose() { S.prevOpen = false; renderOverlay(); const b = $('[data-fk=pvOpen]'); if (b) b.focus(); afterRender(); },
+  pill(el) {
+    const sec = $('#sec-' + el.dataset.k); if (!sec) return; const main = $('#main'); const hdr = $('#hdr');
+    const off = lg() && hdr ? hdr.offsetHeight + 8 + 12 : 12;
+    const y = (sec.getBoundingClientRect().top - main.getBoundingClientRect().top) / S.scale + main.scrollTop - off; main.scrollTop = y; scheduleMeasure();
+  },
+  cl(el) { S.cl = el.dataset.v; rerenderCol(); },
+  save() { saveDraft(); },
+  view(el) { S.view = el.dataset.v; updatePreview(); writeHash(); }, phone(el) { S.phone = el.dataset.v; updatePreview(); }, theme(el) { S.theme = el.dataset.v; updatePreview(); },
+  pvSize(el) { S.pvSize = +el.dataset.i; updatePreview(); },
+  gSave() { const g = S.guard; saveDraft(); S.guard = null; run(g.a, g.opener); },
+  gDiscard() { const g = S.guard; S.dirty = false; S.guard = null; run(g.a, g.opener); },
+  gStay() { const g = S.guard; S.guard = null; renderOverlay(); if (g.opener && document.contains(g.opener)) g.opener.focus(); },
+  imgRemove() { S.draft.img = null; markDirty(); rerenderCol(); },
+  swActive(el) { S.draft.status = S.draft.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'; tog(el, S.draft.status === 'ACTIVE'); },
+  swAvail(el) { S.draft.avail = S.draft.avail === 'AVAILABLE' ? 'SOLD_OUT' : 'AVAILABLE'; tog(el, S.draft.avail === 'AVAILABLE'); },
+  swFeat(el) { S.draft.featured = !S.draft.featured; tog(el, S.draft.featured); },
+  swNotes(el) { S.draft.notes = !S.draft.notes; tog(el, S.draft.notes); },
+  swDisc(el) { S.draft.disc.on = !S.draft.disc.on; markDirty(); rerenderCol(); },
+  sizeAct(el) { const s = S.draft.sizes[+el.dataset.i]; s.active = !s.active; if (!s.active) s.def = false; markDirty(); rerenderCol(); },
+  sizeDef(el) { const i = +el.dataset.i; const on = !S.draft.sizes[i].def; S.draft.sizes.forEach((s) => { s.def = false; }); if (on) { S.draft.sizes[i].def = true; S.draft.sizes[i].active = true; } markDirty(); rerenderCol(); },
+  sizeDisc(el) { const s = S.draft.sizes[+el.dataset.i]; s.disc = !s.disc; markDirty(); rerenderCol(); },
+  sizeUp(el) { swapSize(+el.dataset.i, -1); }, sizeDown(el) { swapSize(+el.dataset.i, 1); },
+  sizeDel(el) { const i = +el.dataset.i; S.draft.sizes.splice(i, 1); S.draft.groups = S.draft.groups.filter((g) => g.size !== i).map((g) => (g.size != null && g.size > i ? { ...g, size: g.size - 1 } : g)); markDirty(); rerenderCol(); },
+  sizeAdd() { const n = S.sizeNew; if (!n.name.trim()) { toast(S.l === 'ar' ? 'اكتب اسم الحجم.' : 'Enter a size name.'); return; } S.draft.sizes.push({ en: n.name.trim(), ar: '', price: n.price.trim() || '0.00', def: S.draft.sizes.length === 0, active: true, disc: true }); S.sizeNew = { name: '', price: '' }; markDirty(); rerenderCol(); },
+  grpDeact(el) { const gi = +el.dataset.g; modApply((d) => { d.groups[gi].active = !d.groups[gi].active; }); rerenderCol(); },
+  grpDel(el) { const gi = +el.dataset.g; modApply((d) => { d.groups.splice(gi, 1); }); rerenderCol(); },
+  optDeact(el) { const gi = +el.dataset.g, oi = +el.dataset.o; modApply((d) => { d.groups[gi].opts[oi].active = !d.groups[gi].opts[oi].active; }); rerenderCol(); },
+  optDel(el) { const gi = +el.dataset.g, oi = +el.dataset.o; modApply((d) => { d.groups[gi].opts.splice(oi, 1); }); rerenderCol(); },
+};
+function tog(el, on) { el.setAttribute('aria-checked', String(on)); markDirty(); }
+function swapSize(i, dir) {
+  const a = S.draft.sizes; const j = i + dir; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]];
+  S.draft.groups.forEach((g) => { if (g.size === i) g.size = j; else if (g.size === j) g.size = i; });
+  markDirty(); rerenderCol();
+}
+function onField(e) {
+  const el = e.target; const f = el.dataset && el.dataset.f; if (!f) return; const v = el.value; const d = S.draft;
+  const [k, idx] = f.split(':');
+  switch (k) {
+    case 'name': case 'desc': { if (!d[S.cl]) d[S.cl] = { name: '', desc: '' }; d[S.cl][k] = v; markDirty(); if (k === 'name' && S.cl === 'ar') $$('.ltab[data-v=ar] small').forEach((s) => { s.textContent = v ? t('langTranslated') : t('langNone'); }); break; }
+    case 'price': d.price = v; markDirty(); break;
+    case 'dtype': if (e.type === 'change') { d.disc.type = v; if (v !== 'NONE' && !d.disc.value) d.disc.value = v === 'PERCENTAGE' ? '10.00' : '10.00'; if (v !== 'NONE') d.disc.on = true; markDirty(); rerenderCol(); } break;
+    case 'dval': d.disc.value = v; markDirty(); refreshPricingBox(); break;
+    case 'dfrom': d.disc.from = v; markDirty(); refreshPricingBox(); break;
+    case 'dto': d.disc.to = v; markDirty(); refreshPricingBox(); break;
+    case 'cat': d.cat = v; markDirty(); break;
+    case 'sizeName': d.sizes[+idx][S.cl === 'ar' ? 'ar' : 'en'] = v; markDirty(); break;
+    case 'sizePrice': d.sizes[+idx].price = v; markDirty(); if (d.sizes.length) { const ps = $('#sec-pricing .psub span'); if (ps) ps.textContent = `${t('from')} ${fmt(baseCsafe(d))} EGP`; } break;
+    case 'newSizeName': S.sizeNew.name = v; break;
+    case 'newSizePrice': S.sizeNew.price = v; break;
+    case 'navq': S.nav.q = v; refreshNavRows(); $$('[data-f=navq]').forEach((i) => { if (i !== el) i.value = v; }); break;
+    case 'navcatsel': if (e.type === 'change') { S.nav.cat = v; refreshNavRows(); } break;
+    case 'lq': S.list.q = v; refreshListRows(); break;
+    case 'lst': if (e.type === 'change') { S.list.st = v; refreshListRows(); } break;
+    case 'lav': if (e.type === 'change') { S.list.av = v; refreshListRows(); } break;
+  }
+}
+function refreshPricingBox() { const sec = $('#sec-pricing'); if (!sec) return; keepFocus(() => { const tmp = document.createElement('div'); tmp.innerHTML = pricingHTML(S.draft); const old = $('.pvbox', sec); const nw = $('.pvbox', tmp); if (old && nw) old.replaceWith(nw); else if (!old && nw) sec.appendChild(nw); else if (old && !nw) old.remove(); }); }
+frame.addEventListener('input', onField); frame.addEventListener('change', onField);
+
+/* keyboard: navigator arrows, Escape, focus traps */
+function focusables(c) { return $$('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])', c).filter((x) => x.offsetParent !== null && x.tabIndex >= 0); }
+frame.addEventListener('keydown', (e) => {
+  const rowsOf = (c) => $$('.nrow', c);
+  const nav = e.target.closest && e.target.closest('.navpanel,.navcol');
+  if (nav && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) && !(e.target.tagName === 'SELECT')) {
+    const rows = rowsOf(nav); if (!rows.length) return; const i = rows.indexOf(e.target); let n;
+    if (i < 0) { if (e.key === 'ArrowDown') n = rows[0]; else return; }
+    else n = e.key === 'ArrowDown' ? rows[Math.min(i + 1, rows.length - 1)] : e.key === 'ArrowUp' ? (i === 0 ? $('input[type=search]', nav) : rows[i - 1]) : e.key === 'Home' ? rows[0] : rows[rows.length - 1];
+    if (n) { e.preventDefault(); n.focus({ preventScroll: false }); }
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (S.guard) { e.preventDefault(); ACT.gStay(); } else if (S.prevOpen) { e.preventDefault(); ACT.pvClose(); } else if (S.navOpen) { e.preventDefault(); closeNav(true); }
+    return;
+  }
+  if (e.key === 'Tab') {
+    const c = S.guard ? $('.dlg') : S.prevOpen ? $('.slide') : (S.navOpen ? $('.navpanel') : null);
+    if (!c) return; const f = focusables(c); if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (!c.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
+frame.addEventListener('scroll', (e) => { const tg = e.target; if (tg.id === 'navlist') S.navScroll = tg.scrollTop; if (tg.id === 'main') { updateNavH(); scheduleMeasure(); } }, true);
+
+/* ===================== measurements ===================== */
+let mraf = 0;
+function scheduleMeasure() { cancelAnimationFrame(mraf); mraf = requestAnimationFrame(drawMeasure); }
+const wOf = (sel) => { const el = $(sel, frame); if (!el) return null; const r = el.getBoundingClientRect(); return r.width ? Math.round(r.width / S.scale) : null; };
+function modeNote() {
+  if (!lg()) return 'Below 1024: focused editor page with sticky Save above the bottom nav. Identical in A / B / C (no navigator, no split).';
+  if (S.screen === 'list') return S.a === 'C' && S.w >= 1365 ? 'List page (same as A/B). Opening a product enters the persistent split.' : 'List page (same in A / B / C).';
+  if (S.a === 'A') return xl() ? 'Focused editor (current): editor + 380px preview.' : 'Focused editor (current): single column, preview stacked below.';
+  if (S.a === 'B') return isSplit() ? 'Navigator PINNED (content ≥ 1500): docked, pushes the editor.' : S.navOpen ? 'Navigator OVERLAYS the editor: editor width unchanged.' : 'Navigator closed (overlay on demand): editor width = focused editor.';
+  if (S.w < 1365) return 'C falls back to focused editor (viewport < 1365).';
+  const pm = previewMode();
+  return pm === 'docked' ? (S.forceDock ? 'C split, preview force-docked (squeeze demo).' : 'C split, preview docked (editor stays ≥ 640).') : 'C split, preview collapsed to a slide-over (docking would leave < 640).';
+}
+function measureData() {
+  const r = { approach: S.a, viewport: S.w, screen: S.screen, lang: S.l, scale: +S.scale.toFixed(3), sidebar: lg() ? wOf('[data-m=sidebar]') : 0, content: wOf('[data-m=content]'), list: wOf('[data-m=list]'), editor: wOf('[data-m=editor]'), preview: wOf('[data-m=preview]'), navigatorOverlay: S.navOpen ? wOf('.navpanel') : null };
+  r.previewMode = S.screen !== 'editor' ? null : (previewMode() === 'collapsed' ? 'slide-over' : previewMode());
+  r.split = isSplit(); r.note = modeNote();
+  r.flag = (r.editor == null || !lg()) ? null : r.editor < 560 ? 'red' : r.editor < 640 ? 'amber' : 'ok';
+  return r;
+}
+function drawMeasure() {
+  const L = $('#mlayer'); if (!S.measure) { L.innerHTML = ''; return; }
+  const fr = frame.getBoundingClientRect(); const k = S.scale; const W = S.w, Hh = H();
+  const m = measureData();
+  const defs = [['sidebar', '[data-m=sidebar]', '#7c3aed', 'Sidebar', 0], ['content', '[data-m=content]', '#0ea5e9', 'Content', 0], ['list', '[data-m=list]', '#d946ef', 'List column', 1], ['editor', '[data-m=editor]', m.flag === 'red' ? '#ef4444' : m.flag === 'amber' ? '#f59e0b' : '#16a34a', 'Editor', 1], ['preview', '[data-m=preview]', '#0d9488', 'Preview', 1], ['navpanel', '[data-m=navpanel]', '#f97316', 'Navigator (overlay)', 1]];
+  let h = '';
+  for (const [key, sel, col, label, row] of defs) {
+    if (key === 'sidebar' && !lg()) continue; const el = $(sel, frame); if (!el) continue; const r = el.getBoundingClientRect(); if (!r.width) continue;
+    let x = (r.left - fr.left) / k, y = (r.top - fr.top) / k, w = r.width / k, hh = r.height / k;
+    const x2 = Math.min(W, x + w), y2 = Math.min(Hh, y + hh); x = Math.max(0, x); const y0 = Math.max(0, y); w = x2 - x; hh = y2 - y0; if (w <= 0 || hh <= 0) continue;
+    const px = Math.round(r.width / k); let txt = `${label} ${px}px`;
+    if (key === 'editor' && m.flag === 'red') txt += ' — too narrow for the form (<560)'; else if (key === 'editor' && m.flag === 'amber') txt += ' — tight (<640)';
+    h += `<div class="mbox" style="left:${x}px;top:${y0}px;width:${w}px;height:${hh}px;border-color:${col}"></div><div class="mtag" style="left:${x + 4}px;top:${y0 + hh - 28 - row * 24}px;background:${col}">${esc(txt)}</div>`;
+  }
+  h += `<div class="mbadge"><b>${S.a}</b> @ ${S.w}×${Hh} · ${S.screen} · scale ${(S.scale * 100).toFixed(0)}% · sidebar ${m.sidebar ?? '-'} · content ${m.content ?? '-'} · list ${m.list ?? '-'} · editor <b class="${m.flag === 'ok' ? 'green' : m.flag || ''}">${m.editor ?? '-'}</b> · preview ${m.preview ?? (m.previewMode === 'slide-over' ? 'slide-over' : '-')}<br>${esc(m.note)}${m.flag === 'red' ? ' <b class="red">Editor column too narrow for the form.</b>' : m.flag === 'amber' ? ' <b class="amber">Editor column tight.</b>' : ''}</div>`;
+  L.innerHTML = h;
+}
+
+/* ===================== review chrome ===================== */
+function syncChrome() {
+  document.body.classList.toggle('nochrome', !S.chrome);
+  $$('#chrome [data-c=a]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === S.a)));
+  $$('#chrome [data-c=w]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.v === S.w)));
+  $$('#chrome [data-c=l]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === S.l)));
+  $('#cprod').value = S.screen === 'editor' ? S.p : 'list';
+  $('#cmeas').setAttribute('aria-pressed', String(S.measure)); $('#cfit').setAttribute('aria-pressed', String(S.fit)); $('#cfit').textContent = S.fit ? 'Fit to window' : '100% (scroll)';
+  $('#coptions').style.display = S.a === 'C' ? 'flex' : 'none'; $('#cfd').checked = S.forceDock; $('#clw').value = String(S.listW);
+  $('#cscale').textContent = `Stage ${S.w}×${H()} · scale ${(S.scale * 100).toFixed(0)}%${S.scale < 1 ? ' (browser window smaller than the stage; layout is computed at the true ' + S.w + 'px)' : ''}`;
+}
+function updateStats() { $('#sclk').textContent = S.clicks; $('#spg').textContent = S.pages; $('#ssw').textContent = S.switches; }
+const chromeEl = $("#chrome");
+chromeEl.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.c === 'a') { S.a = b.dataset.v; S.navOpen = false; S.prevOpen = false; render(); }
+  else if (b.dataset.c === 'w') { S.w = +b.dataset.v; S.navOpen = false; render(); }
+  else if (b.dataset.c === 'l') { S.l = b.dataset.v; render(); }
+  else if (b.id === 'cmeas') { S.measure = !S.measure; syncChrome(); writeHash(); drawMeasure(); }
+  else if (b.id === 'cfit') { S.fit = !S.fit; render(); }
+  else if (b.id === 'chide') { S.chrome = false; render(); }
+  else if (b.id === 'creset') { S.clicks = S.pages = S.switches = 0; S.list = { cat: 'burgers', q: '', st: 'all', av: 'all' }; S.nav = { q: '', cat: 'burgers' }; S.navScroll = 0; S.screen = 'list'; S.dirty = false; S.draft = null; S.navOpen = false; S.prevOpen = false; S.guard = null; render({ resetScroll: true }); }
+});
+$('#cprod').addEventListener('change', (e) => { const v = e.target.value; S.dirty = false; S.guard = null; S.navOpen = false; S.prevOpen = false; if (v === 'list') { S.screen = 'list'; S.draft = null; } else { S.p = v; S.screen = 'editor'; S.nav.cat = byId(v).cat; loadDraft(); } render({ resetScroll: true }); });
+$('#cfd').addEventListener('change', (e) => { S.forceDock = e.target.checked; render(); });
+$('#clw').addEventListener('change', (e) => { S.listW = +e.target.value; render(); });
+$('#restore').addEventListener('click', () => { S.chrome = true; render(); });
+document.addEventListener('keydown', (e) => { if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { S.chrome = !S.chrome; render(); } });
+window.addEventListener('resize', () => render());
+window.addEventListener('hashchange', () => { readHash(); render({ resetScroll: true }); });
+window.addEventListener('beforeunload', () => {});
+
+/* test hooks (used by the screenshot script) */
+window.PROTO = { S, measure: measureData, render, req, run, ACT, byId };
+
+readHash();
+render({ resetScroll: true });
+
+</script>
+</body>
+</html>
