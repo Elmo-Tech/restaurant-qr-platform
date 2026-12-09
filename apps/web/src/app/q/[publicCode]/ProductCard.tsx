@@ -38,6 +38,7 @@ function ProductCardImpl({
   onDecrement,
   compact = false,
   previewImageUrl = null,
+  wrapSizes = false,
 }: {
   /**
    * Staff product preview only: render the phone layout whatever the viewport is
@@ -46,6 +47,12 @@ function ProductCardImpl({
    */
   compact?: boolean;
   previewImageUrl?: string | null;
+  /**
+   * Staff product preview only: the preview card is narrower than a real phone, so a size name that does not fit beside
+   * its price wraps onto its own line instead of being cut to "Sin…". Off (the default) the Guest Menu renders exactly
+   * as before: one line with an ellipsis.
+   */
+  wrapSizes?: boolean;
   product: PublicMenuProduct;
   currency: string;
   copy: PublicMenuCopy;
@@ -149,12 +156,12 @@ function ProductCardImpl({
         {showSizeList ? (
           <ul className={cx(`mt-1 flex flex-col gap-1 ${isSoldOut ? 'opacity-60' : ''}`)}>
             {visibleSizes.map((size) => (
-              <li key={size.id} className="flex items-baseline gap-2 text-[13px] md:text-sm">
-                <span className="min-w-0 truncate font-semibold text-g-text-2">
+              <li key={size.id} className={`flex items-baseline gap-2 text-[13px] md:text-sm ${wrapSizes ? 'flex-wrap' : ''}`}>
+                <span className={`min-w-0 font-semibold text-g-text-2 ${wrapSizes ? 'break-words' : 'truncate'}`}>
                   <bdi>{size.name}</bdi>
                 </span>
                 <span aria-hidden="true" className="min-w-3 flex-1 translate-y-[-3px] border-b border-dotted border-g-line" />
-                <span className="flex max-w-[60%] flex-col items-end gap-1">
+                <span className={`flex flex-col items-end gap-1 ${wrapSizes ? 'ms-auto' : 'max-w-[60%]'}`}>
                   <MenuItemPrice
                     {...menuItemPrice(product, size)}
                     badge={null}

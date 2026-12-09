@@ -156,6 +156,7 @@ export function ProductPreview({
                 onIncrement={() => undefined}
                 onDecrement={() => undefined}
                 previewImageUrl={values.imageUrl}
+                wrapSizes
               />
             </GuestLocaleProvider>
           </div>
