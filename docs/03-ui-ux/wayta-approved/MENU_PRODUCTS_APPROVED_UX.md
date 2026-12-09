@@ -14,6 +14,7 @@ Basis: Reviewed `apps/web/src/app/staff/restaurants/[restaurantId]/menu/` (MenuW
 - A Product First: default list view is searchable products, not a large launcher/dashboard.
 - B Guided Creation: a short, guided flow for creating a product.
 - C Split Editor: desktop has product list/context and detail editor with a guest preview; mobile focuses on one editor screen.
+  - **Revised 2026-12-09 (DEC-079):** after the 6A-10 design review the owner replaced the persistent split by an **optional, collapsed-by-default, overlay-only Product Navigator** in the focused editor (search, category filter, previous / next). The editor and the Guest preview keep their dimensions; mobile is unchanged. No persistent split and no pinned navigation. Evidence: `evidence/menu-6a-10-design-review/REVIEW.md`.
 - D Daily Operations: a compact contextual strip for relevant tasks such as sold-out and inactive items; no second dashboard.
 
 ## User goals and roles
@@ -96,7 +97,7 @@ Basis: Reviewed `apps/web/src/app/staff/restaurants/[restaurantId]/menu/` (MenuW
 
 ## Explicitly deferred decisions
 - Exact screen copy and detailed wireframe spacing.
-- Whether desktop editor is an in-place side panel or route-preserving split layout (must not break current editor lifecycle).
+- ~~Whether desktop editor is an in-place side panel or route-preserving split layout (must not break current editor lifecycle).~~ **Decided 2026-12-09 (DEC-079):** neither; an optional overlay-only Product Navigator, the focused editor stays.
 - Unsaved draft persistence (requires explicit product/API decision if beyond local form state).
 - Bulk product mutations or new backend features (out of scope).
 

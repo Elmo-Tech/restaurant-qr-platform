@@ -193,6 +193,21 @@ export function ProductEditor({
   // clicked meanwhile waits (`savePending`) and then runs against the settled state; `sizePriceRef` is the latest price the
   // sizes confirmed (null without active sizes), the one authority over an older product response.
   const formRef = useRef<HTMLFormElement>(null);
+  // The sticky header's real height (it grows when the title or the section pills wrap) is published as
+  // `--product-header-h` on the form, so the sticky Guest preview can sit below it instead of under it (a fixed offset
+  // was 30 px short of the 150 px header). Layout only: nothing is read from or written to the Product.
+  const headerObserverRef = useRef<ResizeObserver | null>(null);
+  const observeHeader = useCallback((header: HTMLDivElement | null) => {
+    headerObserverRef.current?.disconnect();
+    headerObserverRef.current = null;
+    const form = header?.parentElement;
+    if (!header || !form || typeof ResizeObserver === 'undefined') return;
+    const publish = () => form.style.setProperty('--product-header-h', `${Math.ceil(header.getBoundingClientRect().height)}px`);
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(header);
+    headerObserverRef.current = observer;
+  }, []);
   useEffect(() => {
     if (!focusTarget) return;
     if (focusTarget.field) {
@@ -1080,7 +1095,7 @@ export function ProductEditor({
       });
     }} className="flex flex-col gap-5">
       {/* Always-visible header: where you are, what you can jump to, and Save. */}
-      <div className="sticky top-2 z-20 flex flex-col gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
+      <div ref={observeHeader} className="sticky top-2 z-20 flex flex-col gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <Link href={backHref}
@@ -1463,8 +1478,14 @@ export function ProductEditor({
           </Card>
         </div>
 
-        {/* The preview stays in view while the form scrolls (desktop); below the form on small screens. */}
-        <aside className="min-w-0 xl:sticky xl:top-32">
+        {/* The preview stays in view while the form scrolls (desktop); below the form on small screens.
+            Desktop geometry: it starts below the sticky header (0.5rem header offset + the measured header height + 0.75rem),
+            is never taller than the space left (so a long preview scrolls inside itself instead of being cut off) and keeps
+            9rem of scroll padding at the bottom so its last lines can always be scrolled clear of the floating Help / Guest
+            Menu buttons (they occupy the bottom 8.5rem of the end corner). */}
+        <aside
+          className="min-w-0 xl:sticky xl:top-[calc(0.5rem+var(--product-header-h,9.5rem)+0.75rem)] xl:-mx-1 xl:max-h-[calc(100dvh-var(--product-header-h,9.5rem)-1.25rem-0.5rem)] xl:overflow-y-auto xl:px-1 xl:pb-36"
+        >
           {!sizePriceUnknown ? <ProductPreview
             values={{
               name: previewName,
