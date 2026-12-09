@@ -50,6 +50,7 @@ import { ModifiersSection } from './ModifiersSection';
 import { SuggestionsSection } from './SuggestionsSection';
 import { DraftSizes, VariantsSection, type SizeDraft } from './VariantsSection';
 import { ProductPreview } from './ProductPreview';
+import { ProductNavigator } from './ProductNavigator';
 import { MobileProductSave } from './MobileProductSave';
 import { toMinorUnits } from '../../../../../../lib/public-menu/money';
 import { useAddonsPreview } from './use-addons-preview';
@@ -75,6 +76,7 @@ import {
   type ProductFormState,
 } from '../../../../../../lib/menu/product-form-diff';
 import { useUnsavedChangesGuard } from '../../../../../../lib/menu/use-unsaved-changes-guard';
+import { scopeCatalogue } from '../../../../../../lib/menu/product-navigator';
 import { focusInvalidFormField } from '../../../../../../lib/staff/focus-invalid-field';
 import {
   menuPageHref,
@@ -546,6 +548,15 @@ export function ProductEditor({
       ? { menuId: selectedCategory.menuId, categoryId: selectedCategory.id, filters: carriedContext.filters }
       : carriedContext;
   const backHref = menuPageHref(restaurantId, returnContext);
+
+  // Phase 6A-10 PR 2 (DEC-079): the optional Product Navigator works on the catalogue this page already loaded (no request
+  // of its own). Edit mode only: a product being created has no place in the list yet. `product` is the editor's own, newest
+  // copy of the product, so a name / Category / availability saved here shows in the navigator at once.
+  const navigatorCatalogue = useMemo(
+    () => (mode === 'edit' ? scopeCatalogue({ categories, products: allProducts, current: product }) : null),
+    [mode, categories, allProducts, product],
+  );
+  const navigatorMenuName = menus.find((menu) => menu.id === navigatorCatalogue?.menuId)?.translation.name ?? '';
 
   // ---- unsaved state (Phase 6A-1) -------------------------------------------------------------------------------
   // What the header Save would write: field changes against the server snapshot, plus a staged image choice. In
@@ -1067,6 +1078,9 @@ export function ProductEditor({
     { id: 'product-section-addons', label: t('product.nav.addons') },
     { id: 'product-section-suggestions', label: t('suggestions.product.title') },
   ];
+  // A section pill / in-page link scrolls the section to just below the sticky header. The offset is the header's measured
+  // height (`--product-header-h`, the same value the sticky Guest preview uses; each section card carries it as its
+  // `scroll-margin-top`), not a fixed 160 px, so a header that wraps onto more lines never covers the top of a section.
   function scrollToSection(id: string) {
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -1098,6 +1112,9 @@ export function ProductEditor({
       <div ref={observeHeader} className="sticky top-2 z-20 flex flex-col gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
+            {/* Back to Menu, then (desktop, edit mode) the optional Product Navigator: it adds controls to this row only, so
+                the header keeps its height and the editor and Guest preview columns keep their widths. */}
+            <div className="flex flex-wrap items-center gap-2">
             <Link href={backHref}
               className="group inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold text-primary shadow-sm transition-colors hover:border-primary/30 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
               <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground">
@@ -1108,6 +1125,19 @@ export function ProductEditor({
               </span>
               {t('product.backToMenu')}
             </Link>
+            {navigatorCatalogue && product ? (
+              <ProductNavigator
+                catalogue={navigatorCatalogue}
+                currentProductId={product.id}
+                menuName={navigatorMenuName}
+                hrefFor={(target) =>
+                  withMenuContext(`/staff/restaurants/${restaurantId}/menu/products/${target.id}`, carriedContext, {
+                    categoryId: target.categoryId,
+                  })
+                }
+              />
+            ) : null}
+            </div>
             <h1 className="mt-0.5 truncate text-lg font-semibold text-foreground">
               {mode === 'create'
                 ? t('product.createTitle')
@@ -1166,7 +1196,7 @@ export function ProductEditor({
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-5">
           {/* 1. Basics: image, then the name and description per language. */}
-          <Card id="product-section-basics" className="scroll-mt-40 flex flex-col gap-6">
+          <Card id="product-section-basics" className="scroll-mt-[calc(0.5rem+var(--product-header-h,9.5rem)+0.75rem)] flex flex-col gap-6">
             <FormSection title={t('menu.form.image')}>
               <div id="product-image-feedback" tabIndex={-1}>
               <ImageField
@@ -1217,7 +1247,7 @@ export function ProductEditor({
           </Card>
 
           {/* 2. Pricing and discount. */}
-          <Card id="product-section-pricing" className="scroll-mt-40">
+          <Card id="product-section-pricing" className="scroll-mt-[calc(0.5rem+var(--product-header-h,9.5rem)+0.75rem)]">
             <FormSection title={t('product.section.pricing')}>
               {mode === 'edit' ? <SaveModeNote kind="header" /> : null}
               {sizePriceUnknown ? (
@@ -1348,7 +1378,7 @@ export function ProductEditor({
           </Card>
 
           {/* 3. Sizes: configured on the saved product, in this same page (DEC-041). */}
-          <Card id="product-section-sizes" className="scroll-mt-40 flex flex-col gap-6">
+          <Card id="product-section-sizes" className="scroll-mt-[calc(0.5rem+var(--product-header-h,9.5rem)+0.75rem)] flex flex-col gap-6">
             {mode === 'edit' && productId ? <SaveModeNote kind="immediate" /> : null}
             {mode === 'edit' && productId ? (
               <VariantsSection
@@ -1376,7 +1406,7 @@ export function ProductEditor({
           </Card>
 
           {/* 4. Where it lives and who sees it: one place, switches for the on/off facts. */}
-          <Card id="product-section-visibility" className="scroll-mt-40">
+          <Card id="product-section-visibility" className="scroll-mt-[calc(0.5rem+var(--product-header-h,9.5rem)+0.75rem)]">
             <FormSection title={t('product.section.visibility')}>
               {mode === 'edit' ? <SaveModeNote kind="header" /> : null}
               <FormField label={t('product.category')} htmlFor="product-category" error={fieldErrors['product-category']}>
@@ -1440,7 +1470,7 @@ export function ProductEditor({
           </Card>
 
           {/* 5. Add-ons: configured on the saved product, in this same page. */}
-          <Card id="product-section-addons" className="scroll-mt-40 flex flex-col gap-6">
+          <Card id="product-section-addons" className="scroll-mt-[calc(0.5rem+var(--product-header-h,9.5rem)+0.75rem)] flex flex-col gap-6">
             {mode === 'edit' && productId ? <SaveModeNote kind="immediate" /> : null}
             {mode === 'edit' && productId ? (
               <ModifiersSection
@@ -1460,7 +1490,7 @@ export function ProductEditor({
           </Card>
 
           {/* 6. Suggestions: which dishes the Guest cart suggests with this product (saved on its own). */}
-          <Card id="product-section-suggestions" className="scroll-mt-40 flex flex-col gap-6">
+          <Card id="product-section-suggestions" className="scroll-mt-[calc(0.5rem+var(--product-header-h,9.5rem)+0.75rem)] flex flex-col gap-6">
             {mode === 'edit' && productId ? <SaveModeNote kind="own" /> : null}
             {mode === 'edit' && productId ? (
               <SuggestionsSection
