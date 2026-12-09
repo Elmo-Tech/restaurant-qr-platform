@@ -14,7 +14,7 @@ Basis: Reviewed `apps/web/src/app/staff/restaurants/[restaurantId]/menu/` (MenuW
 - A Product First: default list view is searchable products, not a large launcher/dashboard.
 - B Guided Creation: a short, guided flow for creating a product.
 - C Split Editor: desktop has product list/context and detail editor with a guest preview; mobile focuses on one editor screen.
-  - **Revised 2026-12-09 (DEC-079):** after the 6A-10 design review the owner replaced the persistent split by an **optional, collapsed-by-default, overlay-only Product Navigator** in the focused editor (search, category filter, previous / next). The editor and the Guest preview keep their dimensions; mobile is unchanged. No persistent split and no pinned navigation. Evidence: `evidence/menu-6a-10-design-review/REVIEW.md`.
+  - **Revised 2026-12-09 (DEC-079):** after the 6A-10 design review the owner replaced the persistent split by an **optional, collapsed-by-default, overlay-only Product Navigator** in the focused editor (search, category filter, previous / next). The editor and the Guest preview keep their dimensions; mobile is unchanged. No persistent split and no pinned navigation. Evidence: `evidence/menu-6a-10-design-review/REVIEW.md`. **Status:** PR 1 (#136) merged 2026-12-09; the navigator itself is PR 2, Draft [#137](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/137) (evidence: `evidence/menu-6a-10-pr2/TEST_EVIDENCE.md`), not merged.
 - D Daily Operations: a compact contextual strip for relevant tasks such as sold-out and inactive items; no second dashboard.
 
 ## User goals and roles
