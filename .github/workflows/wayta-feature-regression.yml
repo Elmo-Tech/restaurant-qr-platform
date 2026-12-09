@@ -100,7 +100,7 @@ jobs:
 
       # Phase 6A-1: the Product editor's pure save rules (changed-fields-only writes, exact decimals, availability only
       # when the user changed it, reconciliation after full / partial success), the unsaved-navigation decision, (6A-4) the
-      # menu-context URL contract and (6A-7) the reorder coordination rules.
+      # menu-context URL contract, (6A-7) the reorder coordination rules and (6A-10) the Product Navigator's listing / search rules.
       - name: Menu editor safe save and unsaved-change guard (unit)
         run: >-
           node --experimental-strip-types --test
@@ -110,6 +110,7 @@ jobs:
           apps/web/src/lib/menu/menu-context-url.test.mjs
           apps/web/src/lib/menu/reorder-coordinator.test.mjs
           apps/web/src/lib/menu/image-assign-recovery.test.mjs
+          apps/web/src/lib/menu/product-navigator.test.mjs
 
       - name: Dashboard D1 source recovery and WhatsApp safeguards
         run: >-
@@ -335,6 +336,8 @@ jobs:
           src/lib/menu/menu-context-url.ts
           src/lib/menu/reorder-coordinator.ts
           src/lib/menu/image-assign-recovery.ts
+          src/lib/menu/product-navigator.ts
+          'src/app/staff/restaurants/[restaurantId]/menu/products/ProductNavigator.tsx'
           src/lib/menu-import/access.ts
           src/lib/menu-import/approval-recovery.ts
           src/lib/menu-import/job-poller.ts
