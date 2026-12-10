@@ -165,14 +165,17 @@ test('restaurant changes hide old data immediately and discard aborted late resp
   s.pending[0].resolve(connection());
   s.pending[1].resolve(today(19));
   await flush();
-  assert.match(text(s.render()), /19/);
-  assert.doesNotMatch(text(s.render('b')), /19|Connected/);
+  // Match the metric with its label, not digits in a live UTC timestamp.
+  assert.match(text(s.render()), /Received orders 19\b/);
+  assert.doesNotMatch(text(s.render('b')), /Received orders|Connected/);
   assert.equal(s.pending.length, 4);
   s.pending[2].resolve(connection(false));
   s.pending[3].resolve(today(2));
   await flush();
-  assert.match(text(s.render('b')), /Not connected/);
-  assert.doesNotMatch(text(s.render('b')), /19/);
+  const result = text(s.render('b'));
+  assert.match(result, /Not connected/);
+  assert.match(result, /Received orders 2\b/);
+  assert.doesNotMatch(result, /Received orders 19\b/);
 });
 
 test('a previously empty result is not presented as zero while refreshing or after failure', async () => {
