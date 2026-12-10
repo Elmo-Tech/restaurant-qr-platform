@@ -1,12 +1,29 @@
 # WhatsApp management and multi-number verified tracking — design for approval
 
-**Status:** PROPOSAL for owner approval of **multi-number tracking (M)**, which is **not implemented**. Written 2026-12-10 on
+**Status:** PROPOSAL, **revision 2 (2026-12-10)**, for owner approval of the **revised multi-number contract (M)**, which is
+**not implemented and stays blocked** until (a) the owner approves this revised contract (§8) and (b) the G7 capacity evidence
+exists (§7A, [G7 plan](WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md); the plan is written, **not run**). Written on
 `origin/main` at `46a8847aa333a6e8801315d0a39643603cc2e180`. The **U1** slice of §3.1 (a unified management screen that uses
 the existing APIs only) is implemented by the same Draft PR as this document; it changes no backend contract, schema,
 migration, dependency or provider configuration. Multi-number tracking belongs to the **paused** Customer Management track
-(F3.2 in [DEVELOPMENT_HANDOFF.md](../00-product/DEVELOPMENT_HANDOFF.md)) and must not start until the pre-implementation
-gate in §7A is closed and the owner answers the checklist in §8. Customer Management, Loyalty, Ratings and Phase 6B stay
-paused.
+(F3.2 in [DEVELOPMENT_HANDOFF.md](../00-product/DEVELOPMENT_HANDOFF.md)). Customer Management, Loyalty, Ratings and Phase 6B
+stay paused. No production migration, deployment or provider change is requested or implied.
+
+**What revision 2 changes** (everything else in the document is unchanged):
+
+1. One connection per distinct number per Tenant (§4.1, unchanged in substance) **plus** an explicit *number claim* with an
+   immutable *generation* (§4.1A).
+2. **D15 decided as a design position:** release only by an explicit, authorized Restaurant OWNER action or an audited Platform
+   override; **never automatic**; atomic claim and revocation, fresh ownership proof, no stale receipt acceptance (§4.1A).
+3. **D17:** provisional pilot cap of **5 distinct connections including the primary**, subject to measured capacity (G7). No
+   commercial or pricing decision is made here (§6, §8).
+4. `WT2` binds **destination, connection identity and generation** (§4.4).
+5. `WT1` is retired by a rule based on its **last possible issuance** plus its full validity window and clock skew, not "24 h
+   after release A" (§4.4).
+6. Migration and rollback guarantees corrected, and the **point of no return** made explicit (§5).
+7. **Design gates** (G1–G8, what the owner approves) are separated from **implementation verification gates** (V1–V9, what each
+   implementation PR must prove) (§7, §7A).
+8. G7 now has a staging measurement plan: [WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md](WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md).
 
 It **supersedes the connection shape proposed in
 [BRANCH_WHATSAPP_ROUTING.md §7](../02-technical/BRANCH_WHATSAPP_ROUTING.md#7-tenant-safe-multi-number-connection-design-for-the-customer-management-work)**
@@ -155,17 +172,82 @@ derived (digits equal `Restaurant.whatsappNumber`), not stored.
 
 Schema sketch (additive first, not applied anywhere):
 
-- `whatsapp_connections`: add `id UUID` (becomes the PK later), `destination_digits VARCHAR(15)` (the number this session
-  must own; backfilled), keep `instance_name`, `webhook_secret_hash`, `restaurant_id`. Reuse the unused `linked_number`:
-  set only when the provider check proves `ownerJid` equals `destination_digits`.
-- Constraints: `UNIQUE (restaurant_id, destination_digits)`; **partial** `UNIQUE (linked_number) WHERE linked_number IS NOT NULL`
-  so a number can be *verified* for only one Tenant. The claim is made when a device is proven, **not** when pairing
-  starts — otherwise a Tenant could squat a number it does not own and block the real owner. The second Tenant gets a
-  generic `409 WHATSAPP_NUMBER_ALREADY_CONNECTED` (no hint who) and that number simply stays untracked (routing still works).
-- `whatsapp_order_receipts`: add `connection_id UUID NULL` (FK, `ON DELETE RESTRICT`, same Tenant enforced in code and by
-  a composite FK if the connection gets `UNIQUE(id, restaurant_id)`). Historical rows stay `NULL` and are read as "the
-  Restaurant primary connection" — **no backfill, no rewrite of history**.
+- `whatsapp_connections`: add `id UUID` (becomes the PK only at the point of no return, §5), `destination_digits VARCHAR(15)`
+  (the number this session must own; backfilled), keep `instance_name`, `webhook_secret_hash`, `restaurant_id`.
+  `UNIQUE (restaurant_id, destination_digits)`.
+- **Cross-tenant uniqueness and ownership live in a claim, not in `linked_number`** (§4.1A). The unused `linked_number` /
+  `state` columns are left alone (not read, not written, not relied on).
+- `whatsapp_order_receipts`: add `connection_id UUID NULL` and `claim_id UUID NULL` (FKs, `ON DELETE RESTRICT`; same Tenant
+  enforced in code and by composite FKs). Historical rows stay `NULL` and are read as "the Restaurant primary connection" —
+  **no backfill, no rewrite of history**.
 - No `branch_id` on connections. Per-Branch reporting comes from the receipt's existing `branch_id`.
+
+### 4.1A Number claims, generation and release (D15)
+
+**Why.** Two Tenants must never both be *verified* for one number, a number must be able to move legitimately to another
+Tenant, and a message that belongs to a past period of ownership must never count for the present one.
+
+**Model (append-only).** `whatsapp_number_claims`: `id UUID` (this *is* the generation identity; immutable), `connection_id`,
+`restaurant_id`, `destination_digits`, `generation INT` (monotonic per connection, never reused), `state`
+`ACTIVE | RELEASED | REVOKED`, `proof_at`, `claimed_at`, `ended_at`, `ended_by_kind` (`OWNER | PLATFORM`), `ended_by_ref`.
+A claim row is **never updated except by the one terminal transition** `ACTIVE → RELEASED|REVOKED`, done as a compare-and-set
+(`UPDATE … WHERE id = :claim AND state = 'ACTIVE'`); `claimed_at`, `generation`, `destination_digits` are never edited. Constraints:
+**partial `UNIQUE (destination_digits) WHERE state = 'ACTIVE'`** (cross-tenant uniqueness), `UNIQUE (connection_id, generation)`.
+`whatsapp_number_claim_audit`: append-only (claim id, action `CLAIMED | RELEASED | REVOKED | OVERRIDE_REQUESTED | OVERRIDE_APPROVED`,
+actor kind and id, bounded reason text and code, request id, time). Audit rows are internal; no Tenant can read another's.
+
+**Generation (immutable).** A *generation* is one uninterrupted period of one Tenant's proven ownership of one number. Release,
+revocation, or any new claim — even by the **same** Tenant for the **same** number — creates a **new** generation. Nothing
+issued, signed or stored under an ended generation is ever valid again.
+
+**Atomic claim.**
+1. *Fresh ownership proof.* After the QR scan, the Backend runs the existing live provider check (`ownerJid` digits =
+   `destination_digits`, exact instance, webhook ownership) and records `proof_at`. The proof is bound to **this** pairing
+   attempt (Tenant, connection, attempt id) and is valid for **≤ 60 s** before the claim commits; an older proof, a proof from an
+   earlier generation, or a proof for another attempt is never reused.
+2. *One transaction* (no provider call inside it): lock the connection row `FOR UPDATE`; re-check that the number is still wanted
+   (primary or ACTIVE Branch override, ordering on, entitled) and the cap (D17) is not exceeded; `INSERT … ON CONFLICT` on the
+   partial unique index `DO NOTHING RETURNING`. **Zero rows = another Tenant holds the number** → roll back →
+   generic `409 WHATSAPP_NUMBER_ALREADY_CONNECTED` (no Tenant is named, nothing is revealed about the holder). The number simply stays
+   routing-only for the loser. Two simultaneous claims: exactly one row is inserted.
+3. A claim is made when ownership is **proven**, never when pairing starts, so a Tenant cannot squat a number it does not own.
+
+**Release (explicit, never automatic).**
+- *Owner release.* Allowed only to a Restaurant **OWNER** membership (approved role) with all-branches scope, valid session, CSRF,
+  and a typed confirmation of the **exact number and the generation the screen showed** (`expectedGeneration`, pair-bound in the
+  spirit of DEC-078). A stale screen therefore cannot release a number that was re-claimed meanwhile. Precondition: the number is
+  **not in use** (not the primary, not an ACTIVE Branch override) — otherwise `409 WHATSAPP_NUMBER_IN_USE`: change routing first.
+- *Platform override.* From the Platform console (DEC-045) by a named Platform role (a dedicated permission; the role mapping is an
+  implementation approval), **requires** the exact number, the current generation, a reason code and free-text reason, and an
+  external verification reference (support ticket). **Decided (D18): two distinct, authorized Platform actors** — a requester and
+  an approver, different accounts, both holding the dedicated permission; one actor can never perform both steps, and an approval
+  by the requester is refused. The audit evidence is **complete and immutable**: requester and approver ids and roles, request
+  and approval timestamps, reason code, free-text reason, ticket reference, the exact number (as stored, access-restricted),
+  the generation, the outcome, the request id, and the provider-cleanup result when it completes. A request that lacks any of
+  these, or whose generation is stale at approval time, is refused. The override is audited, and the former holder's OWNER sees an in-app notice that the number was released by the Platform, without
+  any information about who asked. The requesting party is never told who held the number.
+- *Never automatic.* Not-in-use time, inactivity, a lowered package, a suspended or archived Restaurant, a lowered cap, an
+  Evolution logout, or a provider outage **never** release or revoke a claim. A claim ends only by an owner release or an audited
+  Platform override.
+- *Atomic revocation (D7).* One transaction: lock the connection row; re-check inside it that the number is **not in use** by the
+  primary or any ACTIVE Branch override (so a connection another Branch still uses is never released or disrupted); compare-and-set
+  the claim to `RELEASED|REVOKED` (0 rows → `409` stale generation); insert the audit row; commit. Revocation is **durable
+  before** anything touches the provider. Only **after** commit, outside any transaction: best-effort, idempotent, retried
+  provider cleanup that **disables that one instance's webhook** and nothing else. It never logs out, never deletes the
+  instance (deletion remains a manual operator step), and never touches another connection. Webhook disabling is accepted as
+  done only when the committed claim state shows the revocation. **Historical receipts and sessions are preserved**: no receipt,
+  order or Table/Guest Session row is deleted or rewritten by a release; only new acceptance stops. The committed claim state,
+  not the cleanup, is the authority: a cleanup failure cannot make a receipt valid.
+- *After release.* The number can be claimed by anyone, including the former holder, only through a **new** pairing and a new
+  fresh proof, which creates generation + 1.
+
+**No stale receipt acceptance.** Ingest accepts a message only if, **inside the transaction that inserts the receipt**, a
+`SELECT … FROM whatsapp_number_claims WHERE connection_id = :c AND state = 'ACTIVE' FOR SHARE` returns a claim whose `id` equals
+the claim named by the (signed) reference, and the receipt stores that `claim_id`. A concurrent release takes the row for update
+or compare-and-sets it, so either the receipt commits **before** the revocation (it was received while the Tenant owned the
+number) or it is **rejected** (`generation-stale`). Acceptance time is the Backend's commit time, never the provider's message
+timestamp; a message sent before a release but delivered after it is rejected (conservative, never over-counted). Late webhooks
+from a released generation are rejected and counted in a low-cardinality metric, never stored.
 
 ### 4.2 Resolution and "in use"
 
@@ -189,27 +271,54 @@ deleted, and is reused automatically if the number comes back). No provider muta
   all-branches, entitlement, readiness, exact-instance + webhook-ownership checks, QR first, pairing code only behind its
   existing off-by-default flag.
 - **Ownership proof:** pairing is a QR scan from the phone that owns the number, and the provider's `ownerJid` must equal the
-  expected digits (existing exact check, per connection). A mistyped but valid number that nobody owns simply never
+  expected digits (existing exact check, per connection). The proof is **fresh** (§4.1A: bound to this pairing attempt, ≤ 60 s old
+  at claim) and is repeated live at every `prepare` and every `ingest`. A mistyped but valid number that nobody owns simply never
   verifies — this also fixes the DEC-078 gap "no proof the Staff member owns the number".
-- Safety valve: server-side cap on connections per Restaurant (env, default proposed 5; decision D4).
+- Server-side cap on **distinct connections per Restaurant, including the primary**: provisional pilot value **5** (D17), subject
+  to the measured capacity of G7; an env setting, not an entitlement, and not a pricing statement.
 - Existing routes (`connection`, `connect`, `connect/code`, `today`) keep their shapes and keep meaning "the primary number".
 - New read: `GET .../whatsapp-tracking/overview` → per distinct number `{ digits, branches[], inUse, status }` and per
   Branch `{ effectiveNumber, source, status }`; additive; same guards as `connection`.
 
-### 4.4 Signed reference `WT2` (preserves `WT1`)
+### 4.4 Signed reference `WT2` and the retirement of `WT1`
 
-- `WT2` has the same token layout; the HMAC additionally covers the **destination digits**:
-  `HMAC(key, restaurantId | payload | destinationDigits | digest(message))`. The verifier derives the digits from the
-  connection that received the message, so a reference issued for number X does not verify on number Y even inside one Tenant.
-- `prepare(restaurantId, branchId, quote, baseMessage)` resolves the Branch's effective number, finds its connection, runs
-  the verified check for **that** connection, and issues `WT2`. No verified connection → no reference → ordinary
-  unsigned WhatsApp order, exactly today's `NOT_VERIFIABLE` path.
-- **`WT1` stays valid for in-flight messages**: for 24 h (the existing `MAX_AGE_SECONDS`) a `WT1` is accepted **only** by
-  the connection that is the Restaurant's legacy primary one. After that window the `WT1` branch of the verifier is removed
-  in a later cleanup release. No customer-visible change to the message text.
-- Ingest additionally checks that the Branch in the reference is ACTIVE, belongs to the Tenant **and** that its effective
-  destination equals the connection's number (defence in depth, cheap).
-- Idempotency unchanged: `reference` unique, `(restaurant_id, provider_message_id)` unique.
+**`WT2` binds destination, connection identity and generation.**
+- Token: `WT2.<issued>.<nonce>.<branch>.<cents>.<currency>.<kind>.<generation>.<mac>`; the existing fields keep their meaning.
+- MAC: `HMAC(key, "WT2" ‖ restaurantId ‖ payload ‖ destinationDigits ‖ connectionId ‖ claimId ‖ digest(message))`. `destinationDigits`,
+  `connectionId` and `claimId` are **not** carried in the token and are **never read from it**: the verifier derives them from the
+  connection that **received** the message (webhook secret → instance → connection → its ACTIVE claim) and recomputes the MAC.
+  The token carries only the public `generation` number, which must equal the receiving connection's ACTIVE claim generation
+  (`generation-stale` otherwise). A reference issued for number X therefore fails on number Y of the **same** Tenant
+  (`signature-mismatch`), and a reference from an ended generation fails even on the same number (`generation-stale`). New static,
+  low-cardinality reject reasons: `generation-stale`, `destination-mismatch`; no token, number or message text is ever logged.
+- `prepare(restaurantId, branchId, quote, baseMessage)` resolves the Branch's effective number, finds its connection and ACTIVE
+  claim, runs the live verified check **for that connection**, and issues `WT2`. No verified connection or no ACTIVE claim → no
+  reference → an ordinary unsigned WhatsApp order, exactly today's `NOT_VERIFIABLE` path. The message text is unchanged.
+- Ingest additionally checks the Branch in the reference is ACTIVE, belongs to the Tenant **and** that its effective destination
+  equals the connection's number, then applies the transactional claim check of §4.1A. Idempotency unchanged: `reference` unique,
+  `(restaurant_id, provider_message_id)` unique.
+
+**`WT1` during the overlap.** A `WT1` has no destination or generation, so it is accepted **only** (a) on the Restaurant's legacy
+primary connection, (b) while no other Tenant holds an ACTIVE claim on the same digits, and (c) if the connection's current
+ACTIVE claim has `claimed_at` ≤ the token's signed `issued` time (a `WT1` issued before the present ownership began is never
+accepted). Before the first claim row exists for a legacy connection (it is created lazily by the first fresh proof after release
+A), (c) is skipped and (a)+(b) apply, which is today's single-number behaviour.
+
+**Retirement rule (replaces "24 h after release A").** Let
+- `T_last_issue` = the moment after which **no process can issue `WT1` any more**: the later of (i) every API process, replica,
+  blue/green standby, canary and any image that could be started by a rollback having been stopped or drained, and (ii) the
+  `WT2`-issuing setting being in effect on every process of every environment. A rollback to a `WT1`-issuing build **resets**
+  `T_last_issue`.
+- `W` = the full validity window enforced by the verifier: `MAX_AGE_SECONDS` = **24 h** (a token is rejected when
+  `issued < now − 24 h` on the **verifier's** clock).
+- `S` = the clock-skew allowance: issuer ahead is bounded by `MAX_FUTURE_SKEW_SECONDS` = **60 s**; verifier behind is assumed
+  ≤ **300 s** unless host clock monitoring shows a larger bound.
+
+`WT1` acceptance may be removed **no earlier than `T_last_issue + W + S + one deploy cycle`**, and only with evidence: the deploy
+records for `T_last_issue` **and** a counter `whatsapp_reference_issued_total{version}` (no personal data) showing zero `WT1`
+issuance for at least `W + S` before the removal release. "24 h after release A" is wrong because release A still issues `WT1`
+until the issuing setting flips. After removal, a rollback to a `WT1`-issuing build yields **uncounted** orders (never
+over-counted) and restarts the clock; that is documented, not prevented.
 
 ### 4.5 Shared destinations
 
@@ -220,8 +329,9 @@ a different format but equal by digits is the same destination (same normalisati
 ### 4.6 Changes, revocation, failure
 
 - **Number changed or cleared:** DEC-078's pair-bound confirmation stays. The old connection becomes *Not in use* and stops
-  counting; it is not logged out or deleted (no provider mutation). The confirmation dialog gains one line when the old
-  number was verified: "Orders to the new number are not tracked until it is linked."
+  counting; its **claim stays ACTIVE** (§4.1A: a number is released only by an explicit owner or Platform action, never by a
+  change) and nothing is logged out or deleted at the provider. The confirmation dialog gains one line when the old number was
+  verified: "Orders to the new number are not tracked until it is linked."
 - **Device logged out / wrong owner / provider down:** per-connection status as today, computed live; one connection
   failing never changes another's status or any order. Guest ordering and wa.me never depend on the provider (unchanged
   fallback: unsigned ordinary order).
@@ -239,27 +349,32 @@ a different format but equal by digits is the same destination (same normalisati
 
 ## 5. Migration strategy (expand → soak → contract; nothing applied)
 
-Principles: forward-only, additive first, no provider mutation, back up PostgreSQL **and** Evolution before each production
-step, one logical change per release, mixed old/new API fleet safe at every step.
+Principles: forward-only, additive first, no provider mutation except the post-commit cleanup of a release (§4.1A), PostgreSQL
+**and** Evolution backed up before each production step, one logical change per release, a mixed old/new API fleet safe at every
+step. "Safe" means **fail-safe**: the worst outcome of a mismatch is an order that is *not counted*, never one that is counted
+wrongly. The earlier text promised more than the schema can deliver; the corrected guarantees are below.
 
-| Step | Change | Safe because | Rollback |
+| Step | Change | Why it is safe | Rollback — what is and is not guaranteed |
 |---|---|---|---|
-| **M0** (U1, optional first) | Frontend-only unified screen | No contract change | Revert the commit |
-| **M1** release A | Migration: add `id`, `destination_digits`, `connection_id` (receipts, nullable), partial unique on `linked_number`; backfill `id` and `destination_digits` (digits of the current `Restaurant.whatsapp_number`) for existing rows; **PK stays `restaurant_id`**. Code: read by `(restaurant_id, destination_digits)` with a `findFirst`, still writes one row per Restaurant; `WT2` verifier added, `WT1` kept; `overview` read endpoint | Old code ignores the new columns; one row per Restaurant still | Ignore columns; no data loss |
-| **M2** release B (only after A is fully rolled out and soaked) | Migration: swap PK to `id`, add `UNIQUE (restaurant_id, destination_digits)`; code may create a second connection **behind a server flag** `WHATSAPP_MULTI_NUMBER_ENABLED` (default off, per-env like `WHATSAPP_PAIRING_CODE_ENABLED`) | The flag, not the migration, turns the behaviour on; <br>single row/Restaurant until enabled | Disable the flag. Extra rows stay dormant. A rollback to pre-A code is allowed **only** if `SELECT restaurant_id FROM whatsapp_connections GROUP BY 1 HAVING count(*)>1` is empty (verify on staging first) |
-| **M3** | Enable the flag on staging with a real device, then for chosen Restaurants | Real-device evidence first | Flag off |
-| **M4** cleanup | Remove `WT1` acceptance (≥ 24 h after A is the only version running) | Window already elapsed | Re-add the branch |
+| **M0** (U1) | Frontend-only unified screen | No contract change | Revert the commit |
+| **M1** release A (expand) | Additive migration: `id`, `destination_digits` (backfilled from the current Restaurant number), receipts `connection_id` / `claim_id` (nullable), `whatsapp_number_claims`, `whatsapp_number_claim_audit`. **PK stays `restaurant_id` and `UNIQUE (restaurant_id)` stays.** Code: `WT2` verifier, claim-enforcing ingest (claim created lazily by the first fresh proof), `overview` read, `WT1` still **issued**; no release endpoint, no second connection | Old code ignores new columns/tables; still exactly one connection per Tenant | Back to pre-A code is supported (extra schema is ignored). Caveat: pre-A code does not enforce claims, which is acceptable **only because** no release is possible and only one connection per Tenant exists at this step |
+| **M2** release B (issue `WT2`) | Setting `WHATSAPP_WT2_ISSUE_ENABLED` (per environment, default off) switches **issuance** to `WT2`, enabled only after every API process in that environment verifies `WT2` (build-info check) | Verifier everywhere first, issuer second. A `WT2` reaching an old verifier is `token-malformed` → uncounted, not miscounted | Setting off → `WT1` issuance resumes (and **restarts the `WT1` retirement clock**, §4.4) |
+| **M3** release C (dark code) | Multi-number code: connect-by-number, owner release, Platform override, per-number overview; flag `WHATSAPP_MULTI_NUMBER_ENABLED` default off; migration adds only `UNIQUE (restaurant_id, destination_digits)` | Uniqueness on `restaurant_id` is still in place, so a second connection **cannot physically exist yet** | Back to release B/pre-C is supported |
+| **M4 — point of no return** (separate approval) | Migration: drop `UNIQUE (restaurant_id)` / make `id` the PK, so more than one connection per Tenant can exist. Only after G7 evidence, a real-device staging run (V5) and a staging rollback drill (V8) | Flag still off; nothing changes until the flag is on | **After M4, rolling back to any build older than release C is NOT supported**: those builds upsert on `restaurant_id`, which needs a unique index that no longer exists. Recovery is *forward-fix with the flag off* (extra rows stay dormant; a flag-off release-C build is the floor), or a database restore that **loses every receipt, claim and audit row written after the backup**. The earlier "rollback allowed if `count(*) > 1` is empty" check is **withdrawn**: it does not address the unique index |
+| **M5** | Enable the flag on staging with real devices, then for named Restaurants | Real-device evidence first | Flag off |
+| **M6** | Remove `WT1` acceptance **per the retirement rule of §4.4** (not before `T_last_issue + W + S + a deploy cycle`, with counter evidence) | The window has provably elapsed | Re-add the branch |
 
-**Existing sessions are preserved:** no instance is created, renamed, logged out or deleted by any step; `instance_name`
-and `webhook_secret_hash` are not touched; existing webhook URLs keep working. If a Restaurant changed its number after
-pairing, its backfilled `destination_digits` equals the *current* number and the live owner check behaves exactly as today
-(not verified until the matching device is linked). **Historical receipts are preserved:** no rewrite, `connection_id`
-stays `NULL` for them and they are attributed to the primary connection in reports. **Permissions and fallback preserved:**
-all existing guards stay, a missing/failed connection yields an ordinary unsigned order.
+**Preserved:** no instance is created, renamed, logged out or deleted by any step; `instance_name` and `webhook_secret_hash` are
+untouched; existing webhook URLs keep working. If a Restaurant changed its number after pairing, its backfilled
+`destination_digits` equals the *current* number and the live owner check behaves as today. **Historical receipts** are not
+rewritten (`connection_id` / `claim_id` stay `NULL`; attributed to the primary connection in reports). **Permissions, the
+all-branches rule and the unsigned-order fallback** are unchanged.
 
-Pre-flight for M1/M2: dry-run the migration on a restored production copy; check the `HAVING count(*)>1` query; back up
-Evolution's PostgreSQL volume; confirm `EVOLUTION_*` env on the target environment. Applying any migration to production is
-a separate explicit approval.
+**Not guaranteed (stated plainly):** order messages in flight during a release switch, a rollback, or a release/revocation may go
+uncounted; a rollback after M4 below release C; a database restore preserves nothing written after its backup.
+
+Pre-flight for M1 and M4: dry-run the migration on a restored production copy; confirm `EVOLUTION_*` env on the target
+environment; back up the Evolution PostgreSQL volume. Applying any migration to production is a separate explicit approval.
 
 ---
 
@@ -271,8 +386,8 @@ against Evolution/WhatsApp documentation or measured on staging before commitmen
 - **Software cost.** No new service, library or per-number code licence in Wayta. Evolution API v2.3.7 is already
   deployed by the operator; **verify** its licence terms for N instances.
 - **Infrastructure.** One Evolution instance (a long-lived WhatsApp Web socket + its own Postgres rows) **per distinct
-  number**. Memory/CPU per instance is **not measured** — plan a staging capacity test (e.g. 10 / 25 / 50 idle instances,
-  with inbound bursts) before promising numbers. Provider storage grows per instance; the retention flags in
+  number**. Memory/CPU per instance is **not measured**; the measurement plan is
+  [WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md](WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md) (not run) and no number is promised before it runs. Provider storage grows per instance; the retention flags in
   `EVOLUTION_WHATSAPP_TRACKING.md` must be applied and checked (`MESSAGES_UPSERT` must still emit with message persistence
   off — still an open QA item there).
 - **Request cost on checkout.** Unchanged in shape: each signed handoff does today's two provider calls (connection state +
@@ -284,44 +399,51 @@ against Evolution/WhatsApp documentation or measured on staging before commitmen
   sends messages, which lowers (does not remove) the risk of the unofficial protocol being restricted. Evolution's
   Baileys integration is **not** the official WhatsApp Business Platform; moving to the official Cloud API would be a
   different product/cost decision (per-conversation fees, number onboarding) and is out of scope here.
-- **Plan limits.** Entitlements today are booleans (`WHATSAPP_ORDERING`), there is no numeric limit mechanism. Options in D4.
+- **Limits.** Entitlements today are booleans (`WHATSAPP_ORDERING`); there is no numeric entitlement mechanism and this document
+  adds none. The only limit proposed is the technical, provisional cap of D17 (5 distinct connections per Restaurant, including
+  the primary), confirmed or lowered by G7. **No commercial or pricing decision is made or implied here** (packages, add-ons and
+  prices are not in scope).
 - **Operational load.** More webhooks, more provider-failure surfaces, more support (a Branch manager's phone logged out).
   Mitigated by the per-number status screen and "Not in use / Wrong number" states.
 - **Staff effort.** Each additional number = one QR scan by whoever holds that phone.
 
 ---
 
-## 7. Verification plan (for the implementation slices, after approval)
+## 7. Implementation verification gates (what each implementation PR must prove, after approval)
 
-- Unit: `WT1`/`WT2` sign-verify matrix (wrong destination, wrong tenant, tampered, expired, future, replay); connection
-  find-or-create races; in-use derivation; digits equality across formats.
-- PostgreSQL e2e: migration M1/M2 on a copy with existing rows; partial-unique number claim across two Tenants
-  (second gets the generic 409, first unaffected); tenant isolation of every new route; Branch-scoped member refused
-  pairing and shown read-only; shared destination reuses one connection; number change → *Not in use*; `HAVING count(*)>1`
-  rollback guard.
-- Provider contract tests against Evolution v2.3.7 shapes (existing mocks) **and** one real-device staging run per
-  state: pair, orphan (changed number), wrong device, provider down, duplicate event, abandoned wa.me (zero receipts).
-- Browser: AR/EN, phone/desktop, keyboard, reduced motion, text zoom; status never colour-only.
-- Regression: all existing `branch-whatsapp-routing`, `whatsapp-tracking` and ordering suites unchanged and green;
-  Guest handoff identical when no connection exists.
+These are **not** design gates. They are evidence each implementation slice must produce before its own review and merge
+approval. None can be satisfied by this document, and none has been run.
+
+| # | Gate | Evidence |
+|---|---|---|
+| V1 | `WT1`/`WT2` matrix | Unit: sign/verify × (legacy primary, other connection) × (valid, tampered, expired, future, wrong tenant, wrong destination, wrong connection, **ended generation**, replay); `WT1` rules (a)–(c) of §4.4 |
+| V2 | Claim concurrency | PostgreSQL e2e: two Tenants claiming one number concurrently → exactly one row, loser gets the generic 409 with no holder hint; claim vs release vs receipt races (receipt before revocation commits; after is rejected `generation-stale`) |
+| V3 | Release authorization | e2e: only OWNER + all-branches + CSRF + exact number + `expectedGeneration`; MANAGER / Branch-scoped / stale generation refused; in-use number refused; Platform override requires reason, reference and (D18) second approver; audit rows written; former holder notified without the requester's identity; **no automatic release** under inactivity, suspension, lowered package or lowered cap |
+| V4 | Tenant isolation | Every new route: cross-tenant ids collapse to not-found; Branch-scoped member refused pairing and shown read-only |
+| V5 | Provider contract + real device | Contract tests against Evolution v2.3.7 shapes; one **real-device staging run** per state: pair, orphan (changed number), wrong device, provider down, duplicate event, abandoned `wa.me` (zero receipts), release then re-claim (generation + 1) |
+| V6 | Migration rehearsal | M1 and M4 on a restored production copy (never production): every existing row has `destination_digits`; claims created lazily; existing sessions untouched |
+| V7 | Browser | AR/EN, phone/desktop, keyboard, reduced motion, text zoom; status never colour-only; the stale / pending / wrong-number states of U1 for every new screen |
+| V8 | Rollback drill | On staging: each rollback of §5 performed as stated, including the **unsupported** one after M4 shown to fail as documented, and the flag-off forward-fix |
+| V9 | Regression | All existing `branch-whatsapp-routing`, `whatsapp-tracking`, ordering and U1 suites unchanged and green; Guest handoff identical when no connection exists |
 
 ---
 
-## 7A. Pre-implementation gate for multi-number tracking
+## 7A. Design gates for multi-number tracking
 
-Nothing in M may start until each row below is closed. "Designed" means the design position is written here and awaits owner
-approval; it is **not** evidence. "Measure" rows need data this repository cannot provide.
+**A design gate is closed when its written position is approved by the owner** (and, for G7, when measurements exist). Nothing in
+M may start until all eight are closed. "Designed" = the position is written here and awaits approval; it is **not** evidence that
+anything works. Evidence of working belongs to the verification gates V1–V9 (§7).
 
-| # | Gate item | Design position | Closing evidence | State |
+| # | Design gate | Design position | Closes when | State |
 |---|---|---|---|---|
-| G1 | **`WT1` compatibility** | `WT1` stays verifiable for the 24 h `MAX_AGE_SECONDS` window, **only** by the legacy primary connection. The verifier supports `WT1` and `WT2` from release A; **issuing** `WT2` is gated by `WHATSAPP_MULTI_NUMBER_ENABLED` (per environment), so no server can receive a reference version its verifier does not know (mixed fleet safe). `WT1` acceptance is removed only in M4, at least 24 h after A is the only running version. | Unit matrix: WT1/WT2 × (primary, non-primary connection) × (valid, tampered, expired, future, wrong tenant, replay) | Designed |
-| G2 | **`WT2` connection identity and destination binding** | Connection identity = `(restaurant_id, destination_digits)`. `WT2` signature = `HMAC(key, "WT2" ‖ restaurantId ‖ payload ‖ destinationDigits ‖ digest(message))`; the verifier derives `destinationDigits` from the connection that received the message, never from the token. Ingest also re-checks that the Branch's effective destination equals the connection's number. | Unit + PostgreSQL e2e: a reference issued for number X is rejected on number Y of the **same** tenant | Designed |
-| G3 | **Cross-tenant uniqueness** | Partial `UNIQUE (linked_number) WHERE linked_number IS NOT NULL`, set only when the provider proves `ownerJid` = expected digits (claim on proof, not on request). The loser of a race gets a generic `409 WHATSAPP_NUMBER_ALREADY_CONNECTED`; no tenant is named. **Open:** how a claim is released when its tenant stops using the number (D15). | Two-tenant concurrent-claim e2e; generic error body asserted | Designed + open decision D15 |
-| G4 | **Changed-number invalidation** | A connection is *in use* only while ordering is on and entitled and the primary or an ACTIVE Branch override equals its digits; otherwise it produces no receipts and shows *Not in use*. No provider mutation, no deletion. DEC-078's pair-bound confirmation is kept and its text warns when a verified number is being replaced. In-flight orders sent just before a change may go uncounted (conservative). | e2e: change primary / Branch number → old connection refuses receipts, status *Not in use*; returning to the number reuses the same connection | Designed |
-| G5 | **Migration compatibility** | Expand → soak → contract (§5): M1 additive columns + backfill, PK unchanged; M2 PK swap behind a default-off flag. Old and new API versions can run together at every step; a second connection row per tenant cannot be created before B is the only version. | Rehearsal on a restored copy of production data; a check that every existing row has `destination_digits` | Designed; rehearsal pending |
-| G6 | **Rollback** | Before M2: ignore the columns. After M2: switch the flag off, extra rows stay dormant. Returning to pre-A code is allowed only if `SELECT restaurant_id FROM whatsapp_connections GROUP BY 1 HAVING count(*) > 1` is empty. References in flight at rollback are uncounted (never over-counted). PostgreSQL **and** Evolution backups precede every production step. | Written runbook + the check query rehearsed on staging | Designed; runbook pending |
-| G7 | **Provider capacity** | Not knowable from the repository. Required staging test: 10 / 25 / 50 / 100 idle instances, inbound bursts, restart of Evolution (all instances reconnect), Evolution database growth with the retention flags of `EVOLUTION_WHATSAPP_TRACKING.md`; record memory / CPU / reconnect time per instance. Pilot ceiling = measured safe count with at least 2× headroom. | Measured table committed to this folder | **Measure** |
-| G8 | **Connection limits** | Server-side cap per Restaurant (`WHATSAPP_MAX_CONNECTIONS_PER_RESTAURANT`, proposed default 5). Over the cap: `409 WHATSAPP_CONNECTION_LIMIT_REACHED`; **existing connections are never removed** if the cap is later lowered. A numeric per-package limit needs a new entitlement mechanism (entitlements are boolean today) and is a later decision. | Unit + e2e for the cap and the lowered-cap case | Designed + owner decides D4 |
+| G1 | **`WT1` compatibility and retirement** | `WT1` stays verifiable, only under rules (a)–(c) of §4.4, from release A; **issuing** `WT2` is a separate per-environment setting (M2), turned on only after every process verifies `WT2`. `WT1` acceptance is removed only by the retirement rule `T_last_issue + W + S + a deploy cycle` with counter evidence, not 24 h after release A | Owner approves the rule | Designed, awaiting approval |
+| G2 | **`WT2` binds destination, connection identity and generation** | MAC covers destination digits, connection id and claim id, all derived from the receiving connection; the token carries only the public generation, which must equal the ACTIVE claim's (§4.4) | Owner approves the construction | Designed, awaiting approval |
+| G3 | **Cross-tenant uniqueness, claim and release (D15)** | Atomic claim on proof (partial unique index), immutable generation, explicit OWNER release or audited Platform override, **no automatic release**, atomic revocation, transactional claim check at ingest (§4.1A) | Owner approves D15 and D18 | Designed, awaiting approval |
+| G4 | **Changed-number invalidation** | A connection is *in use* only while ordering is on, entitled, and the primary or an ACTIVE Branch override equals its digits; otherwise it produces no receipts and shows *Not in use*. Its **claim stays ACTIVE** (G3). DEC-078 confirmation kept | Owner approves | Designed, awaiting approval |
+| G5 | **Migration compatibility** | Expand → soak → contract with the corrected guarantees and the explicit point of no return at M4 (§5) | Owner approves §5 | Designed, awaiting approval |
+| G6 | **Rollback** | The supported / unsupported matrix of §5; backups precede every production step; in-flight references at a switch are uncounted, never over-counted | Owner approves the matrix | Designed, awaiting approval |
+| G7 | **Provider capacity** | Plan: [WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md](WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md). Initial pilot of **5 restaurants, up to 25 connections, 2× capacity headroom** (reconnect storms, inbound bursts, retention, F1/F2/F3 fidelity). The cap may never exceed a **measured** count | The measurements and conclusion of that plan exist and the owner has read them | **Plan written; NOT RUN — blocked: no isolated staging environment or test accounts yet (plan §8A)** |
+| G8 | **Connection limit (D17)** | Provisional pilot cap **5 distinct connections per Restaurant, including the primary**, env-configured; over the cap → `409 WHATSAPP_CONNECTION_LIMIT_REACHED`; existing connections are never removed if the cap is later lowered; confirmed or lowered by G7. No pricing | Owner approves D17 and G7 confirms | Designed (provisional), awaiting G7 |
 
 ---
 
@@ -329,30 +451,34 @@ approval; it is **not** evidence. "Measure" rows need data this repository canno
 
 | # | Decision | Recommendation |
 |---|---|---|
-| D1 | Approve **U1** (unified read-only screen, no schema/API change) as a separate UX slice? | **Yes**, first |
-| D2 | Connection identity = `(Tenant, distinct number)`, shared by all Branches using it (supersedes §7 `branch_id`) | **Yes** |
-| D3 | Who may pair: keep `restaurant.manage` + all branches; Branch-scoped managers read-only | **Yes** (safest); revisit per customer demand |
-| D4 | Limits and pricing: server-side cap per Restaurant now (proposed 5), numeric per-package limit later; are extra numbers included in packages or an add-on? | Cap now; **owner decides pricing** |
-| D5 | Signed reference `WT2` binding the destination; `WT1` accepted 24 h then removed | **Yes** |
-| D6 | Two-release migration (A additive, B PK swap + flag), flag default off | **Yes** |
-| D7 | "Unlink": in v1 only the derived *Not in use* state, **no provider logout/delete** | **Yes** (no provider mutation) |
-| D8 | Branch-only Restaurants (no primary number) | **Out of scope**, keep primary required |
-| D9 | Guest "WhatsApp us" contact stays the primary number (does not follow the Branch) | **Keep** |
-| D10 | Test-message ownership step when a number is saved | **Not needed**: QR pairing + owner match is the proof |
-| D11 | Per-Branch / per-number breakdown in the Dashboard verified count | After M2, separate slice (receipts already have `branch_id`) |
-| D12 | Provider capacity test + licence/ToS review before enabling for customers | **Required** before M3 |
-| D13 | Orders in flight during a number change: accept uncounted (conservative) | **Accept** |
-| D14 | Real-device staging evidence is a release gate for M3 | **Yes** |
-| D15 | **Number release.** How a tenant's verified claim on a number is released when it stops using it (a different tenant legitimately takes the number): automatic release after a not-in-use period, an explicit owner action, or a Platform-team action | Recommend explicit owner action **plus** Platform-team override; no automatic release in v1 |
-| D16 | Gate G1: `WT2` issuing is flag-gated and starts only after release B; `WT1` accepted on the primary connection for 24 h | **Yes** |
-| D17 | Per-restaurant connection cap default (G8) | Proposed 5; owner decides |
+| D1 | Approve **U1** (unified screen on existing APIs) as a separate UX slice? | **Yes**, first (it is the Draft PR carrying this document, stabilised) |
+| D2 | Connection identity = `(Tenant, distinct number)`, shared by all Branches using it | **Yes** |
+| D3 | Who may pair: `restaurant.manage` + all branches; Branch-scoped managers read-only | **Yes** |
+| D4 | Limit **mechanism**: server-side env cap now; no numeric entitlement, **no pricing or packaging decision in this document** | **Yes** |
+| D5 | `WT2` binds destination, connection identity and generation; `WT1` retired by the last-issuance rule of §4.4 | **Yes** |
+| D6 | Migration M0–M6 with the point of no return at M4 and the corrected rollback matrix (§5) | **Yes** |
+| D7 | Provider side of a release: **accepted — disable that instance's webhook only after a durable, atomic revocation has committed**; no logout, no deletion (deletion stays a manual operator step); sessions and historical receipts preserved; a connection still used by another Branch is never disrupted (§4.1A). Replaces the earlier "no provider mutation at all" | **Accepted** |
+| D8 | Branch-only Restaurants (no primary number) | **Out of scope**, primary stays required |
+| D9 | Guest "WhatsApp us" contact stays the primary number | **Keep** |
+| D10 | Test-message ownership step when a number is saved | **Not needed**: QR pairing + fresh owner proof |
+| D11 | Per-Branch / per-number breakdown in the Dashboard count | After M4, separate slice |
+| D12 | Provider capacity test (G7) and a licence / terms review before enabling for customers | **Required** before M5 |
+| D13 | Orders in flight during a number change, a release or a setting switch: uncounted (conservative) | **Accept** |
+| D14 | Real-device staging evidence (V5) is a release gate for M5 | **Yes** |
+| D15 | **Number release:** explicit release by an authorized Restaurant OWNER, **plus** an audited Platform override; **no automatic release**; atomic claim and revocation, fresh ownership proof, immutable generation, no stale receipt acceptance (§4.1A) | **Yes** — this is the position to approve |
+| D16 | `WT2` issuance is a separate per-environment setting, on only after every process verifies `WT2` | **Yes** |
+| D17 | **Provisional pilot cap: 5 distinct connections per Restaurant including the primary** (retained), confirmed or lowered by G7 measurements; no commercial pricing | **Retained, provisional** |
+| D18 | Platform override requires **two distinct, authorized Platform actors** (requester + approver), a reason code, a free-text reason, a ticket reference and the full audit evidence of §4.1A | **Accepted** |
 
-Not authorised by approving this document (or by the U1 screen): customer identity or Customer Management, Loyalty, Ratings, messaging, any
-production migration/deploy, provider instance deletion, or Phase 6B.
+Not authorised by approving this document (or by the U1 screen): implementation of anything in §4–§5, customer identity or
+Customer Management, Loyalty, Ratings, messaging, any production migration/deploy, provider instance deletion, any pricing or
+packaging, or Phase 6B.
 
 ## 9. Proposed slices after approval
 
-1. **U1** — unified read-only screen + Help FAQ + copy (frontend only). 2. **M1 (release A)** — additive migration,
-`WT2` verifier, `overview` endpoint, tests. 3. **M2 (release B)** — PK swap, flag-gated multi-connection pairing UI/API.
-4. Staging real-device run and capacity test. 5. Per-Branch reporting. Each: one focused Draft PR, exact-head review,
-explicit merge approval; production migration and deployment are separate approvals.
+1. **U1** — unified screen (this Draft PR; frontend only). 2. **M1 (release A)** — expand schema, `WT2` verifier, claim-enforcing
+ingest, `overview`. 3. **M2** — `WT2` issuance setting. 4. **M3 (release C)** — dark multi-number code incl. release flows.
+5. G7 run and staging real-device run (V5, V8). 6. **M4** point-of-no-return migration, then M5 enablement. 7. **M6** `WT1`
+retirement per §4.4. 8. Per-Branch reporting. Each: one focused Draft PR, exact-head review, explicit merge approval;
+production migration and deployment are separate approvals. **All of this stays blocked pending approval of this revised
+contract and the G7 evidence.**

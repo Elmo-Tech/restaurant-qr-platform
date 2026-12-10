@@ -41,26 +41,37 @@ Additional dependencies already delivered: Smart Image Matching [#111](https://g
 
 ## 3A. Interim follow-ups requested 2026-12-10 (Phase 6B paused)
 
-Two independent Draft PRs; neither is merged or deployed, each needs review and a separate explicit merge approval. This
+Two independent Draft PRs (#139, #140); neither is merged or deployed, each needs review and a separate explicit merge approval. This
 section is deliberately additive so it does not conflict with the handoff narrative of #138 (which owns the header,
-section 1, section 2, section 5 and the restart prompt); fold it into those once #138 is merged.
+section 1, section 2, section 5 and the restart prompt); fold it into those once #138 is merged. #138 and #139 stay independent of #140; reconcile this
+section against the merged handoff only after their approved merges.
 
 1. **Help Assistant branding — [#139](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/139).** Frontend only: the existing
    animated Wayta cloche (`wayta-loader-light.gif`) replaces the generic chat icon in the Staff help launcher and mobile header
    entry (`WaytaClocheTile`); reduced motion gets the still mark, everyone else sees the animation for 4 s and then the still
    mark (WCAG 2.2.2). `npm run typecheck:web` on Node 24.23.0 passes; Help browser suite 75/75 (71 existing + 4 new).
-2. **Unified WhatsApp management — the Draft PR that carries this section.**
-   - *Documentation:* [WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md](../05-future-proposals/WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md)
-     (audit, UX, multi-number design, migration, costs, pre-implementation gate G1–G8, decision checklist D1–D17) and the
-     static prototype `evidence/whatsapp-management-prototype/`.
-   - *Implemented (U1, existing APIs only):* `/staff/restaurants/[id]/settings/whatsapp`. Shows the primary number, each
-     Branch's effective number, inherited / custom routing and the real primary connection status; authorized members can
-     change the primary number (`PATCH .../contact`), set / replace a Branch override and reset a Branch to inherit (partial
-     `PATCH .../branches/:id` with DEC-078's pair-bound confirmation); pairing reuses the existing card. Equality of numbers
-     is never "verified"; a distinct Branch number is explicitly **routing only**. No backend contract, schema, migration,
-     dependency or provider change.
-   - *Not approved / not started:* multi-number tracking. It stays blocked until gate G1–G8 is closed and the owner answers
-     D1–D17 (open: D15 number release, D17 connection cap, provider capacity measurement G7, rehearsal of the migration G5/G6).
+2. **Unified WhatsApp management — the Draft PR that carries this section ([#140](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/140)).**
+   - *Documentation, revision 2 (2026-12-10):* [WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md](../05-future-proposals/WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md)
+     — one connection per distinct number per Tenant; D15 as a design position (explicit authorized OWNER release or audited
+     Platform override, never automatic; atomic claim / revocation, fresh ownership proof, immutable generation, no stale receipt
+     acceptance); D17 provisional pilot cap of 5 distinct connections including the primary (retained), subject to measured capacity, no
+     pricing; D7 accepted (webhook disabling only after durable, atomic revocation; sessions and historical receipts preserved;
+     a connection still used by another Branch never disrupted); D18 accepted (two distinct authorized Platform actors for an
+     override, full audit evidence); `WT2` binding destination, connection identity and generation; `WT1` retired by its last possible issuance plus
+     validity window and clock skew; corrected migration / rollback guarantees with the point of no return at M4; **design gates
+     G1–G8** (owner approves) kept apart from **implementation verification gates V1–V9**; decisions D1–D18. G7 plan:
+     [WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md](../05-future-proposals/WHATSAPP_G7_STAGING_MEASUREMENT_PLAN.md) (**written, not run**; pilot of 5 restaurants, up to 25 connections, 2× headroom; the isolated
+     staging environment and 25 test accounts are missing and recorded in plan §8A — measurement does not start without them).
+   - *Implemented (U1, existing APIs only), stabilised before merge:* `/staff/restaurants/[id]/settings/whatsapp`. A connection is
+     "verified" only when the number the Backend returns equals the **current** primary number (a wrong-number or number-less
+     answer is "linked number differs"); status follows pairing writes (shown as unknown while one runs), the pairing card's reads
+     and a bounded 30 s visible-screen poll through the existing shared single-flight read (no duplicate requests); a Branch
+     list that failed to reload, is reloading or disagrees with the saved number is shown as stale with a retry and no edits,
+     never as current; late answers are dropped (sequence + abort); a refused read (403 / 404) clears what was shown. DEC-078's
+     pair-bound confirmation is untouched. The WhatsApp management unit and browser suites are in the regression workflow.
+     Backend, schema, migration, dependency and provider are unchanged.
+   - *Not approved / not started:* multi-number tracking. It stays blocked until the owner approves the revised contract
+     (D1–D18) **and** the G7 evidence exists.
    - Customer Management, Loyalty, Reviews & Ratings and Phase 6B remain paused.
 
 ## 4. Deferred feature backlog — preserve, do not implement
