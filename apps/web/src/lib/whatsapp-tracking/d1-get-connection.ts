@@ -4,6 +4,7 @@ type Flight = { controller: AbortController; promise: Promise<ConnectionView>; w
 const flights = new Map<string, Flight>();
 const listeners = new Map<string, Set<(mutationPending: boolean) => void>>();
 const mutations = new Map<string, number>();
+const resultListeners = new Map<string, Set<(connection: ConnectionView) => void>>();
 
 function notify(restaurantId: string): void {
   const pending = (mutations.get(restaurantId) ?? 0) > 0;
@@ -44,6 +45,21 @@ export function subscribeDashboardConnection(restaurantId: string, listener: (mu
   };
 }
 
+/**
+ * Every consumer on the page (pairing card, unified management screen) reads through the same in-flight request. A result
+ * is announced once per completed request, and only while that request is still the current one: a read superseded by a
+ * pairing write or an explicit invalidation never reaches a listener. Nothing is cached; a later read asks the Backend again.
+ */
+export function subscribeDashboardConnectionResults(restaurantId: string, listener: (connection: ConnectionView) => void): () => void {
+  let group = resultListeners.get(restaurantId);
+  if (!group) resultListeners.set(restaurantId, group = new Set());
+  group.add(listener);
+  return () => {
+    group.delete(listener);
+    if (group.size === 0 && resultListeners.get(restaurantId) === group) resultListeners.delete(restaurantId);
+  };
+}
+
 /** Share only an in-flight read, never a cached connection result or pairing response. */
 export function getDashboardConnection(restaurantId: string, signal: AbortSignal): Promise<ConnectionView> {
   if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
@@ -66,7 +82,11 @@ export function getDashboardConnection(restaurantId: string, signal: AbortSignal
     flight = { controller, promise, waiters: 0 };
     flights.set(restaurantId, flight);
     const current = flight;
-    void promise.then(() => { if (flights.get(restaurantId) === current) flights.delete(restaurantId); }, () => { if (flights.get(restaurantId) === current) flights.delete(restaurantId); });
+    void promise.then(value => {
+      if (flights.get(restaurantId) !== current) return;
+      flights.delete(restaurantId);
+      resultListeners.get(restaurantId)?.forEach(listener => { try { listener(value); } catch { /* one consumer must not break the others */ } });
+    }, () => { if (flights.get(restaurantId) === current) flights.delete(restaurantId); });
   }
   const current = flight;
   current.waiters++;

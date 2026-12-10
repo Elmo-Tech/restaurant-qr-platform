@@ -59,7 +59,27 @@ function newState({ primary = PRIMARY, overrides, connection = 'verified', failB
     forbidBranchPatch: false,
     /** How many Branch list reads answer 500 before it works. */
     failBranches,
+    /** The number the fake device reports (digits) for kind 'verified'; default = the original primary number. */
+    deviceNumber: digits(PRIMARY),
+    /** Answers 403 (the member's authority changed) for the Branch list / the connection read. */
+    denyBranches: false,
+    denyConnection: false,
+    /** One-shot: the NEXT connection / Branch list read is answered (with the body it had when asked) only after `release()`. */
+    holdConnection: null,
+    holdBranches: null,
+    /** The pairing write (POST .../connect) is answered after `release()`. */
+    holdConnect: null,
+    connectCalls: 0,
+    /** What the next connect answer is: the connection kind the following reads return. */
+    connectOutcome: 'verified-current',
   };
+}
+
+/** A gate a test opens when it wants a held answer delivered (late, after the page has moved on). */
+function newGate() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  return { promise, release };
 }
 const MAADI = 'b0000000-0000-4000-8000-000000000001';
 const ZAMALEK = 'b0000000-0000-4000-8000-000000000002';
@@ -73,9 +93,13 @@ function branchView(state, id) {
   };
 }
 
-function connectionBody(kind) {
+function connectionBody(kind, state) {
   const common = { qrCode: null, qrText: null, pairingCodeEnabled: false };
-  if (kind === 'verified') return { connected: true, state: 'CONNECTED', number: digits(PRIMARY), ...common };
+  if (kind === 'verified') return { connected: true, state: 'CONNECTED', number: state.deviceNumber, ...common };
+  // A device linked for the number the Restaurant holds NOW (what the real Backend answers once it is paired).
+  if (kind === 'verified-current') return { connected: true, state: 'CONNECTED', number: digits(state.primary), ...common };
+  // A connected device that names no number at all.
+  if (kind === 'verified-unnamed') return { connected: true, state: 'CONNECTED', number: null, ...common };
   if (kind === 'not-configured') return { connected: false, state: 'NOT_CONFIGURED', number: null, ...common };
   return { connected: false, state: 'NOT_CONNECTED', number: null, ...common };
 }
@@ -107,13 +131,38 @@ async function installApi(page, state) {
       return route.continue();
     }
 
+    if (request.method() === 'POST' && url.pathname.endsWith('/whatsapp-tracking/connect')) {
+      // The pairing write. Held until the test releases it; afterwards the fake device is linked as `connectOutcome` says.
+      state.connectCalls += 1;
+      if (state.holdConnect) await state.holdConnect.promise;
+      state.connection = state.connectOutcome;
+      return send(200, { data: { ...connectionBody('not-linked', state) } });
+    }
+
     if (url.pathname.includes('/whatsapp-tracking/connection')) {
       state.connectionReads += 1;
+      if (state.denyConnection) return fail(403, 'PERMISSION_DENIED');
       if (state.connection === 'unavailable') return fail(503, 'WHATSAPP_PROVIDER_UNAVAILABLE');
-      return send(200, { data: connectionBody(state.connection) });
+      const answer = { data: connectionBody(state.connection, state) };
+      if (state.holdConnection) {
+        const gate = state.holdConnection;
+        state.holdConnection = null;
+        await gate.promise;
+        // The page may have given up on this read by now (aborted): delivering it late is exactly the point.
+        return send(200, answer).catch(() => undefined);
+      }
+      return send(200, answer);
     }
 
     const branchMatch = /\/branches\/([^/]+)$/.exec(url.pathname);
+    if (request.method() === 'GET' && !branchMatch && state.denyBranches) return fail(403, 'PERMISSION_DENIED');
+    if (request.method() === 'GET' && !branchMatch && state.holdBranches) {
+      const gate = state.holdBranches;
+      state.holdBranches = null;
+      const answer = { data: Object.keys(state.branches).map((id) => branchView(state, id)) };
+      await gate.promise;
+      return send(200, answer).catch(() => undefined);
+    }
     if (request.method() === 'GET' && !branchMatch && state.failBranches > 0) {
       state.failBranches -= 1;
       return fail(500, 'INTERNAL_ERROR');
@@ -153,7 +202,7 @@ async function installApi(page, state) {
 /** Opens the unified screen under the fakes and waits for the Branch rows (or the empty / failed state). */
 async function open(page, context, {
   locale = 'en', permissions = ALL, allBranches = true, primary = PRIMARY, ordering = true, connection = 'verified',
-  features, overrides, failBranches = 0, path = '/settings/whatsapp', wait = 'rows',
+  features, overrides, failBranches = 0, path = '/settings/whatsapp', wait = 'rows', clock = false,
 } = {}) {
   const state = newState({ primary, connection, overrides, failBranches });
   await base.start(context, {
@@ -165,6 +214,8 @@ async function open(page, context, {
     },
   });
   await installApi(page, state);
+  // Fake timers (set before any page script runs) let a test move the polling window without waiting for it.
+  if (clock) await page.clock.install();
   // The shared dev harness occasionally serves a page whose server-side session read or first client calls never
   // complete (a stale keep-alive socket to the previous test's stub). One reload makes that a non-event; the assertions
   // themselves are never retried or loosened.
@@ -178,9 +229,19 @@ async function open(page, context, {
   return state;
 }
 
+/** Changes the primary number through the dialog and its explicit confirmation; resolves once the success toast shows. */
+async function changePrimary(page, number) {
+  await page.locator('[data-testid="wa-primary-edit"]').click();
+  const panel = page.getByRole('dialog');
+  await panel.locator('#wa-primary-number').fill(number);
+  await panel.getByRole('button', { name: msg('en', 'waMgmt.primary.dialog.save') }).click();
+  await panel.getByRole('button', { name: msg('en', 'waMgmt.primary.dialog.confirm') }).click();
+  await expect(page.getByText(msg('en', 'waMgmt.primary.dialog.saved'))).toBeVisible();
+}
+
 const rowOf = (page, id) => page.locator(`[data-testid="wa-branch-${id}"]`);
 
 module.exports = {
-  ...base, BASE, ALL, BRANCH_MANAGER, PRIMARY, NILE, ALEX, NEW_PRIMARY, MAADI, ZAMALEK, NILE_ID, digits, open, rowOf, expect, msg,
+  ...base, newGate, BASE, ALL, BRANCH_MANAGER, PRIMARY, NILE, ALEX, NEW_PRIMARY, MAADI, ZAMALEK, NILE_ID, digits, open, changePrimary, rowOf, expect, msg,
   stopStub: base.stopStub,
 };

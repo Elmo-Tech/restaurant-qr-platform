@@ -32,16 +32,24 @@ export default async function WhatsappManagementPage({ params }: {
   }
   if (!canViewRestaurantSettings(member)) return <Alert variant="error">{t('guard.noPermission.settings')}</Alert>;
 
+  const access = {
+    entitled: member.restaurant.features.WHATSAPP_ORDERING,
+    canViewBranches: canViewBranches(member),
+    canManageRestaurant: canManageLanguages(member),
+    canEditBranchNumbers: canEditBranchWhatsapp(member),
+    canReadConnection: member.allBranches && canViewRestaurantSettings(member),
+  };
+
   return (
+    // Keyed by Restaurant and by every permission bit: a different Restaurant, or a Membership whose authority changed
+    // (delivered by `router.refresh()` or a navigation), starts from an empty client state, so no Branch or connection
+    // data read under the old tenant or authority survives and no late answer can be applied to the new one.
     <WhatsappManagementWorkspace
+      key={`${restaurantId}:${Object.values(access).map((flag) => (flag ? 1 : 0)).join('')}`}
       restaurantId={restaurantId}
       initialPrimary={member.restaurant.contact.whatsapp ?? null}
       initialOrderingEnabled={member.restaurant.whatsappOrderingEnabled}
-      entitled={member.restaurant.features.WHATSAPP_ORDERING}
-      canViewBranches={canViewBranches(member)}
-      canManageRestaurant={canManageLanguages(member)}
-      canEditBranchNumbers={canEditBranchWhatsapp(member)}
-      canReadConnection={member.allBranches && canViewRestaurantSettings(member)}
+      {...access}
     />
   );
 }

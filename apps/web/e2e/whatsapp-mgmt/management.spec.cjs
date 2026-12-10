@@ -262,10 +262,11 @@ test('Arabic desktop', async ({ page, context }) => {
 });
 
 test('the branches list failing shows an error with a retry, not an empty list', async ({ page, context }) => {
-  // Next's dev server runs effects twice, so two failing reads cover the one request a production build makes.
-  await h.open(page, context, { failBranches: 2, wait: 'none' });
+  // Every read fails until the test says otherwise (the number of reads Next's dev server makes on mount varies).
+  const state = await h.open(page, context, { failBranches: 1000, wait: 'none' });
   await expect(page.getByText(msg('en', 'waMgmt.branches.loadFailed'))).toBeVisible();
   await expect(page.getByText(msg('en', 'waMgmt.branches.empty'))).toHaveCount(0);
+  state.failBranches = 0;
   await page.getByRole('button', { name: msg('en', 'waMgmt.branches.retry') }).click();
   await expect(page.locator('[data-testid="wa-branch-list"]')).toBeVisible();
 });

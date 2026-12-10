@@ -6,9 +6,10 @@ import QRCode from 'qrcode';
 import { Button } from '../../../../../../components/ui/Button';
 import { IconQr, IconPhonePreview } from '../../../../../../components/staff/icons';
 import { connectWhatsapp, connectWhatsappByCode, type ConnectionView } from '../../../../../../lib/whatsapp-tracking/api';
-import { beginDashboardConnectionMutation, endDashboardConnectionMutation, getDashboardConnection } from '../../../../../../lib/whatsapp-tracking/d1-get-connection';
+import { beginDashboardConnectionMutation, endDashboardConnectionMutation, getDashboardConnection, subscribeDashboardConnectionResults } from '../../../../../../lib/whatsapp-tracking/d1-get-connection';
 import { useStaffI18n } from '../../../../../../lib/i18n/client';
 import { ApiError } from '../../../../../../lib/api/errors';
+import { sameNumber } from '../../../../../../lib/whatsapp-management/model';
 
 interface Props {
   restaurantId: string;
@@ -16,6 +17,12 @@ interface Props {
   canManage: boolean;
   hasWhatsappNumber: boolean;
   orderingEnabled: boolean;
+  /**
+   * The current primary number the caller holds. When given, a connected device counts as connected only if the number
+   * the Backend reports for it is this number (a device for any other number is not "number verified"). Omitted = the
+   * Backend's own `connected` answer, as before.
+   */
+  expectedNumber?: string | null;
 }
 
 interface PairingQr {
@@ -33,7 +40,7 @@ type PairMethod = 'QR' | 'CODE';
  * erase an active QR until the real server reports CONNECTED.
  */
 export function WhatsappConnectionCard({
-  restaurantId, canManage, hasWhatsappNumber, orderingEnabled,
+  restaurantId, canManage, hasWhatsappNumber, orderingEnabled, expectedNumber,
 }: Props) {
   const { locale } = useStaffI18n();
   const ar = locale.startsWith('ar');
@@ -52,7 +59,8 @@ export function WhatsappConnectionCard({
   const currentSnapshot = snapshot?.restaurantId === restaurantId ? snapshot : null;
   const connection = currentSnapshot?.connection ?? null;
   const loading = !currentSnapshot;
-  const connected = Boolean(!busy && !currentSnapshot?.failed && hasWhatsappNumber && orderingEnabled && connection?.connected);
+  const numberMismatch = Boolean(connection?.connected && expectedNumber !== undefined && !sameNumber(connection.number, expectedNumber));
+  const connected = Boolean(!busy && !currentSnapshot?.failed && hasWhatsappNumber && orderingEnabled && connection?.connected && !numberMismatch);
   const qrText = pairMethod === 'QR' ? pairing?.qrText : null;
   const qrSrc = pairing?.qrCode ?? (qrText && renderedQr?.text === qrText ? renderedQr.url : null);
   const pairingCode = pairMethod === 'CODE' ? pairing?.pairingCode ?? null : null;
@@ -98,9 +106,18 @@ export function WhatsappConnectionCard({
     });
     const onVisibility = () => { if (document.visibilityState === 'visible') void refresh(); };
     document.addEventListener('visibilitychange', onVisibility);
+    // A read another consumer on this page completed (the unified management screen polls and refreshes) is the same
+    // truth: take it instead of showing an older answer. Never while this card's own read or pairing write is running.
+    const unsubscribeResults = subscribeDashboardConnectionResults(restaurantId, current => {
+      if (!currentScope.active || currentScope.request || currentScope.mutation) return;
+      setSnapshot({ restaurantId, connection: current, failed: false, checkedAt: Date.now() });
+      if (current.connected) setPairing(null);
+      if (current.pairingCodeEnabled !== true) setPairing(previous => previous?.pairingCode ? null : previous);
+    });
     return () => {
       currentScope.active = false;
       currentScope.request?.abort();
+      unsubscribeResults();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [refresh, restaurantId]);
@@ -207,6 +224,8 @@ export function WhatsappConnectionCard({
         ? (ar ? 'جاري التحقق...' : 'Checking connection...')
         : currentSnapshot?.failed
           ? (ar ? 'حالة الاتصال غير مؤكدة' : 'Connection status unknown')
+          : numberMismatch
+          ? (ar ? 'الجهاز المربوط لرقم مختلف' : 'Linked device is for a different number')
           : connected
           ? (ar ? 'متصل · الرقم مؤكد' : 'Connected · number verified')
           : connection?.state === 'NOT_CONFIGURED'

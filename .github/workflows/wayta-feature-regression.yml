@@ -119,6 +119,13 @@ jobs:
           apps/web/src/lib/staff/setup-d1-*.test.mjs
           apps/web/src/lib/whatsapp-tracking/*.test.mjs
 
+      # U1: the unified WhatsApp management view model (VERIFIED only for the current primary number, stale / pending /
+      # refused states, bounded polling). Its shared connection read is covered by the whatsapp-tracking tests above.
+      - name: WhatsApp management view model (U1, unit)
+        run: >-
+          node --experimental-strip-types --test
+          apps/web/src/lib/whatsapp-management/*.test.mjs
+
       - name: Dashboard D2 permission-aware action queue and destinations
         run: >-
           node --experimental-strip-types --test
@@ -401,6 +408,12 @@ jobs:
           'src/app/staff/restaurants/[restaurantId]/settings/delivery/page.tsx'
           'src/app/staff/restaurants/[restaurantId]/settings/delivery/DeliveryWorkspace.tsx'
           'src/app/staff/restaurants/[restaurantId]/settings/languages/LanguagesWorkspace.tsx'
+          'src/app/staff/restaurants/[restaurantId]/settings/whatsapp'
+          'src/app/staff/restaurants/[restaurantId]/settings/ordering/WhatsappConnectionCard.tsx'
+          src/lib/whatsapp-management
+          src/lib/whatsapp-tracking
+          src/lib/branches/api.ts
+          src/lib/i18n/messages/whatsappManagement.ts
 
   tables-browser:
     # Tables runners use a local API fixture, not a real Backend or database.
@@ -487,6 +500,12 @@ jobs:
         env:
           K2_SKIP_BROWSER_INSTALL: '1'
           K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/help-f2
+        run: bash apps/web/e2e/kitchen-k2/run.sh
+      - name: WhatsApp management (U1) browser regressions
+        if: ${{ !cancelled() }}
+        env:
+          K2_SKIP_BROWSER_INSTALL: '1'
+          K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/whatsapp-mgmt
         run: bash apps/web/e2e/kitchen-k2/run.sh
       - name: Keep the browser run logs, traces and RTL / LTR screenshots
         if: always()

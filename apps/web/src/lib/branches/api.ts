@@ -7,8 +7,8 @@ function branchesPath(restaurantId: string): string {
   return `/restaurants/${restaurantId}/branches`;
 }
 
-export async function listBranches(restaurantId: string): Promise<BranchItem[]> {
-  const body = await apiFetch<{ data: BranchItem[] }>(branchesPath(restaurantId));
+export async function listBranches(restaurantId: string, options: { signal?: AbortSignal } = {}): Promise<BranchItem[]> {
+  const body = await apiFetch<{ data: BranchItem[] }>(branchesPath(restaurantId), { signal: options.signal });
   return body.data;
 }
 
