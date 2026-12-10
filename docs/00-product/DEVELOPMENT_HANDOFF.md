@@ -39,6 +39,30 @@ Additional dependencies already delivered: Smart Image Matching [#111](https://g
 - **F1:** DEC-078, [Branch WhatsApp routing](../02-technical/BRANCH_WHATSAPP_ROUTING.md). Pickup/Delivery destination from the authoritative active, tenant-scoped selected Branch, optional validated branch number else restaurant primary; invalid configured override fails closed. Distinct numbers route but are untracked; same number retains primary tracking. Primary number remains required; general Guest contact stays restaurant primary. Only branches.manage plus all-branches membership may set/reset; exact current/next effective destination confirmation, transaction/row locks, fresh 409 pair after conflict. No implied permission to add connections, claim delivery, or collect new customer data. Additive migration `20261207130000_branch_whatsapp_number` (nullable).
 - **F2:** [Staff Help Assistant](../03-ui-ux/STAFF_HELP_ASSISTANT_IMPLEMENTATION.md). Rule-based, read-only, bilingual, curated FAQs with safe navigation; no LLM, external API, new dependency, schema or Guest assistant. Keep capability/entitlement/branch/status gating, refresh successful contact/ordering saves, mobile header entry on sticky-action pages, 44px targets, keyboard/focus behavior and fallback. Staff dark theme is not implemented; dark-token tests do not prove a Staff dark theme.
 
+## 3A. Interim follow-ups requested 2026-12-10 (Phase 6B paused)
+
+Two independent Draft PRs; neither is merged or deployed, each needs review and a separate explicit merge approval. This
+section is deliberately additive so it does not conflict with the handoff narrative of #138 (which owns the header,
+section 1, section 2, section 5 and the restart prompt); fold it into those once #138 is merged.
+
+1. **Help Assistant branding — [#139](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/139).** Frontend only: the existing
+   animated Wayta cloche (`wayta-loader-light.gif`) replaces the generic chat icon in the Staff help launcher and mobile header
+   entry (`WaytaClocheTile`); reduced motion gets the still mark, everyone else sees the animation for 4 s and then the still
+   mark (WCAG 2.2.2). `npm run typecheck:web` on Node 24.23.0 passes; Help browser suite 75/75 (71 existing + 4 new).
+2. **Unified WhatsApp management — the Draft PR that carries this section.**
+   - *Documentation:* [WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md](../05-future-proposals/WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md)
+     (audit, UX, multi-number design, migration, costs, pre-implementation gate G1–G8, decision checklist D1–D17) and the
+     static prototype `evidence/whatsapp-management-prototype/`.
+   - *Implemented (U1, existing APIs only):* `/staff/restaurants/[id]/settings/whatsapp`. Shows the primary number, each
+     Branch's effective number, inherited / custom routing and the real primary connection status; authorized members can
+     change the primary number (`PATCH .../contact`), set / replace a Branch override and reset a Branch to inherit (partial
+     `PATCH .../branches/:id` with DEC-078's pair-bound confirmation); pairing reuses the existing card. Equality of numbers
+     is never "verified"; a distinct Branch number is explicitly **routing only**. No backend contract, schema, migration,
+     dependency or provider change.
+   - *Not approved / not started:* multi-number tracking. It stays blocked until gate G1–G8 is closed and the owner answers
+     D1–D17 (open: D15 number release, D17 connection cap, provider capacity measurement G7, rehearsal of the migration G5/G6).
+   - Customer Management, Loyalty, Reviews & Ratings and Phase 6B remain paused.
+
 ## 4. Deferred feature backlog — preserve, do not implement
 
 The owner requested the four features on 2026-12-07. F1/F2 are merged (2 of 4); on 2026-12-08 the owner paused F3/F4 to resume UX. These are goals and proposed work slices, not approved schemas or API contracts.

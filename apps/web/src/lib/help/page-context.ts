@@ -26,6 +26,7 @@ const RULES: readonly PageRule[] = [
   { root: '/settings/announcements', page: { labelKey: 'menuHub.announcements', topics: ['design', 'menu'] } },
   { root: '/settings/suggestions', page: { labelKey: 'menuHub.suggestions', topics: ['design', 'products'] } },
   { root: '/settings/guest-qr', page: { labelKey: 'menuHub.share', topics: ['qr', 'design'] } },
+  { root: '/settings/whatsapp', page: { labelKey: 'waMgmt.title', topics: ['whatsapp', 'branches'] } },
   { root: '/settings/branches', page: { labelKey: 'settingsHub.branches', topics: ['branches', 'whatsapp'] } },
   { root: '/settings/hours', page: { labelKey: 'settingsHub.hours', topics: ['branches', 'orders'] } },
   { root: '/settings/delivery', page: { labelKey: 'settingsHub.delivery', topics: ['branches', 'orders'] } },

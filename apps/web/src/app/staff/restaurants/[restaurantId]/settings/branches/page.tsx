@@ -70,6 +70,7 @@ export default async function BranchesSettingsPage({ params }: BranchesSettingsP
       canCreate={canCreateBranch(membership)}
       canViewDelivery={canViewRestaurantSettings(membership)}
       canEditWhatsapp={canEditBranchWhatsapp(membership)}
+      showWhatsappLink={membership.restaurant.features.WHATSAPP_ORDERING}
     />
   );
 }

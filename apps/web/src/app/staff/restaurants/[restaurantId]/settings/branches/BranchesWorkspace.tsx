@@ -35,6 +35,8 @@ export interface BranchesWorkspaceProps {
   canViewDelivery: boolean;
   /** DEC-078: `branches.manage` AND all-branches scope -- may choose a Branch's WhatsApp destination. UX only. */
   canEditWhatsapp: boolean;
+  /** The package includes WhatsApp ordering: link to the unified WhatsApp management screen. Optional, UX only. */
+  showWhatsappLink?: boolean;
 }
 
 function browserTimezone(): string {
@@ -59,6 +61,7 @@ export function BranchesWorkspace({
   canCreate,
   canViewDelivery,
   canEditWhatsapp,
+  showWhatsappLink = false,
 }: BranchesWorkspaceProps) {
   const { t, locale } = useStaffI18n();
   const [branches, setBranches] = useState<BranchItem[] | null>(null);
@@ -144,7 +147,21 @@ export function BranchesWorkspace({
   return (
     <div className="flex flex-col gap-6">
       <SettingsBackLink restaurantId={restaurantId} />
-      <PageHeader title={t('settingsHub.branches')} description={t('settingsHub.branches.description')} />
+      <PageHeader
+        title={t('settingsHub.branches')}
+        description={t('settingsHub.branches.description')}
+        actions={
+          showWhatsappLink ? (
+            <Link
+              href={`/staff/restaurants/${encodeURIComponent(restaurantId)}/settings/whatsapp`}
+              data-testid="branches-whatsapp-management-link"
+              className="inline-flex min-h-11 items-center rounded-lg border border-border bg-card px-4 py-2 text-sm font-semibold text-primary hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              {t('waMgmt.entry')}
+            </Link>
+          ) : undefined
+        }
+      />
 
       <SectionCard
         title={t('branches.heading')}
