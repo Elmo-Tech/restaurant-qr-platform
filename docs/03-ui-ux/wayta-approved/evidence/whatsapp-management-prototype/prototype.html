@@ -1,0 +1,251 @@
+<!doctype html>
+<!--
+  PROTOTYPE ONLY -- NOT PRODUCT CODE, NOT APPROVED, NOT WIRED TO ANY API.
+  Static, self-contained (no framework, no network). Sample data is fictional.
+  Purpose: let the owner judge the unified WhatsApp management screen (routing vs verified tracking) before any
+  backend contract or schema change. Open it in a browser; the EN / AR switch flips direction; the "Scenario"
+  switch shows the same screen as it is TODAY (distinct Branch numbers are untracked) and AFTER multi-number tracking.
+  Design record: docs/05-future-proposals/WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md
+-->
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatsApp management - prototype</title>
+<style>
+  :root{--saffron:#F5A524;--ink:#12100E;--cream:#FBF6EE;--burnt:#A9580A;--card:#fff;--line:#E7DFD2;--muted:#6B6258;
+    --ok:#17794A;--ok-bg:#E6F4EC;--warn:#8A5300;--warn-bg:#FFF1D6;--bad:#A12626;--bad-bg:#FBE7E7;--info:#33516B;--info-bg:#E8EFF5;--idle:#5B544C;--idle-bg:#EEE9E1}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.55 system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:var(--cream);color:var(--ink)}
+  .bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:10px 20px;background:var(--ink);color:#fff;font-size:13px}
+  .bar b{color:var(--saffron)}
+  .seg{display:inline-flex;border:1px solid #5a534b;border-radius:999px;overflow:hidden}
+  .seg button{all:unset;cursor:pointer;padding:5px 12px;font-size:13px;color:#fff}
+  .seg button[aria-pressed=true]{background:var(--saffron);color:var(--ink);font-weight:700}
+  .seg button:focus-visible{outline:2px solid #fff;outline-offset:-2px}
+  main{max-width:1040px;margin:0 auto;padding:20px 16px 56px}
+  h1{font-size:24px;margin:4px 0 2px}
+  h2{font-size:17px;margin:0 0 8px}
+  .sub{color:var(--muted);margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:16px}
+  .two{display:grid;gap:12px;grid-template-columns:1fr 1fr}
+  @media(max-width:720px){.two{grid-template-columns:1fr}}
+  .layer{border-radius:12px;padding:12px 14px;border:1px solid var(--line)}
+  .layer.route{background:var(--info-bg);border-color:#C9D8E5}
+  .layer.track{background:var(--ok-bg);border-color:#BFE0CE}
+  .layer h3{margin:0 0 4px;font-size:15px}
+  .layer p{margin:0;font-size:14px}
+  .badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:2px 10px;font-size:12.5px;font-weight:700;white-space:nowrap}
+  .b-ok{background:var(--ok-bg);color:var(--ok)} .b-warn{background:var(--warn-bg);color:var(--warn)}
+  .b-bad{background:var(--bad-bg);color:var(--bad)} .b-info{background:var(--info-bg);color:var(--info)} .b-idle{background:var(--idle-bg);color:var(--idle)}
+  .dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+  bdi.num{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums;font-weight:700}
+  .primary{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}
+  .primary .n{font-size:20px}
+  .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:#fff;color:var(--ink);font:inherit;font-weight:700;cursor:pointer;text-decoration:none}
+  .btn.p{background:var(--saffron);border-color:var(--saffron)}
+  .btn:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+  .row{display:grid;grid-template-columns:1.1fr 1.3fr 1.4fr 150px;gap:12px;align-items:center;padding:12px 4px;border-top:1px solid var(--line)}
+  .row.head{border-top:0;color:var(--muted);font-size:12.5px;font-weight:700;padding-top:0}
+  .row small{display:block;color:var(--muted);font-size:12.5px}
+  @media(max-width:820px){
+    .row.head{display:none}
+    .row{grid-template-columns:1fr;gap:6px;border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+    .row [data-l]::before{content:attr(data-l) ": ";color:var(--muted);font-size:12.5px;font-weight:700}
+  }
+  @media(min-width:821px){.row.nums{grid-template-columns:1.1fr 1.7fr 1.2fr 150px}}
+  .row>*{min-width:0;overflow-wrap:anywhere}
+  .states{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+  .st{border:1px solid var(--line);border-radius:12px;padding:12px;background:#fff}
+  .st p{margin:6px 0 0;font-size:13.5px;color:var(--muted)}
+  details.help{margin-top:10px} details.help summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
+  .note{font-size:13px;color:var(--muted);margin:8px 0 0}
+  .ro{background:var(--idle-bg);border-radius:10px;padding:8px 12px;font-size:13.5px;margin-bottom:12px}
+  [hidden]{display:none!important}
+  @media(prefers-reduced-motion:no-preference){.badge{transition:background .2s}}
+</style>
+</head>
+<body>
+<div class="bar" role="toolbar" aria-label="Prototype controls">
+  <span><b>PROTOTYPE</b> &middot; sample data &middot; not product code <span data-i="pBar"></span></span>
+  <span style="display:flex;gap:12px;flex-wrap:wrap">
+    <span class="seg" role="group" aria-label="Language"><button type="button" data-lang="en" aria-pressed="true">EN</button><button type="button" data-lang="ar" aria-pressed="false">AR</button></span>
+    <span class="seg" role="group" aria-label="Scenario"><button type="button" data-scn="today" aria-pressed="false" data-i="scnToday"></button><button type="button" data-scn="after" aria-pressed="true" data-i="scnAfter"></button></span>
+    <span class="seg" role="group" aria-label="Viewer"><button type="button" data-who="all" aria-pressed="true" data-i="whoAll"></button><button type="button" data-who="branch" aria-pressed="false" data-i="whoBranch"></button></span>
+  </span>
+</div>
+
+<main>
+  <h1 data-i="title"></h1>
+  <p class="sub" data-i="sub"></p>
+
+  <section class="card" aria-labelledby="how">
+    <h2 id="how" data-i="howTitle"></h2>
+    <div class="two">
+      <div class="layer route"><h3 data-i="routeH"></h3><p data-i="routeP"></p></div>
+      <div class="layer track"><h3 data-i="trackH"></h3><p data-i="trackP"></p></div>
+    </div>
+    <p class="note" data-i="howNote"></p>
+  </section>
+
+  <div class="ro" id="roBanner" hidden data-i="roBanner"></div>
+
+  <section class="card" aria-labelledby="prim">
+    <h2 id="prim" data-i="primTitle"></h2>
+    <div class="primary">
+      <div>
+        <div class="n"><bdi class="num">+20 100 555 0100</bdi></div>
+        <small class="note" data-i="primNote"></small>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <span class="badge b-ok"><span class="dot"></span><span data-i="stVerified"></span></span>
+        <a class="btn" href="#" data-i="editInProfile" data-owner></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="br">
+    <h2 id="br" data-i="brTitle"></h2>
+    <div class="row head" aria-hidden="true"><div data-i="colBranch"></div><div data-i="colNumber"></div><div data-i="colTracking"></div><div></div></div>
+    <div id="rows"></div>
+  </section>
+
+  <section class="card" aria-labelledby="nums" data-after-only>
+    <h2 id="nums" data-i="numsTitle"></h2>
+    <p class="sub" data-i="numsSub"></p>
+    <div id="numRows"></div>
+  </section>
+
+  <section class="card" aria-labelledby="sts">
+    <h2 id="sts" data-i="stsTitle"></h2>
+    <div class="states" id="states"></div>
+  </section>
+
+  <details class="card help"><summary data-i="faqTitle"></summary><div id="faq"></div></details>
+</main>
+
+<script>
+const T={
+en:{pBar:"",title:"WhatsApp orders",sub:"One place to see where each branch's WhatsApp orders go, and whether Wayta can confirm they arrived.",
+scnToday:"Today (F1)",scnAfter:"After multi-number",whoAll:"All branches",whoBranch:"Branch manager",
+howTitle:"Two different things",routeH:"1. Routing - where the message goes",routeP:"The WhatsApp number the customer's order opens. A branch uses its own number, or inherits the restaurant's.",
+trackH:"2. Verified tracking - Wayta confirms it arrived",trackP:"Only when that number is linked to Wayta and the customer's signed order message is received do we count it. Opening WhatsApp alone is never counted.",
+howNote:"A number can route without being tracked. Tracking never means the order was accepted, prepared or paid.",
+roBanner:"You manage specific branches. You can see where your branches' orders go, but only a manager with access to all branches can change numbers or link devices.",
+primTitle:"Restaurant number (primary)",primNote:"Used by every branch that has no number of its own, and for the guest 'WhatsApp us' button.",editInProfile:"Edit in Profile",
+brTitle:"Branches",colBranch:"Branch",colNumber:"Receives orders on",colTracking:"Verified tracking",
+inherit:"Inherited from restaurant",custom:"Custom branch number",same:"Custom, same as restaurant number",
+stVerified:"Verified - linked",stNotLinked:"Not linked",stWaiting:"Waiting for device",stMismatch:"Wrong number linked",stDown:"Provider unavailable",stUntracked:"Not tracked",stOff:"WhatsApp ordering is off",stNotUsed:"Not in use",
+actConnect:"Link this number",actReconnect:"Re-link",actChange:"Change number",actView:"View",
+untrackedTodayHelp:"Orders still go to this number, but Wayta cannot verify they arrived.",
+notLinkedHelp:"Orders go to this number. Link it to count verified orders.",
+sharedWith:"Shared with %n other branch",sharedWithP:"Shared with %n other branches",
+numsTitle:"Numbers and their connections",numsSub:"Each distinct number needs one linked device. Branches that share a number share one connection - you never link the same number twice.",
+usedBy:"Used by",branchesWord:"branches",
+stsTitle:"What each status means",
+s_ver:"Wayta can verify orders sent to this number. Each verified order is a received message, not an accepted one.",
+s_nl:"Routing works. No device is linked, so arrivals cannot be verified. Link the number to start counting.",
+s_wait:"A pairing QR was requested but the device is not linked yet. Scan it from the WhatsApp that owns this number.",
+s_mis:"A device is linked, but it is not this number. Orders are not counted until the right device is linked. Nothing was deleted.",
+s_down:"We could not reach the connection service. Orders still reach the number. Try again shortly.",
+s_unt:"Today's behaviour for a distinct branch number: it routes, but no connection exists for it.",
+s_off:"The restaurant switch is off, so the app takes pickup and delivery orders instead and nothing routes to WhatsApp.",
+s_nu:"A linked number that no branch or restaurant uses any more. It is kept, not deleted; you can unlink it.",
+faqTitle:"Common questions",
+q1:"Why does a branch show 'Not linked'?",a1:"It has its own WhatsApp number but nobody has linked a device for it yet. Orders still reach the number. Only the verified count is missing.",
+q2:"Do two branches with the same number need two links?",a2:"No. One verified connection is reused for every branch that routes to that number. Verified orders still show which branch each came from.",
+q3:"Does 'Verified' mean the order was accepted?",a3:"No. It means Wayta received the customer's signed message on a linked device. Accepting, preparing and payment stay in the restaurant's hands.",
+q4:"What if I change a branch number?",a4:"You confirm the change first. The old number's link stays until you unlink it, but it stops counting for that branch.",
+bTitle:"Branch"},
+ar:{pBar:"",title:"طلبات واتساب",sub:"مكان واحد يوضح إلى أين تذهب طلبات واتساب لكل فرع، وهل تستطيع ويتا تأكيد وصولها.",
+scnToday:"الوضع الحالي (F1)",scnAfter:"بعد تعدد الأرقام",whoAll:"كل الفروع",whoBranch:"مدير فرع",
+howTitle:"شيئان مختلفان",routeH:"١. التوجيه - أين تذهب الرسالة",routeP:"رقم واتساب الذي يفتحه طلب العميل. يستخدم الفرع رقمه الخاص أو يرث رقم المطعم.",
+trackH:"٢. التتبع المؤكد - ويتا تؤكد الوصول",trackP:"نحسب الطلب فقط عندما يكون الرقم مربوطًا بويتا وتصل رسالة الطلب الموقّعة من العميل. مجرد فتح واتساب لا يُحسب أبدًا.",
+howNote:"يمكن للرقم أن يستقبل الطلبات دون أن يكون متتبَّعًا. والتتبع لا يعني أن الطلب قُبل أو حُضّر أو دُفع.",
+roBanner:"أنت تدير فروعًا محددة. يمكنك رؤية وجهة طلبات فروعك، لكن تغيير الأرقام أو ربط الأجهزة متاح فقط لمدير لديه صلاحية كل الفروع.",
+primTitle:"رقم المطعم (الأساسي)",primNote:"يستخدمه كل فرع ليس له رقم خاص، وزر «تواصل عبر واتساب» للضيف.",editInProfile:"تعديل من الملف التعريفي",
+brTitle:"الفروع",colBranch:"الفرع",colNumber:"يستقبل الطلبات على",colTracking:"التتبع المؤكد",
+inherit:"موروث من رقم المطعم",custom:"رقم خاص بالفرع",same:"خاص، ويطابق رقم المطعم",
+stVerified:"مؤكد - مربوط",stNotLinked:"غير مربوط",stWaiting:"بانتظار الجهاز",stMismatch:"رقم مربوط غير صحيح",stDown:"الخدمة غير متاحة",stUntracked:"غير متتبَّع",stOff:"طلبات واتساب متوقفة",stNotUsed:"غير مستخدم",
+actConnect:"اربط هذا الرقم",actReconnect:"أعد الربط",actChange:"تغيير الرقم",actView:"عرض",
+untrackedTodayHelp:"ما زالت الطلبات تصل إلى هذا الرقم، لكن ويتا لا تستطيع تأكيد وصولها.",
+notLinkedHelp:"الطلبات تصل إلى هذا الرقم. اربطه لبدء حساب الطلبات المؤكدة.",
+sharedWith:"مشترك مع فرع آخر (%n)",sharedWithP:"مشترك مع %n فروع أخرى",
+numsTitle:"الأرقام واتصالاتها",numsSub:"كل رقم مختلف يحتاج جهازًا واحدًا مربوطًا. الفروع التي تشترك في رقم تشترك في اتصال واحد - لن تربط الرقم نفسه مرتين.",
+usedBy:"يستخدمه",branchesWord:"فروع",
+stsTitle:"معنى كل حالة",
+s_ver:"تستطيع ويتا تأكيد الطلبات المرسلة إلى هذا الرقم. كل طلب مؤكد هو رسالة وصلت، وليس طلبًا تم قبوله.",
+s_nl:"التوجيه يعمل. لا يوجد جهاز مربوط فلا يمكن تأكيد الوصول. اربط الرقم لبدء الحساب.",
+s_wait:"تم طلب رمز ربط لكن الجهاز لم يُربط بعد. امسحه من واتساب الذي يملك هذا الرقم.",
+s_mis:"يوجد جهاز مربوط لكنه ليس هذا الرقم. لا تُحسب الطلبات حتى يُربط الجهاز الصحيح. لم يُحذف شيء.",
+s_down:"تعذر الوصول إلى خدمة الاتصال. ما زالت الطلبات تصل إلى الرقم. حاول بعد قليل.",
+s_unt:"السلوك الحالي لرقم فرع مختلف: يستقبل الطلبات لكن لا يوجد اتصال له.",
+s_off:"مفتاح المطعم متوقف، فيستقبل التطبيق طلبات الاستلام والتوصيل ولا يوجَّه شيء إلى واتساب.",
+s_nu:"رقم مربوط لم يعد يستخدمه أي فرع أو المطعم. يتم الاحتفاظ به ولا يُحذف؛ ويمكنك إلغاء ربطه.",
+faqTitle:"أسئلة شائعة",
+q1:"لماذا يظهر فرع «غير مربوط»؟",a1:"لأن له رقم واتساب خاصًا ولم يربط أحد جهازًا له بعد. الطلبات ما زالت تصل إلى الرقم، والناقص فقط هو العدّ المؤكد.",
+q2:"هل يحتاج فرعان بنفس الرقم إلى ربطين؟",a2:"لا. يُعاد استخدام اتصال مؤكد واحد لكل فرع يوجّه إلى ذلك الرقم، ويظهر في الطلبات المؤكدة الفرع الذي جاء منه كل طلب.",
+q3:"هل «مؤكد» يعني أن الطلب قُبل؟",a3:"لا. يعني أن ويتا استلمت رسالة العميل الموقّعة على جهاز مربوط. القبول والتحضير والدفع تبقى بيد المطعم.",
+q4:"ماذا لو غيّرت رقم فرع؟",a4:"تؤكد التغيير أولًا. يبقى ربط الرقم القديم حتى تلغيه، لكنه يتوقف عن الحساب لهذا الفرع.",
+bTitle:"فرع"}
+};
+// sample data: [name EN, name AR, number, source, number-key]
+const R="+20 100 555 0100", NILE="+20 111 222 3344", ALEX="+20 122 777 8899";
+const branches=[
+ {en:"Maadi",ar:"المعادي",num:R,src:"inherit",key:"R"},
+ {en:"Zamalek",ar:"الزمالك",num:R,src:"same",key:"R"},
+ {en:"Nile Corniche",ar:"كورنيش النيل",num:NILE,src:"custom",key:"N"},
+ {en:"Nile Corniche (kiosk)",ar:"كورنيش النيل (كشك)",num:NILE,src:"custom",key:"N"},
+ {en:"Alexandria",ar:"الإسكندرية",num:ALEX,src:"custom",key:"A"},
+];
+// connection state per number AFTER multi-number (sample): R verified, N not linked, A wrong number linked
+const conn={R:"ver",N:"nl",A:"mis"};
+let lang="en",scn="after",who="all";
+const t=k=>T[lang][k];
+const badge=(cls,key)=>`<span class="badge ${cls}"><span class="dot"></span>${t(key)}</span>`;
+const stBadge={ver:()=>badge("b-ok","stVerified"),nl:()=>badge("b-warn","stNotLinked"),mis:()=>badge("b-bad","stMismatch"),unt:()=>badge("b-idle","stUntracked")};
+function stateFor(b){ if(b.key==="R")return "ver"; return scn==="today"?"unt":conn[b.key]; }
+function shared(b){const n=branches.filter(x=>x.key===b.key).length-1; return n<=0?"":(n===1?t("sharedWith"):t("sharedWithP")).replace("%n",n);}
+function action(b){
+  if(who==="branch")return `<a class="btn" href="#">${t("actView")}</a>`;
+  const s=stateFor(b);
+  if(s==="ver")return "";
+  if(s==="unt")return "";
+  return `<a class="btn p" href="#">${s==="mis"?t("actReconnect"):t("actConnect")}</a>`;
+}
+function render(){
+  document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
+  document.querySelectorAll("[data-i]").forEach(e=>{const v=T[lang][e.dataset.i];if(v!==undefined)e.textContent=v;});
+  document.querySelectorAll("[data-lang]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.lang===lang));
+  document.querySelectorAll("[data-scn]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.scn===scn));
+  document.querySelectorAll("[data-who]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.who===who));
+  document.getElementById("roBanner").hidden=who!=="branch";
+  document.querySelector("[data-owner]").hidden=who==="branch";
+  document.querySelector("[data-after-only]").hidden=scn==="today";
+  document.getElementById("rows").innerHTML=branches.map(b=>{
+    const s=stateFor(b);
+    const help=s==="unt"?t("untrackedTodayHelp"):s==="nl"?t("notLinkedHelp"):"";
+    return `<div class="row">
+      <div data-l="${t("colBranch")}"><b>${b[lang]}</b></div>
+      <div data-l="${t("colNumber")}"><bdi class="num">${b.num}</bdi><small>${t(b.src)}${shared(b)?" &middot; "+shared(b):""}</small></div>
+      <div data-l="${t("colTracking")}">${stBadge[s]()}${help?`<small>${help}</small>`:""}</div>
+      <div>${action(b)}</div></div>`;}).join("");
+  const keys=[["R",R],["N",NILE],["A",ALEX]];
+  document.getElementById("numRows").innerHTML=keys.map(([k,n])=>{
+    const users=branches.filter(b=>b.key===k).map(b=>b[lang]);
+    const s=conn[k];
+    return `<div class="row nums">
+      <div><bdi class="num">${n}</bdi><small>${k==="R"?t("primTitle"):""}</small></div>
+      <div><small>${t("usedBy")} ${users.length} ${t("branchesWord")}</small>${users.join("، ".replace("،",lang==="ar"?"،":","))}</div>
+      <div>${stBadge[s]()}</div><div>${who==="branch"||s==="ver"?"":`<a class="btn p" href="#">${s==="mis"?t("actReconnect"):t("actConnect")}</a>`}</div></div>`;}).join("");
+  const sts=[["ver","s_ver","b-ok","stVerified"],["nl","s_nl","b-warn","stNotLinked"],["wait","s_wait","b-info","stWaiting"],["mis","s_mis","b-bad","stMismatch"],["down","s_down","b-bad","stDown"],["unt","s_unt","b-idle","stUntracked"],["off","s_off","b-idle","stOff"],["nu","s_nu","b-idle","stNotUsed"]];
+  document.getElementById("states").innerHTML=sts.map(x=>`<div class="st">${badge(x[2],x[3])}<p>${t(x[1])}</p></div>`).join("");
+  document.getElementById("faq").innerHTML=[1,2,3,4].map(i=>`<p><b>${t("q"+i)}</b><br>${t("a"+i)}</p>`).join("");
+}
+document.querySelectorAll("[data-lang]").forEach(b=>b.onclick=()=>{lang=b.dataset.lang;render();});
+document.querySelectorAll("[data-scn]").forEach(b=>b.onclick=()=>{scn=b.dataset.scn;render();});
+document.querySelectorAll("[data-who]").forEach(b=>b.onclick=()=>{who=b.dataset.who;render();});
+render();
+</script>
+</body>
+</html>
