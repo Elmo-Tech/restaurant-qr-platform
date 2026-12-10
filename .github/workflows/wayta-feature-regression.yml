@@ -63,6 +63,9 @@ jobs:
           apps/web/src/lib/public-menu/mobile-ux.contract.test.mjs
           apps/web/src/lib/public-menu/subscription-plans.contract.test.mjs
           apps/web/src/lib/public-menu/restaurant-routing.contract.test.mjs
+          apps/web/src/lib/public-menu/effective-modifiers.test.mjs
+          apps/web/src/lib/public-menu/configured-subtotal.test.mjs
+          apps/web/src/lib/public-menu/hidden-input-label.contract.test.mjs
 
       - name: Promotions live preview and workspace contracts
         run: >-
@@ -79,6 +82,13 @@ jobs:
           src/promotions/promotion-engine.spec.ts
           src/promotions/promotion-snapshot.spec.ts
           src/config/env.schema.promotions.spec.ts
+
+      # Guest Menu hotfix: the EGP 260 + 25 + 60 + 60 + 80 = 485 case through the cart quote, the APP order and the
+      # WhatsApp dry run (no client price is trusted, no add-on is counted twice, size-specific add-ons come from Backend rows).
+      - name: Guest configured pricing through quote, APP and WhatsApp orders (API units)
+        run: >-
+          npm exec --workspace=apps/api -- jest --runInBand --runTestsByPath
+          src/public/public-orders-configured-pricing.spec.ts
 
       - name: Staff hubs, navigation, setup checklist and form feedback
         run: >-
@@ -673,6 +683,39 @@ jobs:
         with:
           name: menu-products-browser
           path: .tmp/k2-kitchen/run.*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  guest-menu-browser:
+    # Guest Menu browser regressions (apps/web/e2e/guest-menu-hotfix): the real Guest Next.js UI against the in-process
+    # stub API -- quantity stepper, contact links, product sheet pricing and layout, Makkboz full-card open, and the
+    # Offer / Cart / Checkout deep-control keyboard regressions. No database, no real Backend, no secrets. The runner
+    # keeps its own Playwright in .tmp/guest-hotfix (never the workspace dependencies) and refuses a tree with .env files.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      # Same pinned Playwright as the other isolated browser runners; run.sh finds it and skips its own install.
+      - name: Install browser test tools and Chromium dependencies
+        run: |
+          npm install --prefix .tmp/guest-hotfix/tools --cache .tmp/guest-hotfix/npm-cache --no-audit --no-fund --no-save @playwright/test@1.65.1
+          node .tmp/guest-hotfix/tools/node_modules/@playwright/test/cli.js install --with-deps chromium --only-shell
+      - name: Guest Menu browser regressions
+        env:
+          GH_SKIP_BROWSER_INSTALL: '1'
+        run: bash apps/web/e2e/guest-menu-hotfix/run.sh
+      - name: Keep the browser run logs and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-menu-browser
+          path: .tmp/guest-hotfix/run.*
           if-no-files-found: ignore
           retention-days: 14
 

@@ -112,3 +112,64 @@ test('the conversation survives closing and reopening, and "Start over" clears i
   await expect(panel.locator('[data-help-answer]')).toHaveCount(0);
   await expect(h.searchInput(panel)).toBeFocused();
 });
+
+// Branding: the launcher and the page-header entry wear the animated Wayta cloche; reduced motion gets the still mark.
+const tileState = (locator) => locator.locator('[data-wayta-cloche-tile]').evaluate((tile) => {
+  const gif = [...tile.children].find((child) => getComputedStyle(child).backgroundImage !== 'none' || child.children.length === 0);
+  const still = tile.querySelector('svg')?.parentElement;
+  const gifStyle = gif ? getComputedStyle(gif) : null;
+  return {
+    resting: tile.dataset.resting,
+    hasGif: Boolean(gifStyle && gifStyle.backgroundImage.includes('/brand/wayta-loader-light.gif')),
+    gifShown: Boolean(gifStyle && gifStyle.display !== 'none' && gifStyle.backgroundImage !== 'none'),
+    stillShown: Boolean(still && getComputedStyle(still).display !== 'none'),
+    ariaHidden: tile.getAttribute('aria-hidden'),
+  };
+});
+
+test('the launcher shows the animated cloche, keeps its 48px size and name, and still opens the dialog', async ({ page, context }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await h.open(page, context);
+  const launcher = h.launcher(page);
+  const state = await tileState(launcher);
+  expect(state).toMatchObject({ resting: 'false', hasGif: true, gifShown: true, stillShown: false, ariaHidden: 'true' });
+  expect(Math.round((await launcher.boundingBox()).width)).toBe(48);
+  await expect(launcher).toHaveAccessibleName(msg('en', 'help.launcher'));
+  await h.openPanel(page);
+});
+
+test('the animation is not a forever loop: it rests on the still mark within 5 seconds, the geometry does not move', async ({ page, context }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await h.open(page, context);
+  const launcher = h.launcher(page);
+  const before = await launcher.boundingBox();
+  await expect.poll(async () => (await tileState(launcher)).resting, { timeout: 5000 }).toBe('true');
+  expect(await tileState(launcher)).toMatchObject({ hasGif: false, gifShown: false, stillShown: true });
+  expect(await launcher.boundingBox()).toEqual(before);
+  await expect(launcher).toHaveAccessibleName(msg('en', 'help.launcher'));
+});
+
+test('reduced motion: the launcher shows the still Wayta mark and the tile carries no animated background', async ({ page, context }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await h.open(page, context);
+  const launcher = h.launcher(page);
+  await expect(launcher).toBeVisible();
+  const state = await tileState(launcher);
+  // The GIF cannot pause, so under reduced motion the tile has no background image at all (the page's own loading
+  // state may still use the GIF elsewhere; this asserts only the launcher).
+  expect(state).toMatchObject({ gifShown: false, stillShown: true, ariaHidden: 'true', hasGif: false });
+  expect(await launcher.locator('svg').count()).toBe(1);
+  expect(Math.round((await launcher.boundingBox()).width)).toBe(48);
+});
+
+test('the mobile header entry carries the same artwork and keeps its text, 44px target and behaviour', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await h.open(page, context, { path: '/menu/products/new' });
+  const entry = h.headerEntry(page);
+  await expect(entry).toBeVisible();
+  expect(await tileState(entry)).toMatchObject({ hasGif: true, gifShown: true, ariaHidden: 'true' });
+  await expect(entry).toContainText(msg('en', 'help.headerEntry'));
+  expect((await entry.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await h.openPanel(page, 'en', entry);
+});

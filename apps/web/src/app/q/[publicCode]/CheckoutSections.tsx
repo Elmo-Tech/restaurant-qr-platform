@@ -159,7 +159,7 @@ function RadioCard({
 }) {
   return (
     <label
-      className={`flex cursor-pointer items-center gap-3 rounded-2xl border-[1.5px] p-3.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text ${
+      className={`relative flex cursor-pointer items-center gap-3 rounded-2xl border-[1.5px] p-3.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text ${
         checked ? 'border-g-accent bg-g-accent-soft' : 'border-g-line bg-g-surface'
       }`}
     >
@@ -169,7 +169,7 @@ function RadioCard({
         checked={checked}
         disabled={disabled}
         onChange={onSelect}
-        className="peer sr-only"
+        className="peer sr-only scroll-my-8"
       />
       <span
         aria-hidden="true"
