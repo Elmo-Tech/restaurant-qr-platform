@@ -178,6 +178,13 @@ RTL screenshots.
 
 ## 7. Tenant-safe multi-number connection design (for the customer-management work)
 
+> **2026-12-10 update (proposal, not approved).** A refined design supersedes the per-Branch connection shape below
+> (one verified connection per *distinct number* per Tenant, shared destinations reuse it, `WT2` destination binding, a
+> pre-implementation gate and the D1-D17 checklist):
+> [WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md](../05-future-proposals/WHATSAPP_MANAGEMENT_AND_MULTI_NUMBER_DESIGN.md).
+> The Staff screen `/settings/whatsapp` (existing APIs only) now shows routing and the real primary connection status in one
+> place; distinct Branch numbers stay routing-only.
+
 Today `whatsapp_connections` has `restaurant_id` as its primary key: exactly one Evolution session per Restaurant,
 bound to the Restaurant number. To track Branch numbers the connection must become one-per-number while staying
 tenant-safe. Proposed (not implemented, needs owner approval; expand/contract migrations, additive first):

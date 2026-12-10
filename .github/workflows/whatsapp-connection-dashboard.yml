@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/web/src/app/staff/restaurants/**'
       - 'apps/web/src/lib/whatsapp-tracking/**'
+      - 'apps/web/src/lib/whatsapp-management/**'
       - '.github/workflows/whatsapp-connection-dashboard.yml'
   workflow_dispatch:
 
@@ -25,6 +26,8 @@ jobs:
       - run: npm ci
       - name: WhatsApp Dashboard pairing contracts
         run: node --test apps/web/src/lib/whatsapp-tracking/dashboard-connection.contract.test.mjs
+      - name: WhatsApp management view model (U1)
+        run: node --experimental-strip-types --test apps/web/src/lib/whatsapp-management/*.test.mjs
       - name: Web TypeScript
         run: npm run typecheck:web
       - name: Targeted ESLint

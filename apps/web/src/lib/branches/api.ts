@@ -7,8 +7,8 @@ function branchesPath(restaurantId: string): string {
   return `/restaurants/${restaurantId}/branches`;
 }
 
-export async function listBranches(restaurantId: string): Promise<BranchItem[]> {
-  const body = await apiFetch<{ data: BranchItem[] }>(branchesPath(restaurantId));
+export async function listBranches(restaurantId: string, options: { signal?: AbortSignal } = {}): Promise<BranchItem[]> {
+  const body = await apiFetch<{ data: BranchItem[] }>(branchesPath(restaurantId), { signal: options.signal });
   return body.data;
 }
 
@@ -51,6 +51,30 @@ export async function updateBranch(
             ...(values.confirmedWhatsappDestination ? { confirmedWhatsappDestination: values.confirmedWhatsappDestination } : {}),
           }
         : {}),
+    },
+  });
+  return body.data;
+}
+
+/**
+ * Change ONLY a Branch's WhatsApp number (the unified WhatsApp management screen). The existing PATCH is a partial
+ * update, so no other Branch field is sent or rewritten. `whatsappNumber: null` resets the Branch to the restaurant
+ * number. A save that changes the effective destination carries the DEC-078 pair confirmation; the Backend answers
+ * `409 WHATSAPP_DESTINATION_CONFIRMATION_REQUIRED` with the authoritative pair otherwise.
+ */
+export async function updateBranchWhatsapp(
+  restaurantId: string,
+  branchId: string,
+  input: {
+    whatsappNumber: string | null;
+    confirmedWhatsappDestination?: { currentNumber: string | null; nextNumber: string | null };
+  },
+): Promise<BranchItem> {
+  const body = await apiFetch<{ data: BranchItem }>(`${branchesPath(restaurantId)}/${branchId}`, {
+    method: 'PATCH',
+    body: {
+      whatsappNumber: input.whatsappNumber,
+      ...(input.confirmedWhatsappDestination ? { confirmedWhatsappDestination: input.confirmedWhatsappDestination } : {}),
     },
   });
   return body.data;

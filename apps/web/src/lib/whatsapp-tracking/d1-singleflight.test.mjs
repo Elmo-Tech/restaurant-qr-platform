@@ -17,7 +17,7 @@ function setup() {
   const exports = {};
   const getConnection = (id, options) => apiFetch(`/restaurants/${id}/whatsapp-tracking/connection`, options).then(response => response.data);
   vm.runInNewContext(code, { exports, require: () => ({ getConnection }), AbortController, DOMException, Map, Promise });
-  return { calls, get: exports.getDashboardConnection, invalidate: exports.invalidateDashboardConnection, subscribe: exports.subscribeDashboardConnection, begin: exports.beginDashboardConnectionMutation, end: exports.endDashboardConnectionMutation };
+  return { calls, get: exports.getDashboardConnection, invalidate: exports.invalidateDashboardConnection, subscribe: exports.subscribeDashboardConnection, subscribeResults: exports.subscribeDashboardConnectionResults, subscribeFailures: exports.subscribeDashboardConnectionFailures, begin: exports.beginDashboardConnectionMutation, end: exports.endDashboardConnectionMutation };
 }
 
 test('one shared read per restaurant, isolated waiter cancellation, no caching', async () => {
@@ -93,4 +93,87 @@ test('last waiter abort cancels transport and a subsequent read starts afresh', 
   assert.equal(calls.length, 2);
   calls[1].resolve({ data: { state: 'CONNECTED' } });
   assert.equal((await fresh).state, 'CONNECTED');
+});
+
+test('a completed read is announced once to every subscribed consumer of that restaurant, however many waited', async () => {
+  const { calls, get, subscribeResults } = setup();
+  const seen = [], other = [];
+  subscribeResults('r', connection => seen.push(connection.state));
+  subscribeResults('r', connection => seen.push(`second:${connection.state}`));
+  subscribeResults('other', connection => other.push(connection.state));
+  const first = get('r', new AbortController().signal), second = get('r', new AbortController().signal);
+  assert.equal(calls.length, 1);
+  calls[0].resolve({ data: { state: 'CONNECTED' } });
+  await Promise.all([first, second]);
+  assert.deepEqual(seen, ['CONNECTED', 'second:CONNECTED']);
+  assert.deepEqual(other, []);
+});
+
+test('a read superseded by invalidation or a pairing write is never announced, and unsubscribing stops delivery', async () => {
+  const { calls, get, invalidate, subscribeResults } = setup();
+  const seen = [];
+  const unsubscribe = subscribeResults('r', connection => seen.push(connection.state));
+  const old = get('r', new AbortController().signal);
+  invalidate('r');
+  await assert.rejects(old);
+  const fresh = get('r', new AbortController().signal);
+  calls[1].resolve({ data: { state: 'NOT_CONNECTED' } });
+  await fresh;
+  assert.deepEqual(seen, ['NOT_CONNECTED']);
+  unsubscribe();
+  const later = get('r', new AbortController().signal);
+  calls[2].resolve({ data: { state: 'CONNECTED' } });
+  await later;
+  assert.deepEqual(seen, ['NOT_CONNECTED']);
+});
+
+test('a consumer that throws does not stop the others from receiving the result', async () => {
+  const { calls, get, subscribeResults } = setup();
+  const seen = [];
+  subscribeResults('r', () => { throw new Error('boom'); });
+  subscribeResults('r', connection => seen.push(connection.state));
+  const read = get('r', new AbortController().signal);
+  calls[0].resolve({ data: { state: 'CONNECTED' } });
+  assert.equal((await read).state, 'CONNECTED');
+  assert.deepEqual(seen, ['CONNECTED']);
+});
+
+test('a failed or refused read is announced once to every consumer of that restaurant, however many waited', async () => {
+  const { calls, get, subscribeFailures, subscribeResults } = setup();
+  const failures = [], other = [], results = [];
+  subscribeFailures('r', error => failures.push(`a:${error.status}`));
+  subscribeFailures('r', error => failures.push(`b:${error.status}`));
+  subscribeFailures('other', error => other.push(error.status));
+  subscribeResults('r', connection => results.push(connection.state));
+  const first = get('r', new AbortController().signal), second = get('r', new AbortController().signal);
+  assert.equal(calls.length, 1);
+  calls[0].reject(Object.assign(new Error('forbidden'), { status: 403 }));
+  await assert.rejects(first);
+  await assert.rejects(second);
+  assert.deepEqual(failures, ['a:403', 'b:403']);
+  assert.deepEqual(other, []);
+  assert.deepEqual(results, []);
+});
+
+test('an aborted, superseded or unsubscribed read is never announced as a failure', async () => {
+  const { calls, get, invalidate, subscribeFailures } = setup();
+  const seen = [];
+  const unsubscribe = subscribeFailures('r', error => seen.push(error.message));
+  const controller = new AbortController();
+  const lone = get('r', controller.signal);
+  controller.abort(); // the only waiter leaves: the request is cancelled, not failed
+  await assert.rejects(lone, { name: 'AbortError' });
+  const superseded = get('r', new AbortController().signal);
+  invalidate('r'); // a pairing write: the old read is no longer about the current state
+  await assert.rejects(superseded);
+  assert.deepEqual(seen, []);
+  const failing = get('r', new AbortController().signal);
+  calls[2].reject(Object.assign(new Error('unavailable'), { status: 503 }));
+  await assert.rejects(failing);
+  assert.deepEqual(seen, ['unavailable']);
+  unsubscribe();
+  const later = get('r', new AbortController().signal);
+  calls[3].reject(Object.assign(new Error('again'), { status: 503 }));
+  await assert.rejects(later);
+  assert.deepEqual(seen, ['unavailable']);
 });

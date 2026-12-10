@@ -119,6 +119,7 @@ export function StaffShell({
                     : isAtOrUnder(menuSettingPath('delivery')) ? t('settingsHub.delivery')
                     : isAtOrUnder(menuSettingPath('hours')) ? t('settingsHub.hours')
                     : isAtOrUnder(menuSettingPath('branches')) ? t('settingsHub.branches')
+                    : isAtOrUnder(menuSettingPath('whatsapp')) ? t('waMgmt.title')
                     : isAtOrUnder(menuSettingPath('languages')) ? t('settingsHub.languages')
                     : t('settingsHub.profile') },
                 ]),

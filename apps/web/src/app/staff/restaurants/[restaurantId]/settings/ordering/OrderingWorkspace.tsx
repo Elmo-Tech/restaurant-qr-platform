@@ -43,6 +43,15 @@ export function OrderingWorkspace({
           </Link>
         </Alert>
       ) : null}
+      {features.WHATSAPP_ORDERING ? (
+        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <p className="text-sm leading-6 text-muted-foreground">{t('waMgmt.entryHint')}</p>
+          <Link href={base + '/settings/whatsapp'} data-testid="ordering-whatsapp-management-link"
+            className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border border-border bg-card px-4 py-2 text-sm font-bold text-primary hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+            {t('waMgmt.entry')}
+          </Link>
+        </div>
+      ) : null}
       {features.WHATSAPP_ORDERING && canManage ? (
         <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
           <p className="text-sm leading-6 text-muted-foreground">
