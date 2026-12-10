@@ -4,7 +4,7 @@ import dynamic from 'next/dynamic';
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { Button } from '../ui/Button';
-import { IconChat } from '../staff/icons';
+import { WaytaClocheTile } from '../brand/WaytaClocheTile';
 import { useStaffI18n } from '../../lib/i18n/client';
 import { hasStickyMobileActions } from '../../lib/help/page-context';
 import type { HelpAccess } from '../../lib/help/types';
@@ -148,9 +148,9 @@ function HelpLauncher({ panelId, hiddenOnPhone }: { panelId: string; hiddenOnPho
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={isOpen ? panelId : undefined}
-        className="flex size-12 items-center justify-center rounded-full border border-border bg-card text-primary shadow-lg outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="group flex size-12 items-center justify-center overflow-hidden rounded-full border border-border bg-card text-primary shadow-lg outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       >
-        <IconChat className="size-6" />
+        <WaytaClocheTile className="size-full transition-[filter] group-hover:brightness-95" markSize={20} />
       </button>
     </div>
   );
@@ -170,7 +170,7 @@ export function HelpHeaderEntry() {
       aria-expanded={isOpen}
       className="min-h-11 shrink-0 px-3 lg:hidden print:hidden"
     >
-      <IconChat className="size-5" />
+      <WaytaClocheTile className="size-6" markSize={10} />
       {t('help.headerEntry')}
     </Button>
   );
