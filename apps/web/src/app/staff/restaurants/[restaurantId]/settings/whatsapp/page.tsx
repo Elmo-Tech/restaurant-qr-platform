@@ -40,12 +40,17 @@ export default async function WhatsappManagementPage({ params }: {
     canReadConnection: member.allBranches && canViewRestaurantSettings(member),
   };
 
+  // The scope itself, not only the flags derived from it: two Memberships with identical permission bits but different
+  // assigned Branches see different Branch lists. Sorted, so only a real change of scope changes the key.
+  const branchScope = `${member.allBranches ? 'all' : 'some'}:${member.branches.map((branch) => branch.id).sort().join(',')}`;
+
   return (
-    // Keyed by Restaurant and by every permission bit: a different Restaurant, or a Membership whose authority changed
-    // (delivered by `router.refresh()` or a navigation), starts from an empty client state, so no Branch or connection
-    // data read under the old tenant or authority survives and no late answer can be applied to the new one.
+    // Keyed by Restaurant, by every permission bit AND by the Membership's actual Branch scope: a different Restaurant, or a
+    // Membership whose authority or assigned Branches changed (delivered by `router.refresh()` or a navigation), starts from
+    // an empty client state, so no Branch or connection data read under the old tenant or authority survives and no late
+    // answer can be applied to the new one.
     <WhatsappManagementWorkspace
-      key={`${restaurantId}:${Object.values(access).map((flag) => (flag ? 1 : 0)).join('')}`}
+      key={`${restaurantId}:${Object.values(access).map((flag) => (flag ? 1 : 0)).join('')}:${branchScope}`}
       restaurantId={restaurantId}
       initialPrimary={member.restaurant.contact.whatsapp ?? null}
       initialOrderingEnabled={member.restaurant.whatsappOrderingEnabled}

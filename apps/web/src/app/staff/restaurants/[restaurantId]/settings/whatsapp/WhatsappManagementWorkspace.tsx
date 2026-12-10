@@ -13,6 +13,7 @@ import {
   getDashboardConnection,
   invalidateDashboardConnection,
   subscribeDashboardConnection,
+  subscribeDashboardConnectionFailures,
   subscribeDashboardConnectionResults,
 } from '../../../../../../lib/whatsapp-tracking/d1-get-connection';
 import {
@@ -254,9 +255,19 @@ export function WhatsappManagementWorkspace(props: WhatsappManagementWorkspacePr
       lastResultAt.current = Date.now();
       setReadSnapshot({ key: readKey, read: { state: 'ok', connection } });
     });
+    // ... and so is another consumer's FAILED or refused read: it contradicts the answer on screen, so the old "verified"
+    // must not survive it (never "not linked" for a failure, never silently kept).
+    const unsubscribeFailures = subscribeDashboardConnectionFailures(restaurantId, (error) => {
+      if (isUnauthenticatedError(error)) {
+        redirectToLogin();
+        return;
+      }
+      setReadSnapshot({ key: readKey, read: { state: isRefused(error) ? 'denied' : 'failed' } });
+    });
     return () => {
       unsubscribe();
       unsubscribeResults();
+      unsubscribeFailures();
       readController.current?.abort();
     };
   }, [shouldRead, restaurantId, readKey, refreshConnection]);

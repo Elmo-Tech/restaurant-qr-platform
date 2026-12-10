@@ -23,7 +23,7 @@ const connection = (connected = false) => ({ connected, state: connected ? 'CONN
 
 function setup() {
   const slots = [], effects = [], requests = [], mutations = [], timers = new Map(), listeners = new Map();
-  let index = 0, timerId = 0, resultListener;
+  let index = 0, timerId = 0, resultListener, failureListener;
   const same = (a, b) => a && a.length === b.length && b.every((value, i) => value === a[i]);
   const react = {
     useState(initial) { const n = index++; if (!(n in slots)) slots[n] = typeof initial === 'function' ? initial() : initial; return [slots[n], value => { slots[n] = typeof value === 'function' ? value(slots[n]) : value; }]; },
@@ -45,7 +45,7 @@ function setup() {
     '../../../../../../components/ui/Button': { Button: 'Button' },
     '../../../../../../components/staff/icons': { IconQr: 'IconQr', IconPhonePreview: 'IconPhonePreview' },
     '../../../../../../lib/whatsapp-tracking/api': { connectWhatsapp: mutation, connectWhatsappByCode: mutation },
-    '../../../../../../lib/whatsapp-tracking/d1-get-connection': { getDashboardConnection, beginDashboardConnectionMutation() {}, endDashboardConnectionMutation() {}, subscribeDashboardConnectionResults: (_id, listener) => { resultListener = listener; return () => { resultListener = undefined; }; } },
+    '../../../../../../lib/whatsapp-tracking/d1-get-connection': { getDashboardConnection, beginDashboardConnectionMutation() {}, endDashboardConnectionMutation() {}, subscribeDashboardConnectionResults: (_id, listener) => { resultListener = listener; return () => { resultListener = undefined; }; }, subscribeDashboardConnectionFailures: (_id, listener) => { failureListener = listener; return () => { failureListener = undefined; }; } },
     '../../../../../../lib/i18n/client': { useStaffI18n: () => ({ locale: 'en' }) },
     '../../../../../../lib/api/errors': { ApiError },
     '../../../../../../lib/whatsapp-management/model': model,
@@ -54,7 +54,7 @@ function setup() {
   vm.runInNewContext(code, { exports, require: key => { assert.ok(key in imports, key); return imports[key]; }, window, document, Date, Error, AbortController, queueMicrotask });
   const render = (restaurantId = 'a', extra = {}) => { index = 0; const tree = exports.WhatsappConnectionCard({ restaurantId, canManage: true, hasWhatsappNumber: true, orderingEnabled: true, ...extra }); while (effects.length) effects.shift()(); return tree; };
   const button = (tree, label) => find(tree, node => (node.type === 'Button' || node.type === 'button') && text(node).includes(label));
-  return { render, button, requests, mutations, timers, listeners, ApiError, announce: value => resultListener?.(value) };
+  return { render, button, requests, mutations, timers, listeners, ApiError, announce: value => resultListener?.(value), announceFailure: error => failureListener?.(error) };
 }
 
 for (const status of [401, 403, 404]) {
@@ -161,4 +161,24 @@ test('a read another consumer completed updates the card', async () => {
   assert.match(text(s.render('a')), /Connected · number verified/);
   s.announce(connection(false)); // e.g. the management screen's poll found the device unlinked
   assert.match(text(s.render('a')), /Not connected/);
+});
+
+test('a failed read another consumer completed invalidates the card\'s old verified state at once', async () => {
+  const s = setup();
+  s.render('a'); await flush();
+  s.requests[0].resolve(connection(true)); await flush();
+  assert.match(text(s.render('a')), /Connected · number verified/);
+  s.announceFailure(new s.ApiError(503, 'WHATSAPP_PROVIDER_UNAVAILABLE', 'down')); // the management screen's read failed
+  const after = text(s.render('a'));
+  assert.doesNotMatch(after, /number verified/);
+  assert.doesNotMatch(after, /Connected/);
+});
+
+test('a refused read another consumer completed removes what the card knew', async () => {
+  const s = setup();
+  s.render('a'); await flush();
+  s.requests[0].resolve(connection(true)); await flush();
+  assert.match(text(s.render('a')), /Connected · number verified/);
+  s.announceFailure(new s.ApiError(403, 'PERMISSION_DENIED', 'no')); // authority revoked
+  assert.doesNotMatch(text(s.render('a')), /number verified|Connected/);
 });

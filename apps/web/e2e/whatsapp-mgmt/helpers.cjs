@@ -67,6 +67,12 @@ function newState({ primary = PRIMARY, overrides, connection = 'verified', failB
     /** One-shot: the NEXT connection / Branch list read is answered (with the body it had when asked) only after `release()`. */
     holdConnection: null,
     holdBranches: null,
+    /** Every Branch list read is answered only after `release()` (not one-shot): proves what the screen shows meanwhile. */
+    holdBranchesAll: null,
+    /** How many Branch list reads (GET .../branches) the page made. */
+    branchListReads: 0,
+    /** Ids the Backend serves in the Branch list (the Membership's assigned Branches); null = all. */
+    branchScope: null,
     /** The pairing write (POST .../connect) is answered after `release()`. */
     holdConnect: null,
     connectCalls: 0,
@@ -84,6 +90,12 @@ function newGate() {
 const MAADI = 'b0000000-0000-4000-8000-000000000001';
 const ZAMALEK = 'b0000000-0000-4000-8000-000000000002';
 const NILE_ID = 'b0000000-0000-4000-8000-000000000003';
+
+/** The Branch list as the Backend serves it to this Membership: only the assigned Branches when a scope is set. */
+function branchList(state) {
+  const ids = Object.keys(state.branches).filter((id) => !state.branchScope || state.branchScope.includes(id));
+  return { data: ids.map((id) => branchView(state, id)) };
+}
 
 function branchView(state, id) {
   const [name, override] = state.branches[id];
@@ -155,11 +167,18 @@ async function installApi(page, state) {
     }
 
     const branchMatch = /\/branches\/([^/]+)$/.exec(url.pathname);
+    if (request.method() === 'GET' && !branchMatch) state.branchListReads += 1;
     if (request.method() === 'GET' && !branchMatch && state.denyBranches) return fail(403, 'PERMISSION_DENIED');
     if (request.method() === 'GET' && !branchMatch && state.holdBranches) {
       const gate = state.holdBranches;
       state.holdBranches = null;
-      const answer = { data: Object.keys(state.branches).map((id) => branchView(state, id)) };
+      const answer = branchList(state);
+      await gate.promise;
+      return send(200, answer).catch(() => undefined);
+    }
+    if (request.method() === 'GET' && !branchMatch && state.holdBranchesAll) {
+      const gate = state.holdBranchesAll;
+      const answer = branchList(state);
       await gate.promise;
       return send(200, answer).catch(() => undefined);
     }
@@ -167,7 +186,7 @@ async function installApi(page, state) {
       state.failBranches -= 1;
       return fail(500, 'INTERNAL_ERROR');
     }
-    if (request.method() === 'GET' && !branchMatch) return send(200, { data: Object.keys(state.branches).map((id) => branchView(state, id)) });
+    if (request.method() === 'GET' && !branchMatch) return send(200, branchList(state));
 
     if (request.method() === 'PATCH' && branchMatch) {
       const id = branchMatch[1];
@@ -202,11 +221,12 @@ async function installApi(page, state) {
 /** Opens the unified screen under the fakes and waits for the Branch rows (or the empty / failed state). */
 async function open(page, context, {
   locale = 'en', permissions = ALL, allBranches = true, primary = PRIMARY, ordering = true, connection = 'verified',
-  features, overrides, failBranches = 0, path = '/settings/whatsapp', wait = 'rows', clock = false,
+  features, overrides, failBranches = 0, membership, path = '/settings/whatsapp', wait = 'rows', clock = false,
 } = {}) {
   const state = newState({ primary, connection, overrides, failBranches });
   await base.start(context, {
     locale, permissions, allBranches,
+    ...(membership ? { membership } : {}),
     restaurant: {
       contact: { phone: null, whatsapp: primary, hotline: null },
       whatsappOrderingEnabled: ordering,
@@ -229,6 +249,15 @@ async function open(page, context, {
   return state;
 }
 
+/** Saves a new primary number through the dialog and its confirmation, without waiting for the toast (a remount drops it). */
+async function submitPrimary(page, number) {
+  await page.locator('[data-testid="wa-primary-edit"]').click();
+  const panel = page.getByRole('dialog');
+  await panel.locator('#wa-primary-number').fill(number);
+  await panel.getByRole('button', { name: msg('en', 'waMgmt.primary.dialog.save') }).click();
+  await panel.getByRole('button', { name: msg('en', 'waMgmt.primary.dialog.confirm') }).click();
+}
+
 /** Changes the primary number through the dialog and its explicit confirmation; resolves once the success toast shows. */
 async function changePrimary(page, number) {
   await page.locator('[data-testid="wa-primary-edit"]').click();
@@ -242,6 +271,6 @@ async function changePrimary(page, number) {
 const rowOf = (page, id) => page.locator(`[data-testid="wa-branch-${id}"]`);
 
 module.exports = {
-  ...base, newGate, BASE, ALL, BRANCH_MANAGER, PRIMARY, NILE, ALEX, NEW_PRIMARY, MAADI, ZAMALEK, NILE_ID, digits, open, changePrimary, rowOf, expect, msg,
+  ...base, newGate, BASE, ALL, BRANCH_MANAGER, PRIMARY, NILE, ALEX, NEW_PRIMARY, MAADI, ZAMALEK, NILE_ID, digits, open, changePrimary, submitPrimary, rowOf, expect, msg,
   stopStub: base.stopStub,
 };

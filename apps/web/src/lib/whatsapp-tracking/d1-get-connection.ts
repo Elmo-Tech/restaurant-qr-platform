@@ -5,6 +5,7 @@ const flights = new Map<string, Flight>();
 const listeners = new Map<string, Set<(mutationPending: boolean) => void>>();
 const mutations = new Map<string, number>();
 const resultListeners = new Map<string, Set<(connection: ConnectionView) => void>>();
+const failureListeners = new Map<string, Set<(error: unknown) => void>>();
 
 function notify(restaurantId: string): void {
   const pending = (mutations.get(restaurantId) ?? 0) > 0;
@@ -60,6 +61,26 @@ export function subscribeDashboardConnectionResults(restaurantId: string, listen
   };
 }
 
+/**
+ * The failing counterpart of `subscribeDashboardConnectionResults`: a read that was refused (403 / 404 / 401) or failed
+ * (5xx, network) is announced to every consumer once, only while that request is still the current one. Each consumer
+ * classifies the error itself, so no consumer keeps showing an older "connected" answer that this read just contradicted.
+ * Aborted reads (superseded, invalidated, or a consumer's own timeout) are not failures of the connection and are never announced.
+ */
+export function subscribeDashboardConnectionFailures(restaurantId: string, listener: (error: unknown) => void): () => void {
+  let group = failureListeners.get(restaurantId);
+  if (!group) failureListeners.set(restaurantId, group = new Set());
+  group.add(listener);
+  return () => {
+    group.delete(listener);
+    if (group.size === 0 && failureListeners.get(restaurantId) === group) failureListeners.delete(restaurantId);
+  };
+}
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
+}
+
 /** Share only an in-flight read, never a cached connection result or pairing response. */
 export function getDashboardConnection(restaurantId: string, signal: AbortSignal): Promise<ConnectionView> {
   if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
@@ -86,7 +107,12 @@ export function getDashboardConnection(restaurantId: string, signal: AbortSignal
       if (flights.get(restaurantId) !== current) return;
       flights.delete(restaurantId);
       resultListeners.get(restaurantId)?.forEach(listener => { try { listener(value); } catch { /* one consumer must not break the others */ } });
-    }, () => { if (flights.get(restaurantId) === current) flights.delete(restaurantId); });
+    }, error => {
+      if (flights.get(restaurantId) !== current) return;
+      flights.delete(restaurantId);
+      if (isAbortError(error)) return;
+      failureListeners.get(restaurantId)?.forEach(listener => { try { listener(error); } catch { /* one consumer must not break the others */ } });
+    });
   }
   const current = flight;
   current.waiters++;
