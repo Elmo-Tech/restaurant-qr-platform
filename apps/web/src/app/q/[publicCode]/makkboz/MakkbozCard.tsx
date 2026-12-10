@@ -16,6 +16,12 @@ import { MakkbozOrnament } from './MakkbozArt';
  * clean text card, so nothing looks unfinished and no unrelated photo is borrowed. Prices, sizes, discounts and
  * availability come straight from the shared Guest menu data; the "+" opens the product sheet whenever a choice is
  * needed (sizes or options) and adds directly otherwise.
+ *
+ * The whole card opens the product sheet while the dish can be ordered. There is ONE opener, the title button
+ * (`.m-card-open`): its `::after` stretches over the card (see makkboz-approved.css), so a tap on a photo, a blank area
+ * or the price is a tap on that single button -- no second button, no card-level handler, no duplicate event. The
+ * favourite, "+" and stepper sit above that layer and keep their own behaviour. A sold-out or browse-only dish renders
+ * no opener at all, so nothing on it is clickable.
  */
 function MakkbozCardImpl({
   product,
@@ -65,9 +71,9 @@ function MakkbozCardImpl({
     <article className={`m-card${imageUrl ? ' has-photo' : ''}${isSoldOut ? ' is-soldout' : ''}`}>
       <div className="m-card-media">
         {imageUrl ? (
-          <button type="button" className="m-card-photo" onClick={() => interactive && onOpen(product)} tabIndex={-1} aria-hidden="true">
+          <span className="m-card-photo" aria-hidden="true">
             <MakkbozImage src={imageUrl} fallback={<MakkbozOrnament />} />
-          </button>
+          </span>
         ) : (
           <span className="m-card-ornament" aria-hidden="true"><MakkbozOrnament /></span>
         )}
