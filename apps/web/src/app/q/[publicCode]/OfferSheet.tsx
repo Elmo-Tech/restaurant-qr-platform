@@ -252,14 +252,14 @@ export function OfferSheet({
                     return (
                       <label
                         key={option.id}
-                        className="flex min-h-[54px] cursor-pointer items-center gap-3 rounded-2xl border-[1.5px] border-transparent bg-g-surface-2 px-3.5 text-[15px] text-g-text transition-colors has-[:checked]:border-g-accent has-[:checked]:bg-g-accent-soft has-[:checked]:font-bold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text"
+                        className="relative flex min-h-[54px] cursor-pointer items-center gap-3 rounded-2xl border-[1.5px] border-transparent bg-g-surface-2 px-3.5 text-[15px] text-g-text transition-colors has-[:checked]:border-g-accent has-[:checked]:bg-g-accent-soft has-[:checked]:font-bold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text"
                       >
                         <input
                           type="radio"
                           name={`offer-slot-${slot.id}`}
                           checked={checked}
                           onChange={() => chooseSingle(slot, option.id)}
-                          className="peer sr-only"
+                          className="peer sr-only scroll-my-8"
                         />
                         <span
                           aria-hidden="true"

@@ -15,6 +15,9 @@
  * product with ten add-ons and `maximumSelections = 4`, a sized product with size-specific add-ons, a sold-out
  * product, a plain product and a long-description product), `+photos` to give those products a photo, and
  * `+promo` to give the video product a Product-scope promotion preview (the quote then discounts the base price only).
+ * `+offers` adds one fixed-price Offer whose SINGLE slot has twelve radio choices and whose MULTI slot has eight stepper
+ * choices (deep controls far below the fold), `+branches` gives Pickup four Branches (a checkout radio list) and
+ * `+delivery` turns Delivery on with one Branch and nine delivery zones (a deep checkout radio list).
  * `+browse` switches ordering off (a browse-only menu: no card can be opened or added).
  * `POST /public/qr/:code/quote` answers for these products by re-resolving every price from the fixture's own
  * catalogue and ignoring any price the request might carry -- a fixture for the browser, NOT Backend evidence.
@@ -178,6 +181,58 @@ function videoCategory(lang, flags) {
   };
 }
 
+
+/** Offer / checkout fixtures (hotfix regressions for the hidden-input pattern outside the product sheet). */
+const OFFER_IDS = { offer: 30, fixed: 1000, single: 1010, singleOption: 1020, multi: 1011, multiOption: 1040 };
+const OFFER_COPY = {
+  en: {
+    name: 'Family feast', description: 'A fixed-price bundle with a main of your choice and three sides.',
+    fixedTitle: 'Included', fixedItem: 'House salad',
+    singleTitle: 'Choose your main',
+    mains: ['Grilled chicken', 'Beef kofta', 'Lamb chops', 'Mixed grill', 'Shish tawook', 'Beef burger', 'Fried fish', 'Shrimp tray', 'Stuffed pigeon', 'Duck breast', 'Veal escalope', 'Chef special'],
+    multiTitle: 'Choose three sides',
+    sides: ['Rice', 'Fries', 'Baked potato', 'Coleslaw', 'Hummus', 'Baba ghanoush', 'Pickles', 'Garlic bread'],
+  },
+  ar: {
+    name: 'وجبة العائلة', description: 'عرض بسعر ثابت: طبق رئيسي من اختيارك وثلاث إضافات.',
+    fixedTitle: 'مشمول', fixedItem: 'سلطة البيت',
+    singleTitle: 'اختر الطبق الرئيسي',
+    mains: ['فراخ مشوية', 'كفتة لحم', 'ريش ضأن', 'مشاوي مشكلة', 'شيش طاووق', 'برجر لحم', 'سمك مقلي', 'صينية جمبري', 'حمام محشي', 'صدر بط', 'اسكالوب عجل', 'طبق الشيف'],
+    multiTitle: 'اختر ثلاث إضافات',
+    sides: ['أرز', 'بطاطس مقلية', 'بطاطس بالفرن', 'كول سلو', 'حمص', 'بابا غنوج', 'مخلل', 'عيش بالثوم'],
+  },
+};
+// Mains: every third one costs +15 (so the offer price is live too).
+const mainAdjustment = (index) => (index % 3 === 2 ? '15.00' : '0.00');
+
+function offersFor(lang) {
+  const o = OFFER_COPY[lang] ?? OFFER_COPY.en;
+  return [{
+    id: id(OFFER_IDS.offer), name: o.name, description: o.description, price: '300.00', badge: 'OFFER', imageAssetPath: null,
+    daysOfWeek: [], startsOn: null, endsOn: null, availableToday: true,
+    slots: [
+      { id: id(OFFER_IDS.fixed), kind: 'FIXED', requiredCount: 0, title: o.fixedTitle,
+        options: [{ id: id(OFFER_IDS.fixed + 500), name: o.fixedItem, priceAdjustment: '0.00', quantity: 1 }] },
+      { id: id(OFFER_IDS.single), kind: 'SINGLE', requiredCount: 1, title: o.singleTitle,
+        options: o.mains.map((name, index) => ({ id: id(OFFER_IDS.singleOption + index), name, priceAdjustment: mainAdjustment(index), quantity: 1 })) },
+      { id: id(OFFER_IDS.multi), kind: 'MULTI', requiredCount: 3, title: o.multiTitle,
+        options: o.sides.map((name, index) => ({ id: id(OFFER_IDS.multiOption + index), name, priceAdjustment: '0.00', quantity: 1 })) },
+    ],
+  }];
+}
+
+const ZONE_FEES = ['10.00', '15.00', '20.00', '25.00', '30.00', '35.00', '40.00', '45.00', '50.00'];
+const ZONE_NAMES = {
+  en: ['Nasr City', 'Maadi', 'Heliopolis', 'New Cairo', 'Zamalek', 'Dokki', 'Mohandessin', 'Shorouk', '6th of October'],
+  ar: ['مدينة نصر', 'المعادي', 'مصر الجديدة', 'القاهرة الجديدة', 'الزمالك', 'الدقي', 'المهندسين', 'الشروق', 'السادس من أكتوبر'],
+};
+const ZONE_BASE = 700;
+const BRANCH_NAMES = {
+  en: ['Main Branch', 'Maadi Branch', 'Nasr City Branch', 'Zamalek Branch'],
+  ar: ['الفرع الرئيسي', 'فرع المعادي', 'فرع مدينة نصر', 'فرع الزمالك'],
+};
+const deliveryZones = (lang) => ZONE_NAMES[lang].map((name, index) => ({ id: id(ZONE_BASE + index), name, deliveryFee: ZONE_FEES[index], minimumOrder: '0.00' }));
+
 /** Prices one cart line from the fixture catalogue only (the request carries identities, never prices). */
 function quoteLine(menu, line) {
   const product = menu.menu.categories.flatMap((category) => category.products).find((candidate) => candidate.id === line.productId);
@@ -216,14 +271,44 @@ function quoteLine(menu, line) {
   };
 }
 
+const fromMinorUnits = (value) => `${value / 100n}.${String(value % 100n).padStart(2, '0')}`;
+const toMinorUnits = (value) => BigInt(value.replace('.', ''));
+
+/** Prices one Offer line: the fixed offer price plus the paid adjustments of the chosen options, times the quantity. */
+function quoteOfferLine(menu, line) {
+  const offer = (menu.context.offers ?? []).find((candidate) => candidate.id === line.offerId);
+  if (!offer) throw Object.assign(new Error('unknown offer'), { status: 422, code: 'ITEMS_UNAVAILABLE' });
+  let unit = toMinorUnits(offer.price);
+  const views = [];
+  for (const choice of line.offerChoices ?? []) {
+    const slot = offer.slots.find((candidate) => candidate.id === choice.slotId);
+    const option = slot?.options.find((candidate) => candidate.id === choice.optionId);
+    if (!slot || !option) throw Object.assign(new Error('unknown choice'), { status: 422, code: 'ITEMS_UNAVAILABLE' });
+    unit += toMinorUnits(option.priceAdjustment) * BigInt(choice.quantity);
+    views.push({ groupName: slot.title, optionName: option.name, priceAdjustment: option.priceAdjustment });
+  }
+  const gross = unit * BigInt(line.quantity);
+  return {
+    discount: 0n,
+    gross,
+    view: {
+      productId: null, offerId: offer.id, name: offer.name, variantName: null, quantity: line.quantity,
+      unitPrice: fromMinorUnits(unit), discountAmount: '0.00', lineTotal: fromMinorUnits(gross), modifiers: views,
+    },
+  };
+}
+
 function buildQuote(menu, body) {
-  const priced = (body.items ?? []).map((line) => quoteLine(menu, line));
-  const fromMinor = (value) => `${value / 100n}.${String(value % 100n).padStart(2, '0')}`;
+  const priced = (body.items ?? []).map((line) => (line.offerId ? quoteOfferLine(menu, line) : quoteLine(menu, line)));
   const gross = priced.reduce((sum, row) => sum + row.gross, 0n);
   const discount = priced.reduce((sum, row) => sum + row.discount, 0n);
+  const net = gross - discount;
+  const delivery = body.fulfillment === 'DELIVERY';
+  const zone = delivery ? (menu.context.deliveryBranches ?? []).flatMap((branch) => branch.zones).find((candidate) => candidate.id === body.deliveryZoneId) : null;
+  const fee = zone ? toMinorUnits(zone.deliveryFee) : 0n;
   return {
-    type: 'PICKUP', currencyCode: 'EGP', subtotal: fromMinor(gross - discount), discountTotal: fromMinor(discount), deliveryFee: '0.00',
-    deliveryFeeOriginal: null, deliveryDiscount: '0.00', total: fromMinor(gross - discount),
+    type: delivery ? 'DELIVERY' : 'PICKUP', currencyCode: 'EGP', subtotal: fromMinorUnits(net), discountTotal: fromMinorUnits(discount), deliveryFee: fromMinorUnits(fee),
+    deliveryFeeOriginal: null, deliveryDiscount: '0.00', total: fromMinorUnits(net + fee),
     promotions: [], items: priced.map((row) => row.view),
   };
 }
@@ -293,15 +378,23 @@ function buildMenu(code, lang) {
       branch: { name: t.branch },
       table: null,
       announcements: [],
-      offers: [],
+      offers: flags.includes('offers') ? offersFor(lang) : [],
       suggestions: false,
       tracking: false,
       templatesAllowed: true,
       allowedTemplates: STOCK.map((name) => name.toUpperCase()),
-      ordering: flags.includes('browse') ? { pickup: false, delivery: false, whatsapp: false } : { pickup: true, delivery: false, whatsapp: false },
+      ordering: flags.includes('browse')
+        ? { pickup: false, delivery: false, whatsapp: false }
+        : { pickup: true, delivery: flags.includes('delivery'), whatsapp: false },
       locations: [],
-      pickupBranches: flags.includes('browse') ? [] : [{ id: id(50), name: t.branch, hours: null }],
-      deliveryBranches: [],
+      pickupBranches: flags.includes('browse')
+        ? []
+        : flags.includes('branches')
+          ? BRANCH_NAMES[lang].map((name, index) => ({ id: id(50 + index), name, hours: null }))
+          : [{ id: id(50), name: t.branch, hours: null }],
+      deliveryBranches: flags.includes('delivery') && !flags.includes('browse')
+        ? [{ id: id(50), name: t.branch, hours: null, zones: deliveryZones(lang) }]
+        : [],
     },
     locale: { requested: lang, resolved: lang, default: lang, available: ['ar', 'en'] },
     menu: { id: id(1), name: t.menu, description: null, categories },
@@ -316,7 +409,9 @@ function start(port) {
       'content-type': 'application/json',
       'access-control-allow-origin': req.headers.origin || '*',
       'access-control-allow-credentials': 'true',
-      'access-control-allow-headers': '*',
+      // A wildcard is not honoured for credentialed requests: echo what the preflight asks for.
+      'access-control-allow-headers': req.headers['access-control-request-headers'] || 'content-type',
+      'access-control-allow-methods': 'GET, POST, OPTIONS',
     };
     if (req.method === 'OPTIONS') { res.writeHead(204, headers); res.end(); return; }
     const match = url.pathname.match(/^\/api\/v1\/public\/qr\/([^/]+)\/menu$/);
@@ -355,7 +450,7 @@ function start(port) {
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ server, unknown })));
 }
 
-module.exports = { start, buildMenu, buildQuote, VIDEO_IDS };
+module.exports = { start, buildMenu, buildQuote, VIDEO_IDS, OFFER_IDS };
 
 if (require.main === module) {
   start(Number(process.env.STUB_API_PORT || 4415)).then(({ unknown }) => {

@@ -25,11 +25,28 @@ const ARIA = {
   },
 };
 
+/**
+ * Waits until React has hydrated `locator`'s element (React tags every hydrated host node with `__reactProps$...`).
+ * The server HTML shows a control long before its handler exists, and a tap in that window is silently lost; on a cold
+ * Node 24 CI runner that raced the one-shot first taps of several specs. Wait for the very control the test taps next.
+ */
+async function waitForHydration(locator) {
+  const end = Date.now() + 60_000;
+  while (Date.now() < end) {
+    const hydrated = await locator.first().evaluate((el) => Object.keys(el).some((key) => key.startsWith('__reactProps$'))).catch(() => false);
+    if (hydrated) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('the page did not hydrate within 60 s');
+}
+
 /** Fresh browser context per test (Playwright's default), so the cart and cookies always start empty. */
 async function openMenu(page, context, baseURL, scenario, lang, appearance, query = '') {
   await context.addCookies([{ name: 'guest_theme', value: appearance, url: baseURL + '/q' }]);
   await page.goto(`/q/${scenario}?lang=${lang}${query}`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: ARIA[lang].add(NAMES[lang].simple), exact: true }).first().waitFor({ timeout: 60_000 });
+  const add = page.getByRole('button', { name: ARIA[lang].add(NAMES[lang].simple), exact: true }).first();
+  await add.waitFor({ timeout: 60_000 });
+  await waitForHydration(add);
 }
 
 /**
@@ -105,6 +122,7 @@ async function openMakkboz(page, context, baseURL, { lang = 'ar', appearance = '
     ? ' *::-webkit-scrollbar { width: 15px; height: 15px; } *::-webkit-scrollbar-thumb { background: #888; } *::-webkit-scrollbar-track { background: #ddd; }' : '') });
   const card = page.locator('article.m-card').filter({ hasText: VIDEO[lang].cordon }).first();
   await card.waitFor({ timeout: 60_000 });
+  await waitForHydration(page.locator('.m-view-switch button').first());
   const root = page.locator('[data-m-theme]').first();
   const current = async () => ({ signature: 'dark', night: 'dark', dark: 'dark', paper: 'light', light: 'light' })[await root.getAttribute('data-m-theme')];
   if ((await current()) !== appearance) {
@@ -171,4 +189,4 @@ async function sheetMetrics(dialog) {
   });
 }
 
-module.exports = { VIDEO, CURRENCY, COPY_AR_EN, MAKKBOZ_THEME, openMakkboz, expectEventually, openSheetWithAdd, optionRow, sheetMetrics, SCENARIOS, LANGS, APPEARANCES, NAMES, ARIA, openMenu, measure };
+module.exports = { waitForHydration, VIDEO, CURRENCY, COPY_AR_EN, MAKKBOZ_THEME, openMakkboz, expectEventually, openSheetWithAdd, optionRow, sheetMetrics, SCENARIOS, LANGS, APPEARANCES, NAMES, ARIA, openMenu, measure };

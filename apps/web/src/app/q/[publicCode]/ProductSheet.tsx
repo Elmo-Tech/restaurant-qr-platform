@@ -302,7 +302,7 @@ export function ProductSheet({
                         setSelectedByGroup(current => allowedModifierSelection(nextGroups, current));
                         setShowValidation(false);
                       }}
-                      className="peer sr-only"
+                      className="peer sr-only scroll-my-8"
                     />
                     <span
                       aria-hidden="true"
@@ -399,7 +399,7 @@ export function ProductSheet({
                         checked={isChecked}
                         disabled={isDisabled}
                         onChange={() => toggleOption(group.id, option.id, group.maximumSelections)}
-                        className="peer sr-only"
+                        className="peer sr-only scroll-my-8"
                       />
                       {isSingleSelect ? (
                         <span
