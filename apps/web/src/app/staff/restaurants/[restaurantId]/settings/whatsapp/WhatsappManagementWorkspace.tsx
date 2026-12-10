@@ -175,13 +175,14 @@ export function WhatsappManagementWorkspace(props: WhatsappManagementWorkspacePr
   }, [restaurantId, canViewBranches]);
 
   useEffect(() => {
-    // `queueMicrotask`: the established way (LanguagesWorkspace, MenuWorkspace) to satisfy `set-state-in-effect`, which
-    // traces into the loader; the loader itself is race-safe by construction (sequence number + abort).
+    // Defer the initial read, but do not start it after its effect has been cleaned up (including Strict Mode replay).
+    let cancelled = false;
     queueMicrotask(() => {
-      void loadBranches();
+      if (!cancelled) void loadBranches();
     });
     const reads = branchRead.current;
     return () => {
+      cancelled = true;
       reads.seq += 1; // an answer arriving after unmount is superseded
       reads.controller?.abort();
     };
