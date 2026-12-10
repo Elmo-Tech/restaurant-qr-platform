@@ -93,6 +93,28 @@ test('the launcher steps aside where its corner is taken, and never overlaps the
   assert.match(fab, /bottom-\[calc\(5\.25rem\+env\(safe-area-inset-bottom\)\)\][^`]*lg:bottom-6/);
 });
 
+test('the launcher and the header entry wear the animated Wayta cloche: reduced motion gets the still mark, nobody gets a forever loop', () => {
+  const provider = read('components', 'help', 'HelpAssistant.tsx');
+  assert.match(provider, /from '\.\.\/brand\/WaytaClocheTile'/);
+  assert.doesNotMatch(provider, /IconChat/, 'the generic chat icon is gone from both entries');
+  assert.equal((provider.match(/<WaytaClocheTile /g) ?? []).length, 2, 'launcher + header entry');
+  // The accessible name stays on the control; the artwork is decorative.
+  assert.match(provider, /aria-label=\{t\('help\.launcher'\)\}/);
+  const tile = read('components', 'brand', 'WaytaClocheTile.tsx');
+  assert.match(tile, /aria-hidden="true"/);
+  assert.match(tile, /\/brand\/wayta-loader-light\.gif/);
+  // Motion only behind motion-safe (so reduced-motion visitors neither see nor download the GIF); the still mark otherwise.
+  assert.match(tile, /hidden motion-safe:bg-\[url\('\/brand\/wayta-loader-light\.gif'\)\][^"]*motion-safe:block/);
+  assert.match(tile, /motion-safe:hidden/);
+  assert.match(tile, /<WaytaMark /);
+  // WCAG 2.2.2: the animation stops by itself within 5 seconds and the tile rests on the still mark.
+  const play = Number(/CLOCHE_PLAY_MS = (\d+)/.exec(tile)?.[1]);
+  assert.ok(play > 0 && play <= 5000, 'plays for at most 5 s');
+  assert.match(tile, /setResting\(true\)/);
+  assert.match(tile, /clearTimeout/);
+  assert.doesNotMatch(tile, /from ['"]motion|framer-motion/, 'no new animation dependency');
+});
+
 test('the UI text exists in English and Arabic with identical keys', () => {
   const source = read('lib', 'i18n', 'messages', 'help.ts');
   const arAt = source.indexOf('\n  ar: {');
