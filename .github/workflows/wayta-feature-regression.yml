@@ -63,6 +63,8 @@ jobs:
           apps/web/src/lib/public-menu/mobile-ux.contract.test.mjs
           apps/web/src/lib/public-menu/subscription-plans.contract.test.mjs
           apps/web/src/lib/public-menu/restaurant-routing.contract.test.mjs
+          apps/web/src/lib/public-menu/effective-modifiers.test.mjs
+          apps/web/src/lib/public-menu/configured-subtotal.test.mjs
 
       - name: Promotions live preview and workspace contracts
         run: >-
@@ -79,6 +81,13 @@ jobs:
           src/promotions/promotion-engine.spec.ts
           src/promotions/promotion-snapshot.spec.ts
           src/config/env.schema.promotions.spec.ts
+
+      # Guest Menu hotfix: the EGP 260 + 25 + 60 + 60 + 80 = 485 case through the cart quote, the APP order and the
+      # WhatsApp dry run (no client price is trusted, no add-on is counted twice, size-specific add-ons come from Backend rows).
+      - name: Guest configured pricing through quote, APP and WhatsApp orders (API units)
+        run: >-
+          npm exec --workspace=apps/api -- jest --runInBand --runTestsByPath
+          src/public/public-orders-configured-pricing.spec.ts
 
       - name: Staff hubs, navigation, setup checklist and form feedback
         run: >-

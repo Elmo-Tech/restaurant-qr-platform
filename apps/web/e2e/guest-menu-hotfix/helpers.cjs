@@ -68,4 +68,107 @@ async function measure(locator) {
   });
 }
 
-module.exports = { SCENARIOS, LANGS, APPEARANCES, NAMES, ARIA, openMenu, measure };
+
+/** The hotfix fixture (stub `+video`): the customer's video product and its neighbours, in both languages. */
+const VIDEO = {
+  en: {
+    cordon: 'Chicken Cordon Bleu', sized: 'Cheese pizza', soldOut: 'Sold-out grill', plain: 'Plain rice',
+    long: 'Mixed grill platter for the whole table with every cut we have',
+    // The ten add-ons in menu order with their prices; the video picked +25, +60, +60 and the last +80.
+    extras: ['Mozzarella', 'Kiri cheese', 'Oriental sausage', 'Sausage', 'Minced beef', 'Baladi sausage', 'Pastrami', 'Salami', 'Crispy chicken', 'Chicken'],
+    sizes: { small: 'Small', medium: 'Medium', large: 'Large' }, sizedExtras: ['Extra cheese', 'Mushrooms', 'Olives'],
+  },
+  ar: {
+    cordon: 'فراخ كوردن بلو', sized: 'بيتزا جبنة', soldOut: 'مشويات نفدت', plain: 'أرز سادة',
+    long: 'مشاوي مشكلة للعيلة كلها بكل القطعيات اللي عندنا',
+    extras: ['جبن موزاريلا', 'جبن كبري', 'سجق شرقي', 'سوسيس', 'لحمة مفرومة', 'سجق بلدي', 'بسطرمة', 'سلامي', 'كرسبي', 'فراخ'],
+    sizes: { small: 'صغير', medium: 'وسط', large: 'كبير' }, sizedExtras: ['جبنة إضافية', 'مشروم', 'زيتون'],
+  },
+};
+const CURRENCY = { en: 'EGP', ar: 'ج.م' };
+const COPY_AR_EN = {
+  en: { updateOrder: 'Update order', edit: (n) => `Edit ${n}`, cart: 'Cart' },
+  ar: { updateOrder: 'تحديث الطلب', edit: (n) => `تعديل ${n}`, cart: 'السلة' },
+};
+const MAKKBOZ_THEME = { dark: 'dark', light: 'light' };
+
+/**
+ * Opens the Makkboz fixture. `flags` are stub flags (`video`, `photos`, `promo`); `view` is `CARDS` or `LIST`;
+ * `classicScrollbars` forces the always-visible, layout-taking scrollbar of Windows/Linux desktops (the headless
+ * shell otherwise shows none), so the 15px gutter is part of every measurement.
+ */
+async function openMakkboz(page, context, baseURL, { lang = 'ar', appearance = 'light', view = 'CARDS', flags = ['video'], classicScrollbars = false } = {}) {
+  await context.addCookies([{ name: 'guest_theme', value: appearance, url: baseURL + '/q' }]);
+  await page.goto(`/q/makkboz+${flags.join('+')}?lang=${lang}`, { waitUntil: 'domcontentloaded' });
+  // Next's development indicator overlays the bottom-sheet controls; it is absent in production.
+  await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' + (classicScrollbars
+    ? ' *::-webkit-scrollbar { width: 15px; height: 15px; } *::-webkit-scrollbar-thumb { background: #888; } *::-webkit-scrollbar-track { background: #ddd; }' : '') });
+  const card = page.locator('article.m-card').filter({ hasText: VIDEO[lang].cordon }).first();
+  await card.waitFor({ timeout: 60_000 });
+  const root = page.locator('[data-m-theme]').first();
+  const current = async () => ({ signature: 'dark', night: 'dark', dark: 'dark', paper: 'light', light: 'light' })[await root.getAttribute('data-m-theme')];
+  if ((await current()) !== appearance) {
+    await page.getByRole('button', { name: /^(Dark|Light) mode$|^(الوضع الداكن|الوضع الفاتح)$/ }).first().click();
+    await expectEventually(async () => (await current()) === appearance);
+  }
+  // Dev streams HTML before hydration; a tap on the view switch only works once the client has it.
+  const wanted = view === 'LIST' ? 1 : 0;
+  const switchButton = page.locator('.m-view-switch button').nth(wanted);
+  for (let attempt = 0; attempt < 30 && (await switchButton.getAttribute('aria-pressed')) !== 'true'; attempt++) {
+    await switchButton.click();
+    await page.waitForTimeout(150);
+  }
+  return page.locator('article.m-card').filter({ hasText: VIDEO[lang].cordon }).first();
+}
+
+async function expectEventually(predicate, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) { if (await predicate()) return; await new Promise((r) => setTimeout(r, 100)); }
+  throw new Error('condition not met in time');
+}
+
+/** Opens the product sheet with the card's "+" (it needs a choice), retrying until the page has hydrated. */
+async function openSheetWithAdd(page, lang, name) {
+  const dialog = page.getByRole('dialog');
+  await expectEventually(async () => {
+    if (await dialog.isVisible()) return true;
+    await page.getByRole('button', { name: ARIA[lang].add(name), exact: true }).first().click({ timeout: 2000 }).catch(() => {});
+    return dialog.isVisible();
+  }, 30_000);
+  return dialog;
+}
+
+/** One add-on row (the label that wraps the native checkbox) by its exact name. */
+function optionRow(dialog, name) {
+  return dialog.locator('label').filter({ has: dialog.page().locator('bdi', { hasText: new RegExp(`^${name}$`) }) });
+}
+
+/**
+ * Geometry of the open product sheet, measured in the page: the dialog panel (which must never scroll itself), the
+ * header, the scrolling body, the footer and the first heading, relative to the viewport.
+ */
+async function sheetMetrics(dialog) {
+  // The entry animation is collapsed by reduced motion but not removed: measure only the settled box.
+  await dialog.evaluate((panel) => Promise.all([panel, ...panel.querySelectorAll('*')].flatMap((el) => el.getAnimations()).map((a) => a.finished.catch(() => undefined))));
+  return dialog.evaluate((panel) => {
+    const rect = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, width: r.width }; };
+    const children = Array.from(panel.children);
+    const body = children.find((el) => getComputedStyle(el).overflowY === 'auto');
+    const footer = children[children.length - 1];
+    const heading = panel.querySelector('#product-sheet-title');
+    return {
+      panelScrollTop: panel.scrollTop,
+      panelScrollHeight: panel.scrollHeight,
+      panelClientHeight: panel.clientHeight,
+      bodyScrollTop: body.scrollTop,
+      bodyClientHeight: body.clientHeight,
+      bodyScrollHeight: body.scrollHeight,
+      bodyGutter: body.offsetWidth - body.clientWidth,
+      panel: rect(panel), body: rect(body), footer: rect(footer), heading: heading ? rect(heading) : null,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      documentScroll: document.scrollingElement.scrollTop,
+    };
+  });
+}
+
+module.exports = { VIDEO, CURRENCY, COPY_AR_EN, MAKKBOZ_THEME, openMakkboz, expectEventually, openSheetWithAdd, optionRow, sheetMetrics, SCENARIOS, LANGS, APPEARANCES, NAMES, ARIA, openMenu, measure };

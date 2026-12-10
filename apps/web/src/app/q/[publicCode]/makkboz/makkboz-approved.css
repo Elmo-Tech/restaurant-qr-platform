@@ -214,3 +214,14 @@
   .makkboz-experience .m-hero-copy,.makkboz-experience .m-cover-village,.makkboz-experience .m-cover-portrait,.makkboz-experience .m-bird,.makkboz-experience .m-bird svg,.makkboz-experience .m-cover-smoke{animation:none!important}
   .makkboz-experience .m-cover-smoke{opacity:.35}
 }
+
+/* Whole-card open (Makkboz only). The title button is the single opener; its ::after covers the card so blank areas,
+   photo and price open the product sheet. The favourite (z-index 2 already), "+" and stepper sit above that layer and
+   keep their own behaviour; tags and ornaments let the tap through. */
+.makkboz-experience .m-card:has(.m-card-open){cursor:pointer}
+.makkboz-experience .m-card-open::after{content:"";position:absolute;inset:0;z-index:1}
+.makkboz-experience .m-card-open:focus-visible{outline:0}
+.makkboz-experience .m-card:has(.m-card-open:focus-visible){outline:3px solid #e1b35e;outline-offset:3px}
+.makkboz-experience .m-add{z-index:2}
+.makkboz-experience .m-stepper{position:relative;z-index:2}
+.makkboz-experience .m-card-tag,.makkboz-experience .m-card-ornament{pointer-events:none}

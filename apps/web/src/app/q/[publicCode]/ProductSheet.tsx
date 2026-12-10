@@ -15,7 +15,8 @@ import { Stepper } from '../../../components/guest/Stepper';
 import { resolveAssetUrl } from '../../../lib/media/asset-url';
 import type { PublicMenuCopy } from '../../../lib/public-menu/copy';
 import { cheapestMenuSize, menuItemPrice } from '../../../lib/public-menu/menu-item-price';
-import { fromMinorUnits, toMinorUnits, ZERO_MINOR_UNITS } from '../../../lib/public-menu/money';
+import { configuredSubtotal } from '../../../lib/public-menu/configured-subtotal';
+import { toMinorUnits, ZERO_MINOR_UNITS } from '../../../lib/public-menu/money';
 import type { PublicMenuModifierGroup, PublicMenuProduct } from '../../../lib/public-menu/types';
 import { allowedModifierSelection, modifierGroupsForSize } from '../../../lib/public-menu/effective-modifiers';
 
@@ -130,16 +131,17 @@ export function ProductSheet({
   const price = menuItemPrice(product, shownSize);
   const usesPromotions = product.itemPromotion !== undefined;
 
-  // With unified promotions, only the cart quote can give a payable total.
-  const legacyDisplayTotal = usesPromotions
-    ? null
-    : fromMinorUnits(activeGroups.reduce((sum, group) => {
-        const selectedIds = new Set(selectionsFor(group.id));
-        const groupSum = group.options
-          .filter((option) => selectedIds.has(option.id))
-          .reduce((s, option) => s + toMinorUnits(option.priceAdjustment), ZERO_MINOR_UNITS);
-        return sum + groupSum;
-      }, toMinorUnits(price.current)) * BigInt(quantity));
+  // The configured subtotal is shown live in BOTH pricing modes: (chosen size or base price + the selected add-ons at
+  // the chosen size's effective prices) x quantity, in exact minor units. With unified promotions it starts from the
+  // LIST price -- a promotion is applied (and the payable total decided) only by the Backend cart quote -- so the
+  // figure is captioned as "before promotions and fees". Without them, the Product's own discount is already in
+  // `price.current`, as before.
+  const subtotal = configuredSubtotal(
+    usesPromotions ? price.original : price.current,
+    activeGroups,
+    selectedByGroup,
+    quantity,
+  );
 
   function handleConfirm() {
     if (!isValid) {
@@ -288,7 +290,7 @@ export function ProductSheet({
                 return (
                   <label
                     key={size.id}
-                    className="flex min-h-[54px] cursor-pointer items-center gap-3 rounded-2xl border-[1.5px] border-transparent bg-g-surface-2 px-3.5 text-[15px] text-g-text transition-colors has-[:checked]:border-g-accent has-[:checked]:bg-g-accent-soft has-[:checked]:font-bold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text"
+                    className="relative flex min-h-[54px] cursor-pointer items-center gap-3 rounded-2xl border-[1.5px] border-transparent bg-g-surface-2 px-3.5 text-[15px] text-g-text transition-colors has-[:checked]:border-g-accent has-[:checked]:bg-g-accent-soft has-[:checked]:font-bold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text"
                   >
                     <input
                       type="radio"
@@ -387,7 +389,7 @@ export function ProductSheet({
                   return (
                     <label
                       key={option.id}
-                      className={`flex min-h-[54px] items-center gap-3 rounded-2xl border-[1.5px] border-transparent bg-g-surface-2 px-3.5 text-[15px] text-g-text transition-colors has-[:checked]:border-g-accent has-[:checked]:bg-g-accent-soft has-[:checked]:font-bold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text ${
+                      className={`relative flex min-h-[54px] items-center gap-3 rounded-2xl border-[1.5px] border-transparent bg-g-surface-2 px-3.5 text-[15px] text-g-text transition-colors has-[:checked]:border-g-accent has-[:checked]:bg-g-accent-soft has-[:checked]:font-bold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-g-accent-text ${
                         isDisabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer'
                       }`}
                     >
@@ -453,6 +455,7 @@ export function ProductSheet({
             type="button"
             onClick={handleConfirm}
             aria-disabled={!isValid}
+            aria-describedby={usesPromotions ? 'product-sheet-subtotal-note' : undefined}
             className={`flex h-[54px] min-w-0 flex-1 items-center justify-between gap-2 rounded-[18px] px-4 text-[15px] font-extrabold min-[400px]:gap-3 min-[400px]:px-5 min-[400px]:text-base transition-[background-color,color,box-shadow,transform] active:scale-[0.99] ${
               isValid
                 ? 'bg-g-accent text-g-on-accent shadow-[0_10px_24px_rgb(245_165_36/0.32)]'
@@ -466,16 +469,25 @@ export function ProductSheet({
               />
               <span className="truncate">{initial ? copy.updateOrder : copy.addToOrder}</span>
             </span>
-            {legacyDisplayTotal !== null ? (
+            <span data-testid="product-sheet-configured-subtotal" className="shrink-0">
               <Price
-                amount={legacyDisplayTotal}
+                amount={subtotal}
                 currency={currency}
                 className="g-num text-[19px] [font-weight:900]"
                 currencyClassName="text-xs font-semibold"
               />
-            ) : null}
+            </span>
           </button>
         </div>
+        {usesPromotions ? (
+          <p
+            id="product-sheet-subtotal-note"
+            data-testid="product-sheet-subtotal-note"
+            className="text-center text-xs leading-snug text-g-text-3"
+          >
+            {copy.configuredSubtotalNote}
+          </p>
+        ) : null}
       </div>
     </Sheet>
   );

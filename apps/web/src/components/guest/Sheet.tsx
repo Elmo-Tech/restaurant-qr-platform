@@ -67,6 +67,9 @@ function OverlaySheet({
   useDialogBehavior(panelRef, onClose);
 
   const isDrawer = variant === 'drawer';
+  // The panel clips with `overflow: clip`, not `hidden`: a hidden box is still a programmatic scroll container, and a
+  // focused native control outside its scroll flow (a visually hidden checkbox) makes the browser scroll the PANEL --
+  // the header slides away and a blank band opens under the footer. Only the body inside is meant to scroll.
   return (
     <div className="fixed inset-0 z-50" dir={dir}>
       <div
@@ -85,7 +88,7 @@ function OverlaySheet({
           aria-modal="true"
           aria-labelledby={labelledBy}
           tabIndex={-1}
-          className={`pointer-events-auto flex w-full flex-col overflow-hidden rounded-t-[30px] bg-g-bg text-g-text shadow-[0_-10px_40px_rgb(0_0_0/0.5)] outline-none ${
+          className={`pointer-events-auto flex w-full flex-col overflow-clip rounded-t-[30px] bg-g-bg text-g-text shadow-[0_-10px_40px_rgb(0_0_0/0.5)] outline-none ${
             isDrawer
               ? 'guest-anim-drawer h-[96dvh] lg:h-full lg:max-w-[440px] lg:rounded-none lg:shadow-[20px_0_50px_rgb(0_0_0/0.35)]'
               : 'guest-anim-sheet max-h-[95dvh] sm:max-h-[min(90dvh,860px)] sm:max-w-[560px] sm:rounded-[30px]'

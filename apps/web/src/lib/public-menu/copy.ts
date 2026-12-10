@@ -316,6 +316,8 @@ export interface PublicMenuCopy {
   edit: string;
   editAria: (name: string) => string;
   updateOrder: string;
+  /** Product sheet caption: the configured subtotal is a preview of the choices, not the payable quote. */
+  configuredSubtotalNote: string;
   deliveryFeeNextStep: string;
   reviewItemsHint: string;
 }
@@ -660,6 +662,7 @@ const EN_COPY: PublicMenuCopy = {
   edit: 'Edit',
   editAria: (name) => `Edit ${name}`,
   updateOrder: 'Update order',
+  configuredSubtotalNote: 'Your choices before promotions and fees. The payable total is confirmed in your cart.',
   deliveryFeeNextStep: 'The delivery fee is added in the next step.',
   reviewItemsHint: 'Review your items, then continue.',
 };
@@ -1002,6 +1005,7 @@ const AR_COPY: PublicMenuCopy = {
   edit: 'تعديل',
   editAria: (name) => `تعديل ${name}`,
   updateOrder: 'تحديث الطلب',
+  configuredSubtotalNote: 'إجمالي اختياراتك قبل العروض والرسوم. الإجمالي المستحق للدفع يظهر في سلتك.',
   deliveryFeeNextStep: 'تُضاف رسوم التوصيل في الخطوة التالية.',
   reviewItemsHint: 'راجع أصنافك ثم تابع.',
 };
