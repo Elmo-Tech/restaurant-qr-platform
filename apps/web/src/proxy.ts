@@ -17,6 +17,8 @@ function retireWorker() {
 export function proxy(request: NextRequest) {
   const baseDomain = process.env.RESTAURANT_BASE_DOMAIN;
   const slug = restaurantSlugFromHost(request.headers.get('host'), baseDomain);
+  const host = (request.headers.get('host') ?? '').toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
+  const staffHost = !slug && (!baseDomain || !host.endsWith(`.${baseDomain.toLowerCase()}`));
   const guestPwaPath = request.nextUrl.pathname;
   if (guestPwaPath === '/guest-pwa-sw.js') {
     return guestPwaAllowed(slug) ? NextResponse.next() : retireWorker();
@@ -25,10 +27,10 @@ export function proxy(request: NextRequest) {
     return guestPwaAllowed(slug) ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
   }
   if (guestPwaPath === '/staff-pwa-sw.js') {
-    return !slug && staffRolloutAvailable() ? NextResponse.next() : retireWorker();
+    return staffHost && staffRolloutAvailable() ? NextResponse.next() : retireWorker();
   }
   if (guestPwaPath === '/staff-pwa/manifest.webmanifest' || /^\/staff-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
-    return !slug && staffRolloutAvailable() ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
+    return staffHost && staffRolloutAvailable() ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
   }
   if (!baseDomain) return NextResponse.next(); // Dev/legacy deployments remain unchanged.
   if (!slug) {
