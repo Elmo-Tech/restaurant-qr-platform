@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useStaffI18n } from '../../../../../lib/i18n/client';
+import { useStaffAttentionBadge } from '../../../../../lib/staff/use-staff-attention-badge';
 import type { MessageKey } from '../../../../../lib/i18n/messages';
 import { localizedName } from '../../../../../lib/i18n/localized-name';
 import * as kitchenApi from '../../../../../lib/kitchen/api';
@@ -494,6 +495,7 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
     // Longest waiting in its current stage first (K2).
     return groupByStage(tickets ?? []);
   }, [tickets]);
+  useStaffAttentionBadge(Boolean(tickets && !readError && !refreshing && byColumn.ACCEPTED.length > 0), loadedAt?.getTime() ?? null, 15_000);
 
   const columnLabel: Record<KitchenStatus, string> = {
     ACCEPTED: t('kitchen.col.new'),

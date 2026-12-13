@@ -1,6 +1,12 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { restaurantSlugFromHost } from './lib/public-menu/restaurant-subdomains';
+import { guestPwaAllowed, staffRolloutAvailable } from './lib/pwa/rollout';
+import { RETIRE_WORKER } from './lib/pwa/retire-worker';
+
+function retireWorker() {
+  return new NextResponse(RETIRE_WORKER, { headers: { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store, must-revalidate' } });
+}
 
 /**
  * Next.js 16 Proxy: preserve the public landing and Staff on the apex while
@@ -10,8 +16,23 @@ import { restaurantSlugFromHost } from './lib/public-menu/restaurant-subdomains'
  */
 export function proxy(request: NextRequest) {
   const baseDomain = process.env.RESTAURANT_BASE_DOMAIN;
-  if (!baseDomain) return NextResponse.next(); // Dev/legacy deployments remain unchanged.
   const slug = restaurantSlugFromHost(request.headers.get('host'), baseDomain);
+  const host = (request.headers.get('host') ?? '').toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
+  const staffHost = !slug && (!baseDomain || !host.endsWith(`.${baseDomain.toLowerCase()}`));
+  const guestPwaPath = request.nextUrl.pathname;
+  if (guestPwaPath === '/guest-pwa-sw.js') {
+    return guestPwaAllowed(slug) ? NextResponse.next() : retireWorker();
+  }
+  if (guestPwaPath === '/guest-pwa/manifest.webmanifest' || /^\/guest-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
+    return guestPwaAllowed(slug) ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
+  }
+  if (guestPwaPath === '/staff-pwa-sw.js') {
+    return staffHost && staffRolloutAvailable() ? NextResponse.next() : retireWorker();
+  }
+  if (guestPwaPath === '/staff-pwa/manifest.webmanifest' || /^\/staff-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
+    return staffHost && staffRolloutAvailable() ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
+  }
+  if (!baseDomain) return NextResponse.next(); // Dev/legacy deployments remain unchanged.
   if (!slug) {
     // A reserved, nested or malformed subdomain must not accidentally render
     // Staff or marketing content if its traffic reaches the Guest container.

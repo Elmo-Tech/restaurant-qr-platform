@@ -38,6 +38,7 @@ import { tablesMessages } from './tables';
 import { qrStandMessages } from './qrStand';
 import { variantsMessages } from './variants';
 import { whatsappManagementMessages } from './whatsappManagement';
+import { pwaMessages } from './pwa';
 
 /**
  * FT-10A: the single merged Staff UI dictionary. Add a domain by importing its
@@ -86,6 +87,7 @@ const en = {
   ...qrStandMessages.en,
   ...variantsMessages.en,
   ...whatsappManagementMessages.en,
+  ...pwaMessages.en,
 };
 
 const ar = {
@@ -129,6 +131,7 @@ const ar = {
   ...qrStandMessages.ar,
   ...variantsMessages.ar,
   ...whatsappManagementMessages.ar,
+  ...pwaMessages.ar,
 };
 
 export const messages = { en, ar } as const;

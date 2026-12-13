@@ -165,6 +165,9 @@ services:
       # server-side calls stay on the private network
       API_INTERNAL_URL: http://api:4000
       RESTAURANT_BASE_DOMAIN: ${RESTAURANT_BASE_DOMAIN:-}
+      WAYTA_PWA_MODE: ${WAYTA_PWA_MODE:-off}
+      WAYTA_PWA_STAFF_IDS: ${WAYTA_PWA_STAFF_IDS:-}
+      WAYTA_PWA_GUEST_SLUGS: ${WAYTA_PWA_GUEST_SLUGS:-}
       # the origin printed QR codes point to: ${WEB_URL}/q/{restaurant-slug} (Table QRs: /q/{publicCode})
       WEB_URL: https://${WEB_HOST}
     depends_on:

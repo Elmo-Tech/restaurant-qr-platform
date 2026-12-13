@@ -63,6 +63,7 @@ jobs:
           apps/web/src/lib/public-menu/mobile-ux.contract.test.mjs
           apps/web/src/lib/public-menu/subscription-plans.contract.test.mjs
           apps/web/src/lib/public-menu/restaurant-routing.contract.test.mjs
+          apps/web/src/lib/public-menu/guest-pwa.test.mjs
           apps/web/src/lib/public-menu/effective-modifiers.test.mjs
           apps/web/src/lib/public-menu/configured-subtotal.test.mjs
           apps/web/src/lib/public-menu/hidden-input-label.contract.test.mjs
@@ -100,6 +101,8 @@ jobs:
           apps/web/src/lib/staff/menu-hub.contract.test.mjs
           apps/web/src/lib/staff/mobile-navigation.test.mjs
           apps/web/src/lib/staff/mobile-navigation.contract.test.mjs
+          apps/web/src/lib/staff/pwa.test.mjs
+          apps/web/src/lib/pwa/rollout.test.mjs
           apps/web/src/lib/staff/restaurant-setup.test.mjs
           apps/web/src/lib/staff/restaurant-setup-preview.contract.test.mjs
           apps/web/src/lib/staff/restaurant-setup-live.contract.test.mjs
@@ -522,6 +525,44 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tables-browser
+          path: .tmp/k2-kitchen/run.*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  staff-pwa-browser:
+    # Production Next build on isolated localhost; no live Backend, DB or real device.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pwa-mode: [off, pilot]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Install browser tools
+        run: |
+          npm install --prefix .tmp/k2-kitchen/tools --no-audit --no-fund --no-save @playwright/test@1.65.1
+          node .tmp/k2-kitchen/tools/node_modules/@playwright/test/cli.js install --with-deps chromium --only-shell
+      - name: Staff PWA production-build browser regressions
+        env:
+          K2_PRODUCTION: '1'
+          K2_SKIP_BROWSER_INSTALL: '1'
+          K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/staff-pwa
+          K2_PWA_MODE: ${{ matrix.pwa-mode }}
+        run: |
+          export K2_PWA_STAFF_IDS="$(node -p "require('./apps/web/e2e/menu-m0/stub-api.cjs').RESTAURANT_ID")"
+          bash apps/web/e2e/kitchen-k2/run.sh
+      - name: Keep PWA browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staff-pwa-browser-${{ matrix.pwa-mode }}
           path: .tmp/k2-kitchen/run.*
           if-no-files-found: ignore
           retention-days: 14

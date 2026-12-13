@@ -8,6 +8,11 @@ import { LogoutButton } from './LogoutButton';
 import { StaffLanguageSwitcher } from '../../components/staff/StaffLanguageSwitcher';
 import { WaytaLockup } from '../../components/brand/Wayta';
 import { getStaffI18n } from '../../lib/i18n/server';
+import { StaffPwaInstall } from '../../components/staff/StaffPwa';
+import { canViewOrders } from '../../lib/orders/capabilities';
+import { canViewKitchen } from '../../lib/kitchen/capabilities';
+import { parsePwaTarget, staffLaunchHref } from '../../lib/staff/pwa-launch';
+import { staffPwaAllowed } from '../../lib/pwa/rollout';
 
 /**
  * Restaurant discovery/selection (Section 8): the Backend-authorized
@@ -29,7 +34,8 @@ import { getStaffI18n } from '../../lib/i18n/server';
  * parent `StaffLayout` to avoid a duplicate header once Restaurant-scoped
  * routes gained their own full shell.
  */
-export default async function StaffHomePage() {
+export default async function StaffHomePage({ searchParams }: { searchParams: Promise<{ open?: string | string[] }> }) {
+  const target = parsePwaTarget((await searchParams).open);
   const [sessionState, { t }] = await Promise.all([getAuthSessionState(), getStaffI18n()]);
 
   if (sessionState.status === 'unauthenticated') {
@@ -46,8 +52,14 @@ export default async function StaffHomePage() {
 
   const { user, memberships } = sessionState.context;
 
+  const destination = (membership: (typeof memberships)[number]) => staffLaunchHref(membership.restaurant.id, staffPwaAllowed(memberships) ? target : null, {
+    active: membership.restaurant.status === 'ACTIVE',
+    orders: canViewOrders(membership),
+    kitchen: canViewKitchen(membership),
+  });
+
   if (memberships.length === 1) {
-    redirect(`/staff/restaurants/${memberships[0].restaurant.id}`);
+    redirect(destination(memberships[0]));
   }
 
   return (
@@ -73,7 +85,7 @@ export default async function StaffHomePage() {
             <ul className="flex flex-col gap-3">
               {memberships.map((membership) => (
                 <li key={membership.id}>
-                  <Link href={`/staff/restaurants/${membership.restaurant.id}`}>
+                  <Link href={destination(membership)}>
                     <Card className="transition-colors hover:border-primary">
                       <p dir="auto" className="font-medium text-foreground">
                         {membership.restaurant.name}
@@ -93,6 +105,7 @@ export default async function StaffHomePage() {
             </ul>
           </div>
         )}
+        {staffPwaAllowed(memberships) ? <div className="mt-6"><StaffPwaInstall /></div> : null}
       </main>
     </div>
   );

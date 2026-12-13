@@ -40,6 +40,7 @@ import {
 import type { CartLine, CheckoutFormProps, OrderingContextView } from './guest-view-types';
 import { ModeSwitch } from './ModeSwitch';
 import { TableClosedNotice, type OrderingRecheckStatus } from './TableClosedNotice';
+import { GuestPwaInstall } from './GuestPwaInstall';
 
 export interface CartPanelProps {
   copy: PublicMenuCopy;
@@ -556,9 +557,9 @@ export function CartPanel({
         className="flex-1 overflow-y-auto overscroll-contain px-4 py-[18px] lg:px-6"
       >
         {whatsappHandoff ? (
-          <WhatsappHandoff copy={copy} handoff={whatsappHandoff} />
+          <><WhatsappHandoff copy={copy} handoff={whatsappHandoff} /><GuestPwaInstall locale={locale} afterOrder /></>
         ) : confirmedOrder ? (
-          <Confirmation copy={copy} order={confirmedOrder} onTrack={onTrackOrder} />
+          <><Confirmation copy={copy} order={confirmedOrder} onTrack={onTrackOrder} /><GuestPwaInstall locale={locale} afterOrder /></>
         ) : lines.length === 0 ? (
           <GuestEmptyState icon={<GuestIconBag />} title={copy.emptyCart} className="border-0" />
         ) : effectiveStep === 'review' ? (

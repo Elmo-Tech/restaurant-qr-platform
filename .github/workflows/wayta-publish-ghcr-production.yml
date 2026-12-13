@@ -83,7 +83,7 @@ jobs:
         run: >-
           npm exec --workspace=apps/api -- jest --config ./test/jest-e2e.json
           --runInBand restaurant-subdomains-http.e2e-spec.ts
-      - name: Verify image-only production Compose preserves original services, volumes and healthchecks
+      - name: Verify production Compose preserves services, volumes and healthchecks with explicit rollout defaults
         env:
           WEB_HOST: waytaapp.com
           PLATFORM_HOST: control.waytaapp.com
@@ -116,6 +116,21 @@ jobs:
               delete production.image;
               delete original.pull_policy;
               delete production.pull_policy;
+            }
+            if (name === 'web') {
+              // Owner-approved PWA pilot: only these three runtime flags may
+              // differ. Assert safe defaults before removing them for comparison.
+              const rolloutDefaults = {
+                WAYTA_PWA_MODE: 'off',
+                WAYTA_PWA_STAFF_IDS: '',
+                WAYTA_PWA_GUEST_SLUGS: '',
+              };
+              production.environment = { ...production.environment };
+              for (const [key, value] of Object.entries(rolloutDefaults)) {
+                assert.equal(original.environment[key], undefined, key + ' is production-only');
+                assert.equal(production.environment[key], value, key + ' must default safely');
+                delete production.environment[key];
+              }
             }
             if (name === 'gateway') {
               // Production-only Traefik routers are deliberately absent from Dev.
@@ -150,7 +165,7 @@ jobs:
           assert.equal(after.services.gateway.environment.PLATFORM_HOST, process.env.PLATFORM_HOST);
           assert.ok(after.services.migrate.depends_on.postgres);
           assert.ok(after.services.api.depends_on.migrate);
-          console.log('PASS: Production GHCR Compose changes image sources only; all mounts and runtime settings match.');
+          console.log('PASS: Production GHCR Compose preserves mounts and runtime settings except explicitly validated tenant routers and PWA OFF defaults.');
           NODE
 
       - name: Validate Nginx primary hosts, legacy redirects and webhook exception
