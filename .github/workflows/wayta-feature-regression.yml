@@ -63,6 +63,7 @@ jobs:
           apps/web/src/lib/public-menu/mobile-ux.contract.test.mjs
           apps/web/src/lib/public-menu/subscription-plans.contract.test.mjs
           apps/web/src/lib/public-menu/restaurant-routing.contract.test.mjs
+          apps/web/src/lib/public-menu/guest-pwa.test.mjs
           apps/web/src/lib/public-menu/effective-modifiers.test.mjs
           apps/web/src/lib/public-menu/configured-subtotal.test.mjs
           apps/web/src/lib/public-menu/hidden-input-label.contract.test.mjs

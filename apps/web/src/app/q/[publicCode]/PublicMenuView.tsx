@@ -66,6 +66,8 @@ import { fetchSuggestions } from '../../../lib/public-menu/suggestions';
 import { readTrackedOrders, rememberOrder } from '../../../lib/public-menu/tracking';
 import { WaytaLockup } from '../../../components/brand/Wayta';
 import { GuestContact } from './GuestContact';
+import { GuestPwaInstall, GuestPwaProvider } from './GuestPwaInstall';
+import type { guestPwaMode } from '../../../lib/public-menu/guest-pwa';
 import { GuestHero, type GuestHeroProps } from './GuestHero';
 import {
   GuestHeroCentered,
@@ -145,8 +147,10 @@ export function PublicMenuView({
   designPreview = false,
   exclusiveRendererKey,
   guestTheme = null,
+  pwaMode = null,
 }: {
   data: PublicMenuData;
+  pwaMode?: ReturnType<typeof guestPwaMode>;
   publicCode: string;
   /** How the menu is laid out (DEC-044); presentation only. */
   template?: MenuTemplate;
@@ -1661,6 +1665,7 @@ export function PublicMenuView({
 
   return (
     <GuestLocaleProvider locale={locale}>
+      <GuestPwaProvider mode={pwaMode}>
       <div
           dir={dir}
           lang={locale}
@@ -1980,6 +1985,7 @@ export function PublicMenuView({
         </main>
 
         <GuestContact contact={data.context.restaurant.contact} copy={copy} />
+        <div className="mx-auto max-w-lg px-4"><GuestPwaInstall locale={locale} /></div>
 
         <footer className="flex items-center justify-center gap-2 px-4 pb-28 pt-6 text-[11px] text-muted-foreground">
           <span>{copy.poweredBy}</span>
@@ -1999,6 +2005,7 @@ export function PublicMenuView({
           </>
         )}
       </div>
+      </GuestPwaProvider>
     </GuestLocaleProvider>
   );
 }
