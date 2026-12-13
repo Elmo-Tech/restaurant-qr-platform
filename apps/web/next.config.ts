@@ -32,6 +32,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },
+      { source: "/staff-pwa-sw.js", headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }] },
       // A demo link contains a bearer capability in its pathname. Prevent
       // same-origin API, RSC and asset requests from forwarding that path as
       // Referer; the generic Web default intentionally permits full same-origin

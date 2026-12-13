@@ -1,0 +1,25 @@
+{
+  "id": "/staff",
+  "name": "WAYTA Staff",
+  "short_name": "WAYTA",
+  "description": "Restaurant staff workspace",
+  "start_url": "/staff",
+  "scope": "/staff",
+  "display": "standalone",
+  "background_color": "#f7f8fa",
+  "theme_color": "#14171c",
+  "icons": [
+    {
+      "src": "/staff-pwa/icons/192",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/staff-pwa/icons/512",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

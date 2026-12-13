@@ -5,8 +5,13 @@ import { getAuthSessionState } from '../../lib/auth/session';
 import { Alert } from '../../components/ui/Alert';
 import { StaffI18nProvider } from '../../lib/i18n/client';
 import { getStaffLocale } from '../../lib/i18n/server';
+import { StaffPwaProvider } from '../../components/staff/StaffPwa';
 
-export const metadata: Metadata = { robots: { index: false, follow: false } };
+export const metadata: Metadata = {
+  robots: { index: false, follow: false },
+  manifest: '/staff-pwa/manifest.webmanifest',
+  appleWebApp: { capable: true, title: 'WAYTA Staff', statusBarStyle: 'default' },
+};
 
 /**
  * Protected Staff auth gate (Section 7/14). This is a UX/navigation
@@ -55,7 +60,7 @@ export default async function StaffLayout({
 
   return (
     <StaffI18nProvider locale={locale} className="min-h-screen bg-background">
-      {children}
+      <StaffPwaProvider>{children}</StaffPwaProvider>
     </StaffI18nProvider>
   );
 }

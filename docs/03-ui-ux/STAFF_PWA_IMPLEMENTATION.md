@@ -1,0 +1,10 @@
+# Staff PWA — PWA-1 / PWA-2 initial implementation
+
+Owner approved starting Staff installation and connection safety. Scope: existing apps/web Staff routes only. Guest QR, Platform console, authentication, permissions, payment, order and WhatsApp contracts stay unchanged. No API, database, dependency or infrastructure change.
+
+- Shared app identity and launch URL /staff (existing authenticated restaurant selection). Staff layout alone links the manifest. Actual Wayta mark; 192 and 512 PNG routes, maskable safe zone. Existing Apple icon retained.
+- Install entry in account and restaurant selector, native prompt when delivered by browser, manual instructions otherwise. No forced install prompt; installed display hides the entry. iOS / Android / Desktop capabilities differ.
+- Worker registers on secure production builds only, scope /staff with an explicit path boundary in its fetch handler. Only same-origin Staff GET document navigations get a network-first, no-store read with generic bilingual 503 fallback on network rejection. Real HTTP responses pass through. No persisted tenant content, Cache Storage, request queue, background sync, offline writes, API/RSC/media interception or auto-reload. Browser offline event is a hint, not an authoritative reachability check. Existing operation reconciliation remains authoritative. Returning online does not silently replay actions or discard an editor draft. Updates activate normally; no skipWaiting/clients.claim.
+- No web push, badges or shortcuts in this PR. A fully offline restaurant workflow is not approved.
+
+Release gates: exact-head CI; real production-build browser tests on secure localhost/staging (Chrome Android/Desktop install + relaunch, iOS Safari Add to Home Screen, offline deep link and recovery, login expiry/logout and cross-tenant isolation, guest host and Platform unaffected, existing pending/uncertain writes and unsaved draft guards, update behavior). Verify manifest and 192/512 PNG HTTP responses and worker scope through gateway. CI unit evidence alone is not device acceptance. No merge or production rollout until reviewed and separately approved.

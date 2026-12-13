@@ -8,6 +8,7 @@ import { LogoutButton } from './LogoutButton';
 import { StaffLanguageSwitcher } from '../../components/staff/StaffLanguageSwitcher';
 import { WaytaLockup } from '../../components/brand/Wayta';
 import { getStaffI18n } from '../../lib/i18n/server';
+import { StaffPwaInstall } from '../../components/staff/StaffPwa';
 
 /**
  * Restaurant discovery/selection (Section 8): the Backend-authorized
@@ -93,6 +94,7 @@ export default async function StaffHomePage() {
             </ul>
           </div>
         )}
+        <div className="mt-6"><StaffPwaInstall /></div>
       </main>
     </div>
   );

@@ -100,6 +100,7 @@ jobs:
           apps/web/src/lib/staff/menu-hub.contract.test.mjs
           apps/web/src/lib/staff/mobile-navigation.test.mjs
           apps/web/src/lib/staff/mobile-navigation.contract.test.mjs
+          apps/web/src/lib/staff/pwa.test.mjs
           apps/web/src/lib/staff/restaurant-setup.test.mjs
           apps/web/src/lib/staff/restaurant-setup-preview.contract.test.mjs
           apps/web/src/lib/staff/restaurant-setup-live.contract.test.mjs
