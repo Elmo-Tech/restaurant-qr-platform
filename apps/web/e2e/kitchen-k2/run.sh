@@ -7,7 +7,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)
 cd "$repo"
-for env_file in .env apps/web/.env apps/web/.env.local apps/web/.env.development apps/web/.env.development.local; do
+for env_file in .env apps/web/.env apps/web/.env.local apps/web/.env.development apps/web/.env.development.local apps/web/.env.production apps/web/.env.production.local; do
   if [[ -e $env_file ]]; then echo "Use an env-free worktree: $env_file exists." >&2; exit 1; fi
 done
 next_bin=$(node -e 'process.stdout.write(require.resolve("next/dist/bin/next",{paths:[process.argv[1]]}))' "$repo/apps/web")
@@ -32,9 +32,14 @@ trap 'exit 143' TERM
 
 export K2_WEB_ORIGIN="http://127.0.0.1:$web_port" K2_API_PORT="$api_port" K2_ARTIFACTS="$state"
 # WEB_URL is read server-side by the Tables page (Table QR links); the Kitchen pages ignore it.
-env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 WEB_URL="http://127.0.0.1:$web_port" \
-  NEXT_PUBLIC_API_URL="http://127.0.0.1:$api_port" NEXT_PUBLIC_API_BASE_PATH=/api/v1 \
-  node "$next_bin" dev "$repo/apps/web" --webpack --hostname 127.0.0.1 --port "$web_port" >"$state/web.log" 2>&1 &
+isolated_env=(env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 WEB_URL="http://127.0.0.1:$web_port"
+  NEXT_PUBLIC_API_URL="http://127.0.0.1:$api_port" NEXT_PUBLIC_API_BASE_PATH=/api/v1)
+if [[ ${K2_PRODUCTION:-0} == 1 ]]; then
+  "${isolated_env[@]}" node "$next_bin" build "$repo/apps/web" 2>&1 | tee "$state/build.log"
+  "${isolated_env[@]}" node "$next_bin" start "$repo/apps/web" --hostname 127.0.0.1 --port "$web_port" >"$state/web.log" 2>&1 &
+else
+  "${isolated_env[@]}" node "$next_bin" dev "$repo/apps/web" --webpack --hostname 127.0.0.1 --port "$web_port" >"$state/web.log" 2>&1 &
+fi
 web_pid=$!
 for (( attempt=0; attempt<120; attempt++ )); do
   curl --silent --fail --max-time 2 "$K2_WEB_ORIGIN/robots.txt" >/dev/null && break

@@ -527,6 +527,37 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  staff-pwa-browser:
+    # Production Next build on isolated localhost; no live Backend, DB or real device.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Install browser tools
+        run: |
+          npm install --prefix .tmp/k2-kitchen/tools --no-audit --no-fund --no-save @playwright/test@1.65.1
+          node .tmp/k2-kitchen/tools/node_modules/@playwright/test/cli.js install --with-deps chromium --only-shell
+      - name: Staff PWA production-build browser regressions
+        env:
+          K2_PRODUCTION: '1'
+          K2_SKIP_BROWSER_INSTALL: '1'
+          K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/staff-pwa
+        run: bash apps/web/e2e/kitchen-k2/run.sh
+      - name: Keep PWA browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staff-pwa-browser
+          path: .tmp/k2-kitchen/run.*
+          if-no-files-found: ignore
+          retention-days: 14
+
   onboarding-postgres:
     # Real PostgreSQL 18 for the onboarding HTTP suite: DEMO without customer data, mode switching, list removal,
     # stale revisions and concurrency. Disposable sandbox identity required by test/support/sandbox-guard.ts.

@@ -1,6 +1,7 @@
 import { API_BASE_PATH, API_BASE_URL } from './config';
 import { restaurantSlugFromHost } from '../public-menu/restaurant-subdomains';
 import { ApiError } from './errors';
+import { blockStaffOfflineWrite } from '../staff/pwa-launch';
 
 const HTTP_NO_CONTENT = 204;
 
@@ -36,6 +37,14 @@ export interface ApiFetchOptions {
  * responses, `undefined` for a `204 No Content`) -- callers destructure the
  * shape they expect. Throws `ApiError` for any non-2xx response.
  */
+/** Only block a not-yet-started Staff write when the device explicitly reports offline.
+ * Do not retry, abort, or reinterpret a request that may already have reached the server. */
+function guardOfflineStaffWrite(method: ApiMethod): void {
+  if (typeof window !== 'undefined' && blockStaffOfflineWrite(window.location.pathname, method, window.navigator.onLine)) {
+    throw new TypeError('Failed to fetch');
+  }
+}
+
 async function readApiResponse<TBody>(response: Response): Promise<TBody> {
   if (response.status === HTTP_NO_CONTENT) {
     return undefined as TBody;
@@ -54,6 +63,7 @@ export async function apiFetch<TBody = unknown>(
   path: string,
   options: ApiFetchOptions = {},
 ): Promise<TBody> {
+  guardOfflineStaffWrite(options.method ?? 'GET');
   const response = await fetch(`${browserApiBaseUrl()}${path}`, {
     method: options.method ?? 'GET',
     credentials: 'include',
@@ -82,6 +92,7 @@ export async function apiFetchFormData<TBody = unknown>(
   formData: FormData,
   method: 'POST' | 'PUT' = 'POST',
 ): Promise<TBody> {
+  guardOfflineStaffWrite(method);
   const response = await fetch(`${browserApiBaseUrl()}${path}`, {
     method,
     credentials: 'include',

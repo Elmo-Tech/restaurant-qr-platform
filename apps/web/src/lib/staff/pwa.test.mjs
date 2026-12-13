@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { parsePwaTarget, staffLaunchHref, blockStaffOfflineWrite } from './pwa-launch.ts';
 
 const manifest = JSON.parse(readFileSync(new URL('../../../public/staff-pwa/manifest.webmanifest', import.meta.url), 'utf8'));
 const worker = readFileSync(new URL('../../../public/staff-pwa-sw.js', import.meta.url), 'utf8');
@@ -24,6 +25,7 @@ test('manifest pins the shared staff identity, never a restaurant or guest QR', 
   assert.equal(manifest.display, 'standalone');
   assert.deepEqual(manifest.icons.map(icon => icon.sizes), ['192x192', '512x512']);
   assert.ok(manifest.icons.some(icon => icon.purpose.includes('maskable')));
+  assert.deepEqual(manifest.shortcuts.map(shortcut => shortcut.url), ['/staff?open=orders', '/staff?open=kitchen']);
 });
 
 test('only exact Staff GET navigations are intercepted; every other request is untouched', () => {
@@ -65,4 +67,27 @@ test('offline navigation never exposes tenant data or queues a request; reconnec
   connected = true;
   assert.equal(await (await dispatch('/staff')).text(), 'fresh');
   assert.equal(calls, 2);
+});
+
+test('shortcuts only open fixed authorized destinations for a current active membership', () => {
+  const base = '/staff/restaurants/tenant%2Fid';
+  const allowed = { active: true, orders: true, kitchen: true };
+  assert.equal(staffLaunchHref('tenant/id', parsePwaTarget('orders'), allowed), base + '/orders');
+  assert.equal(staffLaunchHref('tenant/id', parsePwaTarget('kitchen'), allowed), base + '/kitchen');
+  assert.equal(staffLaunchHref('tenant/id', parsePwaTarget('orders'), { ...allowed, orders: false }), base);
+  assert.equal(staffLaunchHref('tenant/id', parsePwaTarget('kitchen'), { ...allowed, active: false }), base);
+  for (const input of ['https://outside.example', '../account', ['orders'], undefined]) {
+    assert.equal(parsePwaTarget(input), null);
+    assert.equal(staffLaunchHref('tenant/id', parsePwaTarget(input), allowed), base);
+  }
+});
+
+test('only a definitely offline Staff write is blocked before transport', () => {
+  for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) {
+    assert.equal(blockStaffOfflineWrite('/staff/restaurants/a', method, false), true);
+    assert.equal(blockStaffOfflineWrite('/staff', method, true), false);
+    assert.equal(blockStaffOfflineWrite('/q/guest', method, false), false);
+    assert.equal(blockStaffOfflineWrite('/staffish', method, false), false);
+  }
+  assert.equal(blockStaffOfflineWrite('/staff', 'GET', false), false);
 });
