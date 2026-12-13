@@ -495,7 +495,7 @@ export function KitchenBoard({ restaurantId, branches, permissions }: KitchenBoa
     // Longest waiting in its current stage first (K2).
     return groupByStage(tickets ?? []);
   }, [tickets]);
-  useStaffAttentionBadge(Boolean(tickets && !readError && !refreshing && byColumn.ACCEPTED.length > 0), loadedAt, 15_000);
+  useStaffAttentionBadge(Boolean(tickets && !readError && !refreshing && byColumn.ACCEPTED.length > 0), loadedAt?.getTime() ?? null, 15_000);
 
   const columnLabel: Record<KitchenStatus, string> = {
     ACCEPTED: t('kitchen.col.new'),

@@ -15,7 +15,7 @@ let tail: Promise<unknown> = Promise.resolve();
 function updateBadge(show: boolean) {
   const nav = navigator as BadgeNavigator;
   if (typeof nav.setAppBadge !== 'function' || typeof nav.clearAppBadge !== 'function') return;
-  tail = tail.catch(() => undefined).then(() => show ? nav.setAppBadge?.() : nav.clearAppBadge?.());
+  tail = tail.then(() => show ? nav.setAppBadge?.() : nav.clearAppBadge?.()).catch(() => undefined);
 }
 
 /** Optional, foreground-only indication of current authorized work. Never a
