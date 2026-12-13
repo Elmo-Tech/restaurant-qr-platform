@@ -91,3 +91,49 @@ test('only a definitely offline Staff write is blocked before transport', () => 
   }
   assert.equal(blockStaffOfflineWrite('/staff', 'GET', false), false);
 });
+
+function setupPush() {
+  const handlers = new Map();
+  const shown = [];
+  const opened = [];
+  vm.runInNewContext(worker, {
+    URL, Response, fetch: async () => new Response('unused'),
+    self: {
+      location: { origin },
+      addEventListener: (name, fn) => handlers.set(name, fn),
+      registration: { showNotification: async (title, options) => { shown.push({ title, ...options }); } },
+      clients: { openWindow: async url => { opened.push(url); } },
+    },
+  });
+  const fire = async (name, fields) => {
+    let work;
+    handlers.get(name)({ ...fields, waitUntil: promise => { work = promise; } });
+    await work;
+  };
+  return { fire, shown, opened };
+}
+
+test('push receiver uses fixed generic copy and rejects unknown or malformed payloads', async () => {
+  const { fire, shown } = setupPush();
+  await fire('push', { data: { json: () => ({ target: 'orders', title: 'PRIVATE CUSTOMER', url: 'https://evil.example', orderId: 'secret-order' }) } });
+  await fire('push', { data: { json: () => ({ target: 'kitchen' }) } });
+  await fire('push', { data: { json: () => ({ target: 'https://evil.example' }) } });
+  await fire('push', { data: { json: () => { throw new Error('bad JSON'); } } });
+  assert.equal(shown.length, 2);
+  assert.equal(shown[0].title, 'WAYTA');
+  assert.equal(shown[0].data.target, 'orders');
+  assert.doesNotMatch(JSON.stringify(shown), /PRIVATE CUSTOMER|evil.example|secret-order/);
+  assert.equal(shown[1].data.target, 'kitchen');
+});
+
+test('notification clicks use only fixed staff launch routes and never replace an editor', async () => {
+  const { fire, opened } = setupPush();
+  let closed = 0;
+  const notification = (tag, target) => ({ tag, data: { target }, close: () => { closed++; } });
+  await fire('notificationclick', { notification: notification('wayta-staff-attention-orders', 'orders') });
+  await fire('notificationclick', { notification: notification('wayta-staff-attention-kitchen', 'kitchen') });
+  await fire('notificationclick', { notification: notification('unrelated', 'orders') });
+  await fire('notificationclick', { notification: notification('wayta-staff-attention-orders', 'https://evil.example') });
+  assert.deepEqual(opened, [origin + '/staff?open=orders', origin + '/staff?open=kitchen']);
+  assert.equal(closed, 2);
+});

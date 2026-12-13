@@ -22,3 +22,39 @@ self.addEventListener('fetch', event => {
     },
   })));
 });
+
+// Receiver only: actual authenticated enrollment and server dispatch are a
+// separate release gate. Ignore unknown payloads and never display supplied
+// text, URLs, customer/tenant identifiers or order details.
+const PUSH_TAG = 'wayta-staff-attention';
+function pushTarget(value) {
+  return value === 'orders' || value === 'kitchen' ? value : null;
+}
+
+self.addEventListener('push', event => {
+  let target;
+  try {
+    target = pushTarget(event.data?.json()?.target);
+  } catch {
+    return;
+  }
+  if (!target) return;
+  event.waitUntil(self.registration.showNotification('WAYTA', {
+    body: target === 'orders'
+      ? 'Check new orders / راجع الطلبات الجديدة'
+      : 'Check the kitchen / راجع المطبخ',
+    icon: '/staff-pwa/icons/192',
+    tag: PUSH_TAG + '-' + target,
+    data: { target },
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  const target = pushTarget(event.notification.data?.target);
+  if (!target || event.notification.tag !== PUSH_TAG + '-' + target) return;
+  event.notification.close();
+  // Open a separate window instead of navigating an existing editor and
+  // potentially discarding an unsaved draft. The server rechecks auth and
+  // memberships through the existing /staff launch route.
+  event.waitUntil(self.clients.openWindow(new URL('/staff?open=' + target, self.location.origin).href));
+});

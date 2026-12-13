@@ -7,6 +7,7 @@ import { localizedName } from '../../../../../lib/i18n/localized-name';
 import * as dashboardReads from '../../../../../lib/dashboard/reads';
 import { useDashboardSource } from '../../../../../lib/dashboard/use-dashboard-source';
 import { isUncertain, type SourceState } from '../../../../../lib/dashboard/source-state';
+import { useStaffAttentionBadge } from '../../../../../lib/staff/use-staff-attention-badge';
 import type { DashboardMetrics } from '../../../../../lib/dashboard/types';
 import type { PeriodComparisonLabel } from '../../../../../lib/dashboard/range';
 import { previousPeriod } from '../../../../../lib/dashboard/range';
@@ -135,6 +136,8 @@ export function OperationsDashboard({
   const qrSource = useDashboardSource(access.tables ? restaurantId : null, loadQr, qrEmpty);
   const ordersData = sourceData(ordersSource.state);
   const boardData = sourceData(boardSource.state);
+  const freshOrders = ordersSource.state.status === 'success' || ordersSource.state.status === 'empty' ? ordersSource.state : null;
+  useStaffAttentionBadge(Boolean(access.orders && !ordersSource.busy && freshOrders?.data.some(order => order.status === 'PENDING')), freshOrders?.lastSuccess ?? null, 45_000);
   // An old empty read cannot establish that there is still nothing to do.
   const ordersUncertain = isUncertain(ordersSource.state, ordersSource.busy);
   const boardUncertain = isUncertain(boardSource.state, boardSource.busy);
