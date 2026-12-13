@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useStaffI18n } from '../../lib/i18n/client';
 import { Button } from '../ui/Button';
+import { unregisterPwaWorker } from '../../lib/pwa/unregister-client';
 
 type InstallEvent = Event & {
   prompt: () => Promise<unknown>;
@@ -30,6 +31,7 @@ function displaySnapshot() {
 }
 
 const PwaContext = createContext<{
+  enabled: boolean;
   canInstall: boolean;
   prompt: InstallEvent | null;
   install: () => Promise<void>;
@@ -37,7 +39,9 @@ const PwaContext = createContext<{
   online: boolean;
 } | null>(null);
 
-export function StaffPwaProvider({ children }: { children: ReactNode }) {
+export function useStaffPwaEnabled() { return useContext(PwaContext)?.enabled === true; }
+
+export function StaffPwaProvider({ enabled, children }: { enabled: boolean; children: ReactNode }) {
   const { t } = useStaffI18n();
   const online = useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true);
   const display = useSyncExternalStore(subscribeDisplay, displaySnapshot, () => 'unavailable');
@@ -47,6 +51,10 @@ export function StaffPwaProvider({ children }: { children: ReactNode }) {
   const lock = useRef(false);
 
   useEffect(() => {
+    if (!enabled) {
+      void unregisterPwaWorker('/staff-pwa-sw.js', '/staff');
+      return;
+    }
     const onPrompt = (event: Event) => {
       event.preventDefault();
       setPrompt(event as InstallEvent);
@@ -68,10 +76,10 @@ export function StaffPwaProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('beforeinstallprompt', onPrompt);
       window.removeEventListener('appinstalled', onInstalled);
     };
-  }, []);
+  }, [enabled]);
 
   async function install() {
-    if (!prompt || lock.current || !online) return;
+    if (!enabled || !prompt || lock.current || !online) return;
     lock.current = true;
     setBusy(true);
     const current = prompt;
@@ -89,8 +97,9 @@ export function StaffPwaProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <PwaContext.Provider value={{ canInstall: display === 'browser' && !installed, prompt, install, busy, online }}>
-      {!online ? (
+    <PwaContext.Provider value={{ enabled, canInstall: enabled && display === 'browser' && !installed, prompt, install, busy, online }}>
+      {enabled ? <span hidden data-staff-pwa-enabled="true" /> : null}
+      {enabled && !online ? (
         <div role="status" data-testid="staff-offline-notice" className="border-b border-border bg-warning-soft px-4 py-3 text-sm font-medium text-foreground">
           {t('pwa.offline')}
         </div>

@@ -40,7 +40,7 @@ export interface ApiFetchOptions {
 /** Only block a not-yet-started Staff write when the device explicitly reports offline.
  * Do not retry, abort, or reinterpret a request that may already have reached the server. */
 function guardOfflineStaffWrite(method: ApiMethod): void {
-  if (typeof window !== 'undefined' && blockStaffOfflineWrite(window.location.pathname, method, window.navigator.onLine)) {
+  if (typeof window !== 'undefined' && document.querySelector('[data-staff-pwa-enabled="true"]') && blockStaffOfflineWrite(window.location.pathname, method, window.navigator.onLine)) {
     throw new TypeError('Failed to fetch');
   }
 }

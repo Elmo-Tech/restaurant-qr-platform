@@ -5,10 +5,10 @@ export const GUEST_WORKER = '/guest-pwa-sw.js';
 
 export function guestPwaMode(input: {
   host: string | null; base: string | undefined; shareCode: string | null;
-  qrType: 'GENERIC' | 'TABLE'; preview: boolean;
+  qrType: 'GENERIC' | 'TABLE'; preview: boolean; enabled: boolean;
 }): { kind: 'install' } | { kind: 'link'; href: string } | null {
   const { host, base, shareCode, qrType, preview } = input;
-  if (preview || !base || !/^[a-z0-9.-]+$/.test(base) || !shareCode || !validRestaurantHostSlug(shareCode)) return null;
+  if (!input.enabled || preview || !base || !/^[a-z0-9.-]+$/.test(base) || !shareCode || !validRestaurantHostSlug(shareCode)) return null;
   if (qrType === 'GENERIC') {
     return restaurantSlugFromHost(host, base) === shareCode ? { kind: 'install' } : null;
   }

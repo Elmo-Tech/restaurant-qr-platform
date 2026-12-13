@@ -1,6 +1,12 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { restaurantSlugFromHost } from './lib/public-menu/restaurant-subdomains';
+import { guestPwaAllowed, staffRolloutAvailable } from './lib/pwa/rollout';
+import { RETIRE_WORKER } from './lib/pwa/retire-worker';
+
+function retireWorker() {
+  return new NextResponse(RETIRE_WORKER, { headers: { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store, must-revalidate' } });
+}
 
 /**
  * Next.js 16 Proxy: preserve the public landing and Staff on the apex while
@@ -12,8 +18,17 @@ export function proxy(request: NextRequest) {
   const baseDomain = process.env.RESTAURANT_BASE_DOMAIN;
   const slug = restaurantSlugFromHost(request.headers.get('host'), baseDomain);
   const guestPwaPath = request.nextUrl.pathname;
-  if (guestPwaPath === '/guest-pwa-sw.js' || guestPwaPath === '/guest-pwa/manifest.webmanifest' || /^\/guest-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
-    return slug ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
+  if (guestPwaPath === '/guest-pwa-sw.js') {
+    return guestPwaAllowed(slug) ? NextResponse.next() : retireWorker();
+  }
+  if (guestPwaPath === '/guest-pwa/manifest.webmanifest' || /^\/guest-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
+    return guestPwaAllowed(slug) ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
+  }
+  if (guestPwaPath === '/staff-pwa-sw.js') {
+    return !slug && staffRolloutAvailable() ? NextResponse.next() : retireWorker();
+  }
+  if (guestPwaPath === '/staff-pwa/manifest.webmanifest' || /^\/staff-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
+    return !slug && staffRolloutAvailable() ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
   }
   if (!baseDomain) return NextResponse.next(); // Dev/legacy deployments remain unchanged.
   if (!slug) {

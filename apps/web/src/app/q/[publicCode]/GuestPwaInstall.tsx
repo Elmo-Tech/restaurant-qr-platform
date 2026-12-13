@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { GUEST_WORKER, type guestPwaMode } from '../../../lib/public-menu/guest-pwa';
+import { unregisterPwaWorker } from '../../../lib/pwa/unregister-client';
 
 type Mode = ReturnType<typeof guestPwaMode>;
 type InstallPrompt = Event & { prompt: () => Promise<unknown>; userChoice: Promise<{ outcome: string }> };
@@ -29,7 +30,8 @@ export function GuestPwaProvider({ mode, children }: { mode: Mode; children: Rea
   const lock = useRef(false);
   const enabled = mode?.kind === 'install';
   useEffect(() => {
-    if (!enabled || !window.isSecureContext || window.top !== window.self) return;
+    if (!window.isSecureContext || window.top !== window.self) return;
+    if (!enabled) { void unregisterPwaWorker(GUEST_WORKER, '/'); return; }
     const onPrompt = (event: Event) => { event.preventDefault(); setPrompt(event as InstallPrompt); };
     const onInstalled = () => { setInstalled(true); setPrompt(null); };
     window.addEventListener('beforeinstallprompt', onPrompt);

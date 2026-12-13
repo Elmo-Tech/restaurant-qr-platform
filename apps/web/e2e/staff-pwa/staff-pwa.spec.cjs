@@ -5,8 +5,10 @@ const h = require('../menu-m0/helpers.cjs');
 const account = '/staff/restaurants/' + h.RESTAURANT_ID + '/account';
 
 test.afterEach(async () => { await h.stopStub(); });
+const off = process.env.K2_PWA_MODE !== 'pilot';
 
 test('production manifest, icons, real service worker, offline deep link and fresh reconnection', async ({ page, context, request }) => {
+  test.skip(off, 'pilot-only checks');
   await h.start(context, { locale: 'en' });
   await page.goto(account);
   await expect(page.getByTestId('staff-pwa-install')).toBeVisible();
@@ -41,6 +43,7 @@ test('production manifest, icons, real service worker, offline deep link and fre
 });
 
 test('expired session exits the worker scope and login does not advertise the Staff manifest', async ({ page, context }) => {
+  test.skip(off, 'pilot-only checks');
   const stub = await h.start(context, { locale: 'ar' });
   await page.goto(account);
   await expect(page.getByTestId('staff-pwa-install')).toBeVisible();
@@ -57,4 +60,18 @@ test('unsupported shortcut is rejected by current permissions and falls back to 
   await h.start(context, { permissions: ['menu.view'] });
   await page.goto('/staff?open=kitchen');
   await expect(page).toHaveURL(new RegExp('/staff/restaurants/' + h.RESTAURANT_ID + '$'));
+});
+
+test('OFF retains normal staff navigation, hides manifest and serves retirement worker at original URL', async ({ page, context, request }) => {
+  test.skip(!off, 'off-only checks');
+  await h.start(context, { locale: 'en' });
+  await page.goto(account);
+  await expect(page.locator('#current-password')).toBeVisible();
+  await expect(page.getByTestId('staff-pwa-install')).toHaveCount(0);
+  await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
+  expect((await request.get('/staff-pwa/manifest.webmanifest')).status()).toBe(404);
+  const worker = await request.get('/staff-pwa-sw.js');
+  expect(worker.status()).toBe(200);
+  expect(await worker.text()).toContain('registration.unregister()');
+  expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0);
 });

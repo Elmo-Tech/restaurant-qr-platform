@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { useStaffPwaEnabled } from '../../components/staff/StaffPwa';
 
 type BadgeNavigator = Navigator & {
   setAppBadge?: () => Promise<void>;
@@ -21,7 +22,9 @@ function updateBadge(show: boolean) {
 /** Optional, foreground-only indication of current authorized work. Never a
  * substitute for the board, and never an indication of unseen push messages. */
 export function useStaffAttentionBadge(hasAttention: boolean, lastSuccess: number | null, maxAgeMs: number) {
+  const enabled = useStaffPwaEnabled();
   useEffect(() => {
+    if (!enabled) return;
     const display = window.matchMedia('(display-mode: standalone)');
     const nav = navigator as BadgeNavigator;
     let disposed = false;
@@ -57,5 +60,5 @@ export function useStaffAttentionBadge(hasAttention: boolean, lastSuccess: numbe
       display.removeEventListener('change', sync);
       clear();
     };
-  }, [hasAttention, lastSuccess, maxAgeMs]);
+  }, [enabled, hasAttention, lastSuccess, maxAgeMs]);
 }

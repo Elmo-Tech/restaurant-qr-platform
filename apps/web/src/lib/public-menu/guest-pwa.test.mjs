@@ -4,11 +4,13 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { guestPwaMode, guestManifest } from './guest-pwa.ts';
 
-const input = { host: 'pizza-one.waytaapp.com', base: 'waytaapp.com', shareCode: 'pizza-one', qrType: 'GENERIC', preview: false };
+const input = { host: 'pizza-one.waytaapp.com', base: 'waytaapp.com', shareCode: 'pizza-one', qrType: 'GENERIC', preview: false, enabled: true };
 test('installation is only offered on the current verified generic tenant host', () => {
   assert.deepEqual(guestPwaMode(input), { kind: 'install' });
   for (const host of ['waytaapp.com', 'other.waytaapp.com', 'staff.waytaapp.com', 'pizza-one.evil.test', 'localhost']) assert.equal(guestPwaMode({ ...input, host }), null);
   assert.equal(guestPwaMode({ ...input, preview: true }), null);
+  assert.equal(guestPwaMode({ ...input, enabled: false }), null);
+  assert.equal(guestPwaMode({ ...input, enabled: false, qrType: 'TABLE' }), null);
   assert.equal(guestPwaMode({ ...input, shareCode: null }), null);
 });
 test('Table QR offers only its generic restaurant URL, never a table or tracking session', () => {

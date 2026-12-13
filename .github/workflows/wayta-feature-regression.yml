@@ -102,6 +102,7 @@ jobs:
           apps/web/src/lib/staff/mobile-navigation.test.mjs
           apps/web/src/lib/staff/mobile-navigation.contract.test.mjs
           apps/web/src/lib/staff/pwa.test.mjs
+          apps/web/src/lib/pwa/rollout.test.mjs
           apps/web/src/lib/staff/restaurant-setup.test.mjs
           apps/web/src/lib/staff/restaurant-setup-preview.contract.test.mjs
           apps/web/src/lib/staff/restaurant-setup-live.contract.test.mjs
@@ -532,6 +533,10 @@ jobs:
     # Production Next build on isolated localhost; no live Backend, DB or real device.
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pwa-mode: [off, pilot]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -549,12 +554,15 @@ jobs:
           K2_PRODUCTION: '1'
           K2_SKIP_BROWSER_INSTALL: '1'
           K2_SUITE_DIR: ${{ github.workspace }}/apps/web/e2e/staff-pwa
-        run: bash apps/web/e2e/kitchen-k2/run.sh
+          K2_PWA_MODE: ${{ matrix.pwa-mode }}
+        run: |
+          export K2_PWA_STAFF_IDS="$(node -p "require('./apps/web/e2e/menu-m0/stub-api.cjs').RESTAURANT_ID")"
+          bash apps/web/e2e/kitchen-k2/run.sh
       - name: Keep PWA browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: staff-pwa-browser
+          name: staff-pwa-browser-${{ matrix.pwa-mode }}
           path: .tmp/k2-kitchen/run.*
           if-no-files-found: ignore
           retention-days: 14

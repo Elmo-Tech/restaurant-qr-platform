@@ -12,6 +12,7 @@ import { StaffPwaInstall } from '../../components/staff/StaffPwa';
 import { canViewOrders } from '../../lib/orders/capabilities';
 import { canViewKitchen } from '../../lib/kitchen/capabilities';
 import { parsePwaTarget, staffLaunchHref } from '../../lib/staff/pwa-launch';
+import { staffPwaAllowed } from '../../lib/pwa/rollout';
 
 /**
  * Restaurant discovery/selection (Section 8): the Backend-authorized
@@ -51,7 +52,7 @@ export default async function StaffHomePage({ searchParams }: { searchParams: Pr
 
   const { user, memberships } = sessionState.context;
 
-  const destination = (membership: (typeof memberships)[number]) => staffLaunchHref(membership.restaurant.id, target, {
+  const destination = (membership: (typeof memberships)[number]) => staffLaunchHref(membership.restaurant.id, staffPwaAllowed(memberships) ? target : null, {
     active: membership.restaurant.status === 'ACTIVE',
     orders: canViewOrders(membership),
     kitchen: canViewKitchen(membership),
@@ -104,7 +105,7 @@ export default async function StaffHomePage({ searchParams }: { searchParams: Pr
             </ul>
           </div>
         )}
-        <div className="mt-6"><StaffPwaInstall /></div>
+        {staffPwaAllowed(memberships) ? <div className="mt-6"><StaffPwaInstall /></div> : null}
       </main>
     </div>
   );
