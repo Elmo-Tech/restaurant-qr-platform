@@ -1622,6 +1622,7 @@ export function PublicMenuView({
       }
     : null;
   const poweredByLink = data.context.platform?.poweredByUrl ?? 'https://waytaapp.com/';
+  const installEntry = pwaMode?.kind === 'install' ? <GuestPwaInstall locale={locale} /> : null;
   const verdePoweredBy = (
     <>
       <span>{copy.poweredBy}</span>
@@ -1712,6 +1713,7 @@ export function PublicMenuView({
             orderingBar={verdeOrdering}
             offers={designOffers}
             poweredBy={verdePoweredBy}
+            installEntry={installEntry}
           >
             {overlays}
           </MeatLoversMenu>
@@ -1750,6 +1752,7 @@ export function PublicMenuView({
             orderingBar={verdeOrdering}
             offers={designOffers}
             poweredBy={verdePoweredBy}
+            installEntry={installEntry}
           >
             {overlays}
           </MakkbozMenu>
@@ -1791,6 +1794,7 @@ export function PublicMenuView({
             orderingBar={verdeOrdering}
             offers={designOffers}
             poweredBy={verdePoweredBy}
+            installEntry={installEntry}
           >
             {overlays}
           </SherbinyMenu>
@@ -1828,6 +1832,7 @@ export function PublicMenuView({
             offers={designOffers}
             contact={<GuestContact contact={data.context.restaurant.contact} copy={copy} />}
             poweredBy={verdePoweredBy}
+            installEntry={installEntry}
           >
             {overlays}
           </VerdeMenu>
@@ -1985,7 +1990,7 @@ export function PublicMenuView({
         </main>
 
         <GuestContact contact={data.context.restaurant.contact} copy={copy} />
-        <div className="mx-auto max-w-lg px-4"><GuestPwaInstall locale={locale} /></div>
+        {installEntry ? <div className="mx-auto max-w-lg px-4">{installEntry}</div> : null}
 
         <footer className="flex items-center justify-center gap-2 px-4 pb-28 pt-6 text-[11px] text-muted-foreground">
           <span>{copy.poweredBy}</span>

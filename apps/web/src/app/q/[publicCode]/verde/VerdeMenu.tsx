@@ -86,6 +86,7 @@ export interface VerdeMenuProps {
   offers?: DesignOffers | null;
   contact: ReactNode;
   poweredBy: ReactNode;
+  installEntry?: ReactNode;
   /** Shared overlays (cart bar, cart, product sheet, tracking) rendered inside the themed root so they match the skin. */
   children?: ReactNode;
 }
@@ -112,7 +113,7 @@ export function VerdeMenu(props: VerdeMenuProps) {
     settings, restaurantName, logoUrl, locale, availableLocales, designPreview, copy, currency,
     categories, visibleCategories, query, onQueryChange, activeCategoryId, onSelectCategory, canOrder,
     simpleQuantityByProductId, totalQuantityByProductId, onOpenProduct, onQuickAdd, onIncrement, onDecrement,
-    cartCount, onOpenCart, onTrack, hasActiveOrder, shareCode, notices, orderingBar, offers, contact, poweredBy, children,
+    cartCount, onOpenCart, onTrack, hasActiveOrder, shareCode, notices, orderingBar, offers, contact, poweredBy, installEntry, children,
   } = props;
 
   const brand = settings.brandWord.trim() || restaurantName;
@@ -484,6 +485,7 @@ export function VerdeMenu(props: VerdeMenuProps) {
 
       <div className="v-contact">{contact}</div>
       <footer className="v-footer">
+        {installEntry ? <div className="v-wrap"><div className="mx-auto max-w-lg">{installEntry}</div></div> : null}
         <div className="v-footer-rule v-wrap" />
         <div className="v-footer-bottom v-wrap">
           <div><span className="v-footer-logo" dir="auto">{word}</span> <span dir="ltr">{text('tagline')}</span></div>

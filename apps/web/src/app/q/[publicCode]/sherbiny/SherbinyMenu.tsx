@@ -76,6 +76,7 @@ export interface SherbinyMenuProps {
   /** Offers / Bundles (DEC-069): the shared strip and the first "Offers" chip; null = none to show. */
   offers?: DesignOffers | null;
   poweredBy: ReactNode;
+  installEntry?: ReactNode;
   /** Shared overlays (cart bar, cart, product sheet, tracking) rendered inside the themed root so they match the skin. */
   children?: ReactNode;
 }
@@ -124,7 +125,7 @@ export function SherbinyMenu(props: SherbinyMenuProps) {
     categories, visibleCategories, query, onQueryChange, activeCategoryId, onSelectCategory, canOrder,
     simpleQuantityByProductId, totalQuantityByProductId, onOpenProduct, onQuickAdd, onIncrement, onDecrement,
     cartCount, onOpenCart, onTrack, hasActiveOrder, shareCode, contact, locations, hours, notices, orderingBar,
-    offers, poweredBy, children,
+    offers, poweredBy, installEntry, children,
   } = props;
 
   const isArabic = locale === 'ar';
@@ -662,6 +663,7 @@ export function SherbinyMenu(props: SherbinyMenuProps) {
       </main>
 
       <footer className="s-footer">
+        {installEntry ? <div className="s-container"><div className="mx-auto max-w-lg">{installEntry}</div></div> : null}
         <div className="s-container s-footer-inner">
           <div>
             <strong dir="auto">{brand}</strong>

@@ -109,6 +109,7 @@ export interface MakkbozMenuProps {
   /** Offers / Bundles (DEC-069): the shared strip and the first "Offers" chip; null = none to show. */
   offers?: DesignOffers | null;
   poweredBy: ReactNode;
+  installEntry?: ReactNode;
   /** Shared overlays (cart bar, cart, product sheet, tracking) rendered inside the themed root. */
   children?: ReactNode;
 }
@@ -152,7 +153,7 @@ export function MakkbozMenu(props: MakkbozMenuProps) {
     settings, guestTheme, restaurantName, logoUrl, locale, availableLocales, designPreview, copy, currency,
     categories, visibleCategories, query, onQueryChange, canOrder, simpleQuantityByProductId, totalQuantityByProductId,
     onOpenProduct, onQuickAdd, onIncrement, onDecrement, cartCount, onOpenCart, onTrack, hasActiveOrder, shareCode,
-    contact, locations, hours, notices, orderingBar, offers, poweredBy, children,
+    contact, locations, hours, notices, orderingBar, offers, poweredBy, installEntry, children,
   } = props;
 
   const isArabic = locale === 'ar';
@@ -596,6 +597,7 @@ export function MakkbozMenu(props: MakkbozMenuProps) {
             </div>
           ) : null}
         </div>
+        {installEntry ? <div className="m-container"><div className="mx-auto max-w-lg">{installEntry}</div></div> : null}
         <div className="m-container m-footer-bottom">
           <span dir="auto">© {brand}</span>
           <span className="m-powered">{poweredBy}</span>
