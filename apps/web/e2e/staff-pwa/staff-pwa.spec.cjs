@@ -66,7 +66,11 @@ test('OFF retains normal staff navigation, hides manifest and serves retirement 
   test.skip(!off, 'off-only checks');
   await h.start(context, { locale: 'en' });
   await page.goto(account);
-  await expect(page.locator('#current-password')).toBeVisible();
+  // Next can briefly retain hidden streamed markup. Require exactly one visible field,
+  // not the first arbitrary DOM match; two visible forms must still fail.
+  const currentPassword = page.locator('input[id="current-password"]:visible');
+  await expect(currentPassword).toHaveCount(1);
+  await expect(currentPassword).toBeEditable();
   await expect(page.getByTestId('staff-pwa-install')).toHaveCount(0);
   await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
   expect((await request.get('/staff-pwa/manifest.webmanifest')).status()).toBe(404);
