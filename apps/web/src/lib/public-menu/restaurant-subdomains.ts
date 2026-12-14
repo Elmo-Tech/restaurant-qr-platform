@@ -26,6 +26,17 @@ export function restaurantSlugFromHost(host: string | null, baseDomain: string |
   return validRestaurantHostSlug(slug) ? slug : null;
 }
 
+/** Internal request header owned by Next Proxy, never trusted as supplied
+ * by a browser. The proxy strips it on every forwarded request and sets it
+ * only from the validated incoming Host for the tenant root rewrite. */
+export const TENANT_REWRITE_HOST = 'x-wayta-tenant-rewrite-host';
+
+export function publicMenuRequestHost(headers: Pick<Headers, 'get'>, baseDomain: string | undefined): string | null {
+  const rewritten = headers.get(TENANT_REWRITE_HOST);
+  const slug = restaurantSlugFromHost(rewritten, baseDomain);
+  return slug && baseDomain ? slug + '.' + baseDomain.toLowerCase() : headers.get('host');
+}
+
 /** The canonical *generic* menu URL; opaque 43-character Table QR URLs never use this. */
 export function genericMenuUrl(
   origin: string,

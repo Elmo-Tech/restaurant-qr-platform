@@ -37,6 +37,7 @@ test('Makkboz: manual help, session dismissal, permanent footer and preview isol
   await page.reload();
   await expect(invite).toHaveCount(0);
   await expect(page.getByTestId('guest-pwa-install')).toBeVisible();
+  await page.evaluate(() => sessionStorage.removeItem('wayta-guest-install-dismissed-v1'));
   await page.goto(tenant('makkboz') + '?template=classic');
   await expect(invite).toHaveCount(0);
   await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
@@ -61,6 +62,7 @@ test('native prompt is only invoked by explicit tap and installed event hides in
 });
 
 test('Table QR keeps original session page and only offers a generic restaurant link', async ({ page }) => {
+  await page.setExtraHTTPHeaders({ 'x-wayta-tenant-rewrite-host': 'classic.localhost' });
   await page.goto('/q/pwa-table?lang=en');
   const invite = page.getByTestId('guest-pwa-invitation');
   await expect(invite).toBeVisible();
@@ -69,4 +71,12 @@ test('Table QR keeps original session page and only offers a generic restaurant 
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
   await expect(page).toHaveURL(/\/q\/pwa-table/);
+});
+
+test('a caller-supplied internal rewrite header cannot override the actual tenant', async ({ page }) => {
+  await page.setExtraHTTPHeaders({ 'x-wayta-tenant-rewrite-host': 'classic.localhost' });
+  await page.goto(tenant('makkboz') + '?lang=en');
+  await expect(page.getByTestId('guest-pwa-invitation')).toBeVisible();
+  await expect(page).toHaveURL(/makkboz\.localhost/);
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', /https:\/\/makkboz\.localhost\/?$/);
 });

@@ -6,7 +6,7 @@ import { API_ORIGIN } from '../../../lib/api/config';
 import { buildRestaurantSeo, restaurantJsonLd } from '../../../lib/public-menu/restaurant-seo';
 import { getPublicMenuCopy } from '../../../lib/public-menu/copy';
 import { parseMenuTemplate } from '../../../lib/public-menu/templates';
-import { validRestaurantHostSlug } from '../../../lib/public-menu/restaurant-subdomains';
+import { validRestaurantHostSlug, publicMenuRequestHost } from '../../../lib/public-menu/restaurant-subdomains';
 import { GUEST_THEME_COOKIE } from '../../../lib/public-menu/theme';
 import { guestPwaMode, GUEST_MANIFEST } from '../../../lib/public-menu/guest-pwa';
 import { guestPwaAllowed } from '../../../lib/pwa/rollout';
@@ -34,7 +34,7 @@ export async function generateMetadata({ params, searchParams }: PublicMenuPageP
   if (result.outcome !== 'found') return { title: 'Menu unavailable | Wayta', robots: noIndex };
   const seo = buildRestaurantSeo(result.data, process.env.RESTAURANT_BASE_DOMAIN, API_ORIGIN);
   if (!seo) return { title: 'Menu | Wayta', robots: noIndex };
-  const pwa = guestPwaMode({ host: (await headers()).get('host'), base: process.env.RESTAURANT_BASE_DOMAIN, shareCode: result.data.context.restaurant.shareCode, qrType: result.data.context.qrType, preview: false, enabled: guestPwaAllowed(result.data.context.restaurant.shareCode) });
+  const pwa = guestPwaMode({ host: publicMenuRequestHost(await headers(), process.env.RESTAURANT_BASE_DOMAIN), base: process.env.RESTAURANT_BASE_DOMAIN, shareCode: result.data.context.restaurant.shareCode, qrType: result.data.context.qrType, preview: false, enabled: guestPwaAllowed(result.data.context.restaurant.shareCode) });
   return {
     ...(pwa?.kind === 'install' ? { manifest: GUEST_MANIFEST, appleWebApp: { capable: true, title: seo.name }, icons: { apple: '/guest-pwa/icons/192' } } : {}),
     title: seo.title,
@@ -133,7 +133,7 @@ export default async function PublicMenuPage({ params, searchParams }: PublicMen
     validRestaurantHostSlug(shareCode) &&
     designPreview !== '1' // Staff previews must remain embeddable on the apex.
   ) {
-    const host = (await headers()).get('host')?.toLowerCase().replace(/:\d+$/, '');
+    const host = publicMenuRequestHost(await headers(), baseDomain)?.toLowerCase().replace(/:\d+$/, '');
     const canonicalHost = `${shareCode}.${baseDomain}`;
     if (host !== canonicalHost) {
       redirect(`https://${canonicalHost}/${suffix}`);
@@ -173,7 +173,7 @@ export default async function PublicMenuPage({ params, searchParams }: PublicMen
       ) : null}
       <PublicMenuView
       data={result.data}
-      pwaMode={guestPwaMode({ host: (await headers()).get('host'), base: baseDomain, shareCode, qrType: result.data.context.qrType, preview: Boolean(designPreview || template), enabled: guestPwaAllowed(shareCode) })}
+      pwaMode={guestPwaMode({ host: publicMenuRequestHost(await headers(), baseDomain), base: baseDomain, shareCode, qrType: result.data.context.qrType, preview: Boolean(designPreview || template), enabled: guestPwaAllowed(shareCode) })}
       guestTheme={guestTheme}
       publicCode={publicCode}
       exclusiveRendererKey={showExclusive ? exclusiveKey : undefined}

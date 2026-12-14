@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { restaurantSlugFromHost } from './lib/public-menu/restaurant-subdomains';
+import { restaurantSlugFromHost, TENANT_REWRITE_HOST } from './lib/public-menu/restaurant-subdomains';
 import { guestPwaAllowed, staffRolloutAvailable } from './lib/pwa/rollout';
 import { RETIRE_WORKER } from './lib/pwa/retire-worker';
 
@@ -20,32 +20,40 @@ export function proxy(request: NextRequest) {
   const host = (request.headers.get('host') ?? '').toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
   const staffHost = !slug && (!baseDomain || !host.endsWith(`.${baseDomain.toLowerCase()}`));
   const guestPwaPath = request.nextUrl.pathname;
+  const forwarded = new Headers(request.headers);
+  forwarded.delete(TENANT_REWRITE_HOST);
+  // Never let a client choose a tenant through an internal rewrite header.
+  const next = () => request.headers.has(TENANT_REWRITE_HOST)
+    ? NextResponse.next({ request: { headers: forwarded } }) : NextResponse.next();
   if (guestPwaPath === '/guest-pwa-sw.js') {
-    return guestPwaAllowed(slug) ? NextResponse.next() : retireWorker();
+    return guestPwaAllowed(slug) ? next() : retireWorker();
   }
   if (guestPwaPath === '/guest-pwa/manifest.webmanifest' || /^\/guest-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
-    return guestPwaAllowed(slug) ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
+    return guestPwaAllowed(slug) ? next() : new NextResponse('Not Found', { status: 404 });
   }
   if (guestPwaPath === '/staff-pwa-sw.js') {
-    return staffHost && staffRolloutAvailable() ? NextResponse.next() : retireWorker();
+    return staffHost && staffRolloutAvailable() ? next() : retireWorker();
   }
   if (guestPwaPath === '/staff-pwa/manifest.webmanifest' || /^\/staff-pwa\/icons\/(192|512)$/.test(guestPwaPath)) {
-    return staffHost && staffRolloutAvailable() ? NextResponse.next() : new NextResponse('Not Found', { status: 404 });
+    return staffHost && staffRolloutAvailable() ? next() : new NextResponse('Not Found', { status: 404 });
   }
-  if (!baseDomain) return NextResponse.next(); // Dev/legacy deployments remain unchanged.
+  if (!baseDomain) return next(); // Dev/legacy deployments remain unchanged.
   if (!slug) {
     // A reserved, nested or malformed subdomain must not accidentally render
     // Staff or marketing content if its traffic reaches the Guest container.
     const host = (request.headers.get('host') ?? '').toLowerCase().replace(/:\d+$/, '');
     if (host.endsWith(`.${baseDomain}`)) return new NextResponse('Not Found', { status: 404 });
-    return NextResponse.next();
+    return next();
   }
 
   const { pathname } = request.nextUrl;
   if (pathname === '/') {
     const rewritten = request.nextUrl.clone();
     rewritten.pathname = `/q/${slug}`;
-    return NextResponse.rewrite(rewritten);
+    // The internal rewrite URL may normalize Host to the local Next server.
+    // Preserve only the canonical host already validated against the incoming Host.
+    forwarded.set(TENANT_REWRITE_HOST, slug + '.' + baseDomain.toLowerCase());
+    return NextResponse.rewrite(rewritten, { request: { headers: forwarded } });
   }
 
   // Assets and guest API requests must retain the visitor's host. The gateway
@@ -59,7 +67,7 @@ export function proxy(request: NextRequest) {
     pathname.startsWith('/media/') ||
     pathname.startsWith('/socket.io/') ||
     pathname === '/favicon.ico'
-  ) return NextResponse.next();
+  ) return next();
 
   // A restaurant hostname is never a Staff login, Platform page or an
   // arbitrary /q/{otherTenantQr} host. Keep those routes on the apex.
