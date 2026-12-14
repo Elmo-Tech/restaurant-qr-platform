@@ -2,7 +2,7 @@ import { headers } from 'next/headers';
 import { SERVER_API_BASE_URL } from '../api/config';
 import { forwardedForHeader } from '../api/server-fetch';
 import type { PublicMenuData } from './types';
-import { restaurantSlugFromHost, validRestaurantHostSlug, publicMenuRequestHost } from './restaurant-subdomains';
+import { restaurantSlugFromHost, validRestaurantHostSlug } from './restaurant-subdomains';
 import { fetchTenantPublicMenuWithHost } from './tenant-internal-http';
 
 /** What the "no menu yet" outcome carries for a Restaurant with an exclusive design (a branded page instead of an error). */
@@ -63,7 +63,7 @@ export async function getPublicMenu(
   // hostname that would bypass PublicRestaurantHostGuard; forward only the
   // validated single-label tenant host, not a raw caller-supplied value.
   const baseDomain = process.env.RESTAURANT_BASE_DOMAIN;
-  const tenantSlug = restaurantSlugFromHost(publicMenuRequestHost(incomingHeaders, baseDomain), baseDomain);
+  const tenantSlug = restaurantSlugFromHost(incomingHeaders.get('host'), baseDomain);
   const tenantHost = tenantSlug && baseDomain
     ? `${tenantSlug}.${baseDomain.toLowerCase()}`
     : null;
@@ -116,7 +116,7 @@ export async function getPublicMenu(
 export async function formerRestaurantCanonicalSlug(requestedSlug: string): Promise<string | null> {
   const base = process.env.RESTAURANT_BASE_DOMAIN;
   if (!base || !validRestaurantHostSlug(requestedSlug)) return null;
-  if (restaurantSlugFromHost(publicMenuRequestHost(await headers(), base), base) !== requestedSlug) return null;
+  if (restaurantSlugFromHost((await headers()).get('host'), base) !== requestedSlug) return null;
   try {
     const response = await fetch(
       SERVER_API_BASE_URL + '/public/qr/' + encodeURIComponent(requestedSlug) + '/menu',

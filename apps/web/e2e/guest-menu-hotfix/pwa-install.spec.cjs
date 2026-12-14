@@ -10,7 +10,9 @@ const tenant = slug => {
 
 for (const slug of ['classic', 'makkboz', 'verde', 'sherbiny', 'meatlovers']) {
   test('all rollout: visible install entry on ' + slug, async ({ page }) => {
-    await page.goto(tenant(slug) + '?lang=en');
+    const response = await page.goto(tenant(slug) + '?lang=en');
+    expect(response.status()).toBe(200);
+    await expect(page).toHaveURL(tenant(slug) + '?lang=en');
     const invitation = page.getByTestId('guest-pwa-invitation');
     await expect(invitation).toBeVisible();
     const box = await invitation.boundingBox();
@@ -62,7 +64,6 @@ test('native prompt is only invoked by explicit tap and installed event hides in
 });
 
 test('Table QR keeps original session page and only offers a generic restaurant link', async ({ page }) => {
-  await page.setExtraHTTPHeaders({ 'x-wayta-tenant-rewrite-host': 'classic.localhost' });
   await page.goto('/q/pwa-table?lang=en');
   const invite = page.getByTestId('guest-pwa-invitation');
   await expect(invite).toBeVisible();
@@ -71,12 +72,4 @@ test('Table QR keeps original session page and only offers a generic restaurant 
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
   await expect(page).toHaveURL(/\/q\/pwa-table/);
-});
-
-test('a caller-supplied internal rewrite header cannot override the actual tenant', async ({ page }) => {
-  await page.setExtraHTTPHeaders({ 'x-wayta-tenant-rewrite-host': 'classic.localhost' });
-  await page.goto(tenant('makkboz') + '?lang=en');
-  await expect(page.getByTestId('guest-pwa-invitation')).toBeVisible();
-  await expect(page).toHaveURL(/makkboz\.localhost/);
-  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', /https:\/\/makkboz\.localhost\/?$/);
 });

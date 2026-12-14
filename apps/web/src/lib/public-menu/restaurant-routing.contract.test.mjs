@@ -9,9 +9,7 @@ test('Next Proxy routes tenant root through established QR Guest page and isolat
   const proxy = read('proxy.ts');
   assert.ok(proxy.includes("restaurantSlugFromHost(request.headers.get('host'), baseDomain)"));
   assert.ok(proxy.includes('rewritten.pathname = `/q/${slug}`'));
-  assert.ok(proxy.includes('forwarded.delete(TENANT_REWRITE_HOST)'));
-  assert.ok(proxy.includes("forwarded.set(TENANT_REWRITE_HOST, slug + '.' + baseDomain.toLowerCase())"));
-  assert.ok(proxy.includes('return NextResponse.rewrite(rewritten, { request: { headers: forwarded } })'));
+  assert.ok(proxy.includes('return NextResponse.rewrite(rewritten)'));
   assert.ok(proxy.includes('return NextResponse.redirect(apex)'));
   assert.ok(proxy.includes("pathname.startsWith('/api/v1/')"));
 });
