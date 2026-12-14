@@ -91,6 +91,13 @@ test('install invitation is visible before Account, supports manual help and ses
   await page.goto('/staff');
   const invite = page.getByTestId('staff-pwa-invitation');
   await expect(invite).toBeVisible();
+  await expect(invite).toHaveCSS('position', 'fixed');
+  await page.setViewportSize({ width: 320, height: 640 });
+  const box = await invite.boundingBox();
+  expect(box.y).toBeGreaterThan(320);
+  expect(640 - box.y - box.height).toBeGreaterThanOrEqual(80);
+  expect(box.x).toBeGreaterThanOrEqual(8);
+  expect(box.x + box.width).toBeLessThanOrEqual(312);
   await invite.getByRole('button', { name: 'Install app' }).click();
   await expect(invite.getByText('How to install', { exact: true })).toBeVisible();
   await invite.getByRole('button', { name: 'Not now' }).click();

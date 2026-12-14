@@ -1678,7 +1678,10 @@ export function PublicMenuView({
           data-bloom-palette={template === 'bloom' ? bloomSettings.palette : undefined}
           data-bloom-motion={template === 'bloom' ? bloomSettings.motion : undefined}
         >
-        <GuestPwaInvitation locale={locale} />
+        {/* Checkout, cart dock and ordering sheets take precedence over the floating invitation. */}
+        {!showCartBar && !isCartOpen && !confirmedOrder && !whatsappHandoff && !sheetProduct && !sheetOffer && !isTrackOpen ? (
+          <GuestPwaInvitation locale={locale} />
+        ) : null}
         {meatLoversSettings ? (
           <MeatLoversMenu
             settings={meatLoversSettings}

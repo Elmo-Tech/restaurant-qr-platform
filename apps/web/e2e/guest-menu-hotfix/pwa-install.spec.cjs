@@ -16,7 +16,13 @@ for (const slug of ['classic', 'makkboz', 'verde', 'sherbiny', 'meatlovers']) {
     const invitation = page.getByTestId('guest-pwa-invitation');
     await expect(invitation).toBeVisible();
     const box = await invitation.boundingBox();
-    expect(box.y).toBeLessThan(250);
+    const viewport = page.viewportSize();
+    expect(box.y).toBeGreaterThan(viewport.height / 2);
+    expect(viewport.height - box.y - box.height).toBeGreaterThanOrEqual(8);
+    expect(viewport.height - box.y - box.height).toBeLessThan(40);
+    expect(box.x).toBeGreaterThanOrEqual(8);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width - 8);
+    await expect(invitation).toHaveCSS('position', 'fixed');
     await expect(invitation.getByRole('button', { name: 'Install restaurant app' })).toBeVisible();
     await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/guest-pwa/manifest.webmanifest');
     const manifest = await page.evaluate(async () => {
