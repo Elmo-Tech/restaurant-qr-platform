@@ -23,7 +23,11 @@ for (const slug of ['classic', 'makkboz', 'verde', 'sherbiny', 'meatlovers']) {
     expect(box.x).toBeGreaterThanOrEqual(8);
     expect(box.x + box.width).toBeLessThanOrEqual(viewport.width - 8);
     await expect(invitation).toHaveCSS('position', 'fixed');
-    await expect(invitation.getByRole('button', { name: 'Install restaurant app' })).toBeVisible();
+    const install = invitation.getByRole('button', { name: 'Install restaurant app' });
+    await expect(install).toBeVisible();
+    // Visibility alone is insufficient: a themed sticky layer may intercept taps.
+    await install.click({ trial: true });
+    await invitation.getByRole('button', { name: 'Not now' }).click({ trial: true });
     await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/guest-pwa/manifest.webmanifest');
     const manifest = await page.evaluate(async () => {
       const res = await fetch('/guest-pwa/manifest.webmanifest');

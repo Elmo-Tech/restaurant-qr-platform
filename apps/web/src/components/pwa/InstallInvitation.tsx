@@ -28,8 +28,8 @@ export function InstallInvitation({ storageKey, title, description, installLabel
   }
   return (
     <section aria-label={title} data-testid={guest ? 'guest-pwa-invitation' : 'staff-pwa-invitation'}
-      className={'fixed inset-x-3 z-30 mx-auto max-h-[min(50dvh,24rem)] w-auto max-w-sm overflow-y-auto overscroll-contain rounded-2xl border p-3 shadow-xl print:hidden sm:inset-x-auto sm:end-5 sm:w-96 ' +
-        (guest ? 'bottom-[calc(0.875rem+env(safe-area-inset-bottom,0px))] ' : 'bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-5 ') + surface}>
+      className={'fixed inset-x-3 mx-auto max-h-[min(50dvh,24rem)] w-auto max-w-sm overflow-y-auto overscroll-contain rounded-2xl border p-3 shadow-xl print:hidden sm:inset-x-auto sm:end-5 sm:w-96 ' +
+        (guest ? 'z-50 bottom-[calc(0.875rem+env(safe-area-inset-bottom,0px))] ' : 'z-30 bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-5 ') + surface}>
       <div className="flex flex-col gap-2.5">
         <div className="flex items-start gap-3">
           <span aria-hidden="true" className={'flex size-10 shrink-0 items-center justify-center rounded-xl ' + (guest ? 'bg-g-accent text-g-on-accent' : 'bg-primary text-primary-foreground')}>
