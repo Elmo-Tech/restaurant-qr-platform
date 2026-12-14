@@ -536,7 +536,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pwa-mode: [off, pilot]
+        pwa-mode: [off, pilot, all]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -66,7 +66,7 @@ import { fetchSuggestions } from '../../../lib/public-menu/suggestions';
 import { readTrackedOrders, rememberOrder } from '../../../lib/public-menu/tracking';
 import { WaytaLockup } from '../../../components/brand/Wayta';
 import { GuestContact } from './GuestContact';
-import { GuestPwaInstall, GuestPwaProvider } from './GuestPwaInstall';
+import { GuestPwaInstall, GuestPwaInvitation, GuestPwaProvider } from './GuestPwaInstall';
 import type { guestPwaMode } from '../../../lib/public-menu/guest-pwa';
 import { GuestHero, type GuestHeroProps } from './GuestHero';
 import {
@@ -1678,6 +1678,7 @@ export function PublicMenuView({
           data-bloom-palette={template === 'bloom' ? bloomSettings.palette : undefined}
           data-bloom-motion={template === 'bloom' ? bloomSettings.motion : undefined}
         >
+        <GuestPwaInvitation locale={locale} />
         {meatLoversSettings ? (
           <MeatLoversMenu
             settings={meatLoversSettings}
