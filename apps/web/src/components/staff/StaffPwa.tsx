@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useRef, useState, useSyncExternal
 import { useStaffI18n } from '../../lib/i18n/client';
 import { Button } from '../ui/Button';
 import { unregisterPwaWorker } from '../../lib/pwa/unregister-client';
+import { InstallInvitation } from '../pwa/InstallInvitation';
 
 type InstallEvent = Event & {
   prompt: () => Promise<unknown>;
@@ -24,7 +25,7 @@ function subscribeDisplay(notify: () => void) {
   return () => media.removeEventListener('change', notify);
 }
 function displaySnapshot() {
-  if (!window.isSecureContext) return 'unavailable';
+  if (!window.isSecureContext || window.top !== window.self) return 'unavailable';
   const ios = navigator as Navigator & { standalone?: boolean };
   if (ios.standalone || window.matchMedia('(display-mode: standalone)').matches) return 'standalone';
   return 'browser';
@@ -104,26 +105,36 @@ export function StaffPwaProvider({ enabled, children }: { enabled: boolean; chil
           {t('pwa.offline')}
         </div>
       ) : null}
+      <StaffPwaInvitation />
       {children}
     </PwaContext.Provider>
   );
 }
 
+function StaffPwaInvitation() {
+  const { t } = useStaffI18n();
+  const pwa = useContext(PwaContext);
+  if (!pwa?.canInstall) return null;
+  return <InstallInvitation storageKey="wayta-staff-install-dismissed-v1"
+    title={t('pwa.title')} description={t('pwa.description')} installLabel={t('pwa.install')}
+    later={t('pwa.later')} helpTitle={t('pwa.instructions')} ios={t('pwa.ios')} other={t('pwa.other')}
+    busy={pwa.busy} onInstall={pwa.prompt && pwa.online ? () => void pwa.install() : undefined} />;
+}
+
 export function StaffPwaInstall() {
   const { t } = useStaffI18n();
   const pwa = useContext(PwaContext);
+  const [help, setHelp] = useState(false);
   if (!pwa?.canInstall) return null;
 
   return (
     <section aria-label={t('pwa.title')} className="rounded-xl border border-border bg-card p-4" data-testid="staff-pwa-install">
       <h2 className="font-semibold text-foreground">{t('pwa.title')}</h2>
       <p className="mt-1 text-sm text-muted-foreground">{t('pwa.description')}</p>
-      {pwa.prompt ? (
-        <Button type="button" variant="secondary" className="mt-3 min-h-11" disabled={pwa.busy || !pwa.online} onClick={() => void pwa.install()}>
-          {t('pwa.install')}
-        </Button>
-      ) : null}
-      <details className="mt-2 text-sm text-muted-foreground">
+      <Button type="button" variant="secondary" className="mt-3 min-h-11" disabled={pwa.busy} onClick={() => { if (pwa.prompt && pwa.online) void pwa.install(); else setHelp(true); }}>
+        {t('pwa.install')}
+      </Button>
+      <details open={help || undefined} className="mt-2 text-sm text-muted-foreground">
         <summary className="flex min-h-11 cursor-pointer items-center font-medium text-foreground">{t('pwa.instructions')}</summary>
         <p>{t('pwa.ios')}</p>
         <p className="mt-2">{t('pwa.other')}</p>

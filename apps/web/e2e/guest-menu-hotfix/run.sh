@@ -45,12 +45,21 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-export GH_WEB_ORIGIN="http://127.0.0.1:$web_port" GH_API_PORT="$api_port" GH_ARTIFACTS="$state"
-env -i "PATH=$PATH" "HOME=$HOME" STUB_API_PORT="$api_port" node "$repo/apps/web/e2e/guest-menu-hotfix/stub-api.cjs" >"$state/api.log" 2>&1 &
+# Next normalizes loopback 127.0.0.1 to localhost in NextURL. A mismatched
+# init URL can turn an internal rewrite into a network proxy that loses Host.
+# Use the same hostname for the tenant test listener and Next's rewrite origin.
+web_host=127.0.0.1
+if [[ ${GH_PWA_TEST:-0} == 1 ]]; then web_host=localhost; fi
+export GH_WEB_ORIGIN="http://$web_host:$web_port" GH_API_PORT="$api_port" GH_ARTIFACTS="$state"
+env -i "PATH=$PATH" "HOME=$HOME" STUB_API_PORT="$api_port" GH_PWA_TEST="${GH_PWA_TEST:-0}" node "$repo/apps/web/e2e/guest-menu-hotfix/stub-api.cjs" >"$state/api.log" 2>&1 &
 api_pid=$!
-env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 \
+pwa_env=()
+if [[ ${GH_PWA_TEST:-0} == 1 ]]; then
+  pwa_env=(RESTAURANT_BASE_DOMAIN=localhost WAYTA_PWA_MODE=all)
+fi
+env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 "${pwa_env[@]}" \
   NEXT_PUBLIC_API_URL="http://127.0.0.1:$api_port" NEXT_PUBLIC_API_BASE_PATH=/api/v1 \
-  node "$next_bin" dev "$repo/apps/web" --webpack --hostname 127.0.0.1 --port "$web_port" >"$state/web.log" 2>&1 &
+  node "$next_bin" dev "$repo/apps/web" --webpack --hostname "$web_host" --port "$web_port" >"$state/web.log" 2>&1 &
 web_pid=$!
 for (( attempt=0; attempt<120; attempt++ )); do
   curl --silent --fail --max-time 2 "$GH_WEB_ORIGIN/robots.txt" >/dev/null && break

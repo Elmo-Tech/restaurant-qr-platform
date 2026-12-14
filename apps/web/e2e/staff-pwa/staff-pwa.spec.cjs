@@ -5,7 +5,7 @@ const h = require('../menu-m0/helpers.cjs');
 const account = '/staff/restaurants/' + h.RESTAURANT_ID + '/account';
 
 test.afterEach(async () => { await h.stopStub(); });
-const off = process.env.K2_PWA_MODE !== 'pilot';
+const off = process.env.K2_PWA_MODE === 'off' || !process.env.K2_PWA_MODE;
 
 test('production manifest, icons, real service worker, offline deep link and fresh reconnection', async ({ page, context, request }) => {
   test.skip(off, 'pilot-only checks');
@@ -72,10 +72,30 @@ test('OFF retains normal staff navigation, hides manifest and serves retirement 
   await expect(currentPassword).toHaveCount(1);
   await expect(currentPassword).toBeEditable();
   await expect(page.getByTestId('staff-pwa-install')).toHaveCount(0);
+  await expect(page.getByTestId('staff-pwa-invitation')).toHaveCount(0);
   await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
   expect((await request.get('/staff-pwa/manifest.webmanifest')).status()).toBe(404);
   const worker = await request.get('/staff-pwa-sw.js');
   expect(worker.status()).toBe(200);
   expect(await worker.text()).toContain('registration.unregister()');
   expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0);
+});
+
+test('install invitation is visible before Account, supports manual help and session dismissal', async ({ page, context }) => {
+  test.skip(off, 'enabled mode only');
+  await page.addInitScript(() => window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true));
+  await h.start(context, { locale: 'en' });
+  await page.goto('/staff');
+  const invite = page.getByTestId('staff-pwa-invitation');
+  await expect(invite).toBeVisible();
+  await invite.getByRole('button', { name: 'Install app' }).click();
+  await expect(invite.getByText('How to install', { exact: true })).toBeVisible();
+  await invite.getByRole('button', { name: 'Not now' }).click();
+  await expect(invite).toHaveCount(0);
+  await page.goto(account);
+  await expect(invite).toHaveCount(0);
+  await expect(page.getByTestId('staff-pwa-install').getByRole('button', { name: 'Install app' })).toBeVisible();
 });
