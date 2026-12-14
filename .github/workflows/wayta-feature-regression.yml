@@ -751,6 +751,11 @@ jobs:
         env:
           GH_SKIP_BROWSER_INSTALL: '1'
         run: bash apps/web/e2e/guest-menu-hotfix/run.sh
+      - name: Guest PWA invitations on isolated tenant hosts (all mode)
+        env:
+          GH_SKIP_BROWSER_INSTALL: '1'
+          GH_PWA_TEST: '1'
+        run: bash apps/web/e2e/guest-menu-hotfix/run.sh pwa-install.spec.cjs
       - name: Keep the browser run logs and traces
         if: always()
         uses: actions/upload-artifact@v4

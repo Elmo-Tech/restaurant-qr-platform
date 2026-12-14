@@ -46,9 +46,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 export GH_WEB_ORIGIN="http://127.0.0.1:$web_port" GH_API_PORT="$api_port" GH_ARTIFACTS="$state"
-env -i "PATH=$PATH" "HOME=$HOME" STUB_API_PORT="$api_port" node "$repo/apps/web/e2e/guest-menu-hotfix/stub-api.cjs" >"$state/api.log" 2>&1 &
+env -i "PATH=$PATH" "HOME=$HOME" STUB_API_PORT="$api_port" GH_PWA_TEST="${GH_PWA_TEST:-0}" node "$repo/apps/web/e2e/guest-menu-hotfix/stub-api.cjs" >"$state/api.log" 2>&1 &
 api_pid=$!
-env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 \
+pwa_env=()
+if [[ ${GH_PWA_TEST:-0} == 1 ]]; then
+  pwa_env=(RESTAURANT_BASE_DOMAIN=localhost WAYTA_PWA_MODE=all)
+fi
+env -i "PATH=$PATH" "HOME=$HOME" NEXT_TELEMETRY_DISABLED=1 "${pwa_env[@]}" \
   NEXT_PUBLIC_API_URL="http://127.0.0.1:$api_port" NEXT_PUBLIC_API_BASE_PATH=/api/v1 \
   node "$next_bin" dev "$repo/apps/web" --webpack --hostname 127.0.0.1 --port "$web_port" >"$state/web.log" 2>&1 &
 web_pid=$!

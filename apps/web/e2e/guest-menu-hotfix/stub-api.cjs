@@ -355,7 +355,7 @@ function buildMenu(code, lang) {
 
   const restaurant = {
     name: t.restaurant, currencyCode: 'EGP', countryCode: 'EG', logoAssetPath: null, coverAssetPath: null,
-    menuTemplate: template.toUpperCase(), contact, shareCode: null, hours: null,
+    menuTemplate: template.toUpperCase(), contact, shareCode: process.env.GH_PWA_TEST === '1' ? (code === 'pwa-table' ? 'makkboz' : base) : null, hours: null,
   };
   if (exclusiveKey) {
     restaurant.exclusiveRendererKey = exclusiveKey;
@@ -372,11 +372,11 @@ function buildMenu(code, lang) {
     context: {
       entry: { publicCode: code, redirectToSlug: null },
       platform: { poweredByUrl: 'https://wayta.test' },
-      qrType: 'GENERIC',
-      tableOrdering: null,
+      qrType: process.env.GH_PWA_TEST === '1' && code === 'pwa-table' ? 'TABLE' : 'GENERIC',
+      tableOrdering: process.env.GH_PWA_TEST === '1' && code === 'pwa-table' ? 'AVAILABLE' : null,
       restaurant,
       branch: { name: t.branch },
-      table: null,
+      table: process.env.GH_PWA_TEST === '1' && code === 'pwa-table' ? { number: '12' } : null,
       announcements: [],
       offers: flags.includes('offers') ? offersFor(lang) : [],
       suggestions: false,
