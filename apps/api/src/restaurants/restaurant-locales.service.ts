@@ -145,6 +145,20 @@ export class RestaurantLocalesService {
     return { defaultLocale: restaurant.defaultLocale, locales };
   }
 
+  // Take the Restaurant lock first, before any locale or readiness checks.
+  // This conflicts with Product writers' FOR SHARE and other locale writes,
+  // but not unrelated foreign-key checks. Subsequent statements at READ
+  // COMMITTED see the changes of any writer we waited for.
+  private async lockDefaultLocale(
+    tx: Prisma.TransactionClient,
+    restaurantId: string,
+  ): Promise<string> {
+    const [restaurant] = await tx.$queryRaw<{ defaultLocale: string }[]>`
+      SELECT default_locale AS "defaultLocale" FROM public.restaurants
+      WHERE id = ${restaurantId}::uuid FOR NO KEY UPDATE`;
+    return restaurant.defaultLocale;
+  }
+
   /**
    * LOC-1 Section 5 (amended): enable/disable one Platform-supported
    * locale for this Restaurant. `locale` here is already Pipe-validated
@@ -172,12 +186,12 @@ export class RestaurantLocalesService {
     input: SetRestaurantLocaleInput,
   ): Promise<SetRestaurantLocaleResult> {
     return this.prisma.$transaction(async (tx) => {
-      const restaurant = await tx.restaurant.findUniqueOrThrow({
-        where: { id: input.restaurantId },
-        select: { defaultLocale: true },
-      });
+      const defaultLocale = await this.lockDefaultLocale(
+        tx,
+        input.restaurantId,
+      );
 
-      if (!input.isActive && input.locale === restaurant.defaultLocale) {
+      if (!input.isActive && input.locale === defaultLocale) {
         return { outcome: 'defaultLocaleRequired' };
       }
 
@@ -253,24 +267,28 @@ export class RestaurantLocalesService {
     locale: PlatformSupportedLocale,
   ): Promise<SetDefaultLocaleResult> {
     return this.prisma.$transaction(async (tx) => {
-      const restaurant = await tx.restaurant.findUniqueOrThrow({
-        where: { id: scope.restaurantId },
-        select: { defaultLocale: true },
-      });
+      const defaultLocale = await this.lockDefaultLocale(
+        tx,
+        scope.restaurantId,
+      );
 
       if (!(await this.isLocaleActive(tx, scope.restaurantId, locale))) {
         return { outcome: 'localeNotActive' } as const;
       }
 
-      if (restaurant.defaultLocale === locale) {
+      if (defaultLocale === locale) {
         return {
           outcome: 'updated',
           data: await this.buildView(tx, scope.restaurantId),
         } as const;
       }
 
-      const missing = await this.countMissingNames(tx, scope.restaurantId, locale);
-      const readiness = this.toReadiness(locale, restaurant.defaultLocale, missing);
+      const missing = await this.countMissingNames(
+        tx,
+        scope.restaurantId,
+        locale,
+      );
+      const readiness = this.toReadiness(locale, defaultLocale, missing);
       if (!readiness.ready) {
         return { outcome: 'incomplete', data: readiness } as const;
       }
