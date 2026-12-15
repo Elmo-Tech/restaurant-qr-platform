@@ -53,7 +53,9 @@ function build(existing = ROW) {
       update: productUpdate,
     },
     productTranslation: {
-      create: jest.fn().mockResolvedValue({ locale: 'en', name: 'Burger', description: null }),
+      create: jest
+        .fn()
+        .mockResolvedValue({ locale: 'en', name: 'Burger', description: null }),
       updateMany: jest.fn(),
       findFirst: jest
         .fn()
