@@ -246,6 +246,54 @@ describe('ProductsController', () => {
       expect(body).toEqual({ data: SAMPLE_PRODUCT });
     });
 
+    it('delegates omitted status to the service without changing availability', async () => {
+      const data = {
+        ...SAMPLE_PRODUCT,
+        status: 'INACTIVE',
+        availability: 'SOLD_OUT',
+      };
+      productsService.createProduct.mockResolvedValue({
+        outcome: 'created',
+        data,
+      });
+      const dto = new CreateProductDto();
+      dto.availability = 'SOLD_OUT';
+      const body = await controller.createProduct(
+        dto,
+        buildRequest('authorized-restaurant', 'other'),
+      );
+      expect(productsService.createProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          restaurantId: 'authorized-restaurant',
+          status: undefined,
+          availability: 'SOLD_OUT',
+        }),
+      );
+      expect(body).toEqual({ data });
+    });
+
+    it('maps an unready explicit ACTIVE create to 409 PRODUCT_NOT_READY', async () => {
+      const checks = [{ code: 'DEFAULT_LOCALE_INACTIVE', passed: false }];
+      productsService.createProduct.mockResolvedValue({
+        outcome: 'notReady',
+        checks,
+      });
+      const dto = new CreateProductDto();
+      dto.status = 'ACTIVE';
+      await expect(
+        controller.createProduct(dto, buildRequest('authorized-restaurant')),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: {
+          error: {
+            code: 'PRODUCT_NOT_READY',
+            message: 'Review the product before activation.',
+            details: { checks },
+          },
+        },
+      });
+    });
+
     it('maps categoryNotFound to 404 CATEGORY_NOT_FOUND', async () => {
       productsService.createProduct.mockResolvedValue({
         outcome: 'categoryNotFound',
@@ -315,6 +363,52 @@ describe('ProductsController', () => {
         featured: undefined,
       });
       expect(body).toEqual({ data: SAMPLE_PRODUCT });
+    });
+
+    it('forwards the whole activation PATCH in authorized scope and preserves the failed check order', async () => {
+      const checks = [
+        { code: 'PRODUCT_NAME_REQUIRED', passed: false },
+        { code: 'SIZE_NAME_REQUIRED', passed: false },
+      ];
+      productsService.updateProduct.mockResolvedValue({
+        outcome: 'notReady',
+        checks,
+      });
+      await expect(
+        controller.updateProduct(
+          'product-1',
+          { status: 'ACTIVE', basePrice: '0', categoryId: 'category-2' },
+          buildRequest('authorized-restaurant', 'other'),
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { error: { code: 'PRODUCT_NOT_READY', details: { checks } } },
+      });
+      expect(productsService.updateProduct).toHaveBeenCalledWith(
+        expect.objectContaining({
+          restaurantId: 'authorized-restaurant',
+          productId: 'product-1',
+          status: 'ACTIVE',
+          basePrice: '0',
+          categoryId: 'category-2',
+        }),
+      );
+    });
+
+    it('returns 503 PRODUCT_WRITE_RETRY for a confirmed no-write conflict', async () => {
+      productsService.updateProduct.mockResolvedValue({
+        outcome: 'writeRetry',
+      });
+      await expect(
+        controller.updateProduct(
+          'product-1',
+          { status: 'ACTIVE' },
+          buildRequest('authorized-restaurant'),
+        ),
+      ).rejects.toMatchObject({
+        status: 503,
+        response: { error: { code: 'PRODUCT_WRITE_RETRY' } },
+      });
     });
 
     it('maps productNotFound to 404 PRODUCT_NOT_FOUND', async () => {

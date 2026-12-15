@@ -1985,20 +1985,19 @@ Product List, Create, generic Update, and Availability Update are settled below 
 
 ---
 
-# 108C. Product List, Create, Update, Availability Update (Settled, Day 1 Menu Vertical Slice Batch D)
+# 108C. Product List, Create, Update, Availability Update (Batch D, amended by Phase 6B-1)
 
 `GET`/`POST /api/v1/restaurants/{restaurantId}/products`, `PATCH .../products/{productId}`, `PATCH .../products/{productId}/availability`.
 
 Product is also a Restaurant-wide configuration resource -- no `BranchAccessGuard`/`BranchManagementAccessGuard` of any kind. Same Permission/guard/CSRF/error contract as Menu/Category (`menu.view` for `GET`; `menu.manage` + `AllBranchesRequiredGuard` for every mutation, AUTH_TENANCY_SPEC.md #65N).
 
-**Create** request body, all fields required except `description`:
+**Create** request body: required `categoryId`, trimmed nonblank `name`, `availability`, `basePrice`, `displayOrder` (integer `0..2147483647`), `allowCustomerNotes` and `featured`. Optional `description`, `status` and `discount`. Omitted `status` defaults to `INACTIVE` **in the Staff service only**. Explicit `INACTIVE` and `ACTIVE` remain supported; `ACTIVE` requires readiness (#109). Explicit `null` or another invalid status on Create or Update is `400 VALIDATION_ERROR` (`details.fields` includes `{ "field": "status", "code": "INVALID_VALUE" }`). Menu Import and Platform onboarding are unchanged.
 
 ```
 {
   "categoryId": "<uuid>",
   "name": "Classic Burger",
   "description": "Beef burger",
-  "status": "ACTIVE",
   "availability": "AVAILABLE",
   "basePrice": "250.00",
   "displayOrder": 0,
@@ -2014,7 +2013,7 @@ Product is also a Restaurant-wide configuration resource -- no `BranchAccessGuar
 { "error": { "code": "CATEGORY_NOT_FOUND", "message": "Category not found." } }
 ```
 
-`name`/`description` are the default-locale `ProductTranslation` content, created atomically with the `Product` row (exactly as #108A/#108B describe). `publicId` is server-generated (`product-<UUIDv4>`, generalizing the existing Restaurant/Branch `publicId` convention) and globally unique -- never client-supplied. `primaryImageAssetPath` is never client-writable (image upload/storage infrastructure is intentionally deferred, DATABASE_SPEC.md #62A) and is always persisted as `null`. `id`/`restaurantId`/`locale`/`createdAt`/`updatedAt` are never accepted.
+`name`/`description` are the default-locale `ProductTranslation` content, created atomically with the `Product` row (exactly as #108A/#108B describe). `publicId` is server-generated (`product-<UUIDv4>`, generalizing the existing Restaurant/Branch `publicId` convention) and globally unique -- never client-supplied. `primaryImageAssetPath` starts as `null` and is not client-writable here; image changes use dedicated flows. `id`/`restaurantId`/`locale`/`createdAt`/`updatedAt` are never accepted.
 
 **`status` and `availability` are independent fields, never coupled**: `status` (`ACTIVE`/`INACTIVE`) is configuration visibility; `availability` (`AVAILABLE`/`SOLD_OUT`) is orderability. A Product may validly be `status = INACTIVE` with `availability = AVAILABLE`, or `status = ACTIVE` with `availability = SOLD_OUT` -- neither is derived from the other.
 
@@ -2029,14 +2028,15 @@ Create success:
     "id": "<productId>",
     "publicId": "<publicId>",
     "categoryId": "<categoryId>",
-    "status": "ACTIVE",
+    "status": "INACTIVE",
     "availability": "AVAILABLE",
     "basePrice": "250.00",
     "primaryImageAssetPath": null,
     "displayOrder": 0,
     "allowCustomerNotes": true,
     "featured": false,
-    "translation": { "locale": "ar", "name": "...", "description": null }
+    "discount": null,
+    "translation": { "locale": "ar", "name": "Classic Burger", "description": "Beef burger" }
   }
 }
 ```
@@ -2045,7 +2045,7 @@ Never returned: `restaurantId`, `createdAt`, `updatedAt`, or a raw `ProductTrans
 
 **List** returns every Product for the authorized Restaurant (each with its own default-locale translation, bounded per-Product lookup), ordered deterministically `displayOrder` ascending then `id` ascending. Supports one optional query parameter, `?categoryId=<uuid>`, always combined with `restaurantId = authorizedRestaurantId` -- a well-formed but foreign-Restaurant `categoryId` never leaks existence; it simply matches zero rows. No pagination, no search, no status/availability filter. Embeds only `categoryId`, never nested Category/Menu objects. Empty result is `200 { "data": [] }`.
 
-**Generic Update** (`PATCH .../products/{productId}`, reconciles #109): partial configuration update. Writable: `categoryId`, `name`, `description`, `status`, `basePrice`, `displayOrder`, `allowCustomerNotes`, `featured`. NOT writable through this route: `availability` (dedicated endpoint, below), `publicId`, `restaurantId`, `primaryImageAssetPath`, `locale`, `createdAt`, `updatedAt` -- silently stripped by the existing global whitelist `ValidationPipe`. An omitted field is left unchanged; an empty body `{}` is a safe no-op returning the current safe representation (mirrors #113C's `UpdateBranchDto` convention). Explicit `null` semantics (corrected): `description: null` explicitly clears `description` -- the one field with a "clear" concept. For every other writable field (`categoryId`, `name`, `status`, `basePrice`, `displayOrder`, `allowCustomerNotes`, `featured`), explicit `null` has no meaning and is rejected as `400 VALIDATION_ERROR`, exactly like any other invalid value for that field -- `null` is never silently treated as "omitted." A supplied `categoryId` is re-resolved with `id = categoryId AND restaurantId = authorizedRestaurantId` exactly as Create -- unknown/foreign yields the identical `404 CATEGORY_NOT_FOUND`, and the Product's existing `categoryId` is left untouched. `basePrice`, when supplied, uses the identical decimal-string validation as Create. Response is the same full safe Product shape as Create/List.
+**Generic Update** (`PATCH .../products/{productId}`): partial configuration update. Writable: `categoryId`, `name`, `description`, `status`, `basePrice`, `displayOrder`, `allowCustomerNotes`, `featured`, `discount`. NOT writable through this route: `availability` (dedicated endpoint, below), `publicId`, `restaurantId`, `primaryImageAssetPath`, `locale`, `createdAt`, `updatedAt` -- silently stripped by the existing global whitelist `ValidationPipe`. Omission leaves each field unchanged, including `status`; `{}` is a safe no-op. Only `description` and `discount` accept explicit `null` to clear; otherwise `400 VALIDATION_ERROR`. A supplied `categoryId` is re-resolved with `id = categoryId AND restaurantId = authorizedRestaurantId` exactly as Create -- unknown/foreign yields the identical `404 CATEGORY_NOT_FOUND`, and the Product's existing `categoryId` is left untouched. `basePrice` and `displayOrder` use the same validation as Create. Activation is guarded even alongside other edits (#109). Success: `200` with the same full safe Product shape as Create/List.
 
 **Product identity/ownership existence-hiding**: for both PATCH endpoints, a malformed (not even a well-formed UUID), unknown, or foreign-Restaurant `productId` all converge on the identical:
 
@@ -2056,7 +2056,7 @@ Never returned: `restaurantId`, `createdAt`, `updatedAt`, or a raw `ProductTrans
 
 Never a distinguishable `PRODUCT_ACCESS_DENIED`/`PRODUCT_WRONG_RESTAURANT`/`INVALID_PRODUCT_ID`. Authorization guards run before this identity lookup.
 
-**Product Discount (Product Discounts V1)**: Create and Generic Update accept an optional `discount` object `{ enabled, type: "PERCENTAGE" | "FIXED_AMOUNT", value: "<decimal string>", startsOn: "YYYY-MM-DD" | null, endsOn: "YYYY-MM-DD" | null }`. On Update an omitted `discount` leaves it unchanged and explicit `null` removes it (the one exception to the "null is rejected" rule above). Staff Product responses return `discount` as `null` or `{ ...same fields, state: "ACTIVE" | "DISABLED" | "SCHEDULED" | "EXPIRED", discountedPrice: "<string>" | null }` (state and price are computed server-side in the reference timezone). Validation: `400 DISCOUNT_VALUE_INVALID` (not a positive 2-decimal string, or a percentage above 100), `400 DISCOUNT_EXCEEDS_PRICE` (fixed amount above the base price, including when `basePrice` is lowered below an existing fixed discount), `400 DISCOUNT_DATES_INVALID` (malformed date or end before start). Permission is unchanged (`menu.manage`, all-branches scope).
+**Product Discount (Product Discounts V1)**: Create and Generic Update accept an optional `discount` object `{ enabled, type: "PERCENTAGE" | "FIXED_AMOUNT", value: "<decimal string>", startsOn: "YYYY-MM-DD" | null, endsOn: "YYYY-MM-DD" | null }`. On Update an omitted `discount` leaves it unchanged and explicit `null` removes it. Staff Product responses return `discount` as `null` or `{ ...same fields, state: "ACTIVE" | "DISABLED" | "SCHEDULED" | "EXPIRED", discountedPrice: "<string>" | null }` (state and price are computed server-side in the reference timezone). Validation: `400 DISCOUNT_VALUE_INVALID` (not a positive 2-decimal string, or a percentage above 100), `400 DISCOUNT_EXCEEDS_PRICE` (fixed amount above the base price, including when `basePrice` is lowered below an existing fixed discount), `400 DISCOUNT_DATES_INVALID` (malformed date or end before start). Permission is unchanged (`menu.manage`, all-branches scope).
 
 **Public menu and orders (Product Discounts V1)**: each public product returns `basePrice` (always the ORIGINAL price) and `discount` (`null` unless a discount applies right now: `{ type, value, amountOff, discountedPrice, endsOn }`). `POST /public/qr/{publicCode}/orders` accepts an optional `expectedTotal` (decimal string); a mismatch with the authoritative total returns `422 PRICE_CHANGED` (#75) and creates nothing. Order views (Guest and Staff) add `discountTotal` and per-item `discountAmount`; `subtotal` is net of discounts and `unitPrice` is before discount.
 
@@ -2068,7 +2068,7 @@ Never a distinguishable `PRODUCT_ACCESS_DENIED`/`PRODUCT_WRONG_RESTAURANT`/`INVA
 
 No `PRODUCT_UNAVAILABLE` error here -- that is a future Guest/Order business-behavior concern, not this Staff configuration endpoint.
 
-No new Audit event, realtime event, or notification infrastructure. Variants, Modifiers, `BranchProductOverride`, Allergens, dietary/nutrition fields, Promotions, and Guest Menu remain unimplemented (DATABASE_SPEC.md #62A).
+No new Audit event, realtime event, or notification infrastructure. For Variant writes see #108C-2.
 
 ---
 
@@ -2103,7 +2103,7 @@ Mutations use `AuthGuard -> CsrfGuard -> RestaurantAccessGuard -> PermissionGuar
 
 Create body: `{ "name", "status": "ACTIVE|INACTIVE", "price": "60.00", "displayOrder": 0, "isDefault": false }`. `name` is stored as the Restaurant default-locale translation; the client never selects a locale. `price` is the **full, non-negative** decimal-string price of this size, as printed on the menu (it is not an adjustment). The Product `basePrice` is kept equal to the cheapest `ACTIVE` size in the same transaction as every create, update (price or status) and delete; `PATCH` on the Product with a different `basePrice` while it has an active size answers `409 PRODUCT_PRICE_MANAGED_BY_SIZES` (sending the unchanged price is accepted). Optional `discountApplies` (default `true`): whether the Product discount (DEC-036) applies to this size; `false` excludes it (DEC-041). Response `data`: `{ id, status, name, price, displayOrder, isDefault, discountApplies, canDelete }` (`price` always two decimals).
 
-**Rules:** at most one default Variant per Product; making a Variant the default clears the previous default in the same transaction; only an `ACTIVE` Variant can be the default (`400 VARIANT_DEFAULT_MUST_BE_ACTIVE`); deactivating the default clears it. Two concurrent default changes resolve through the partial unique index (`409 VARIANT_DEFAULT_CONFLICT`). `DELETE` answers `409 VARIANT_HAS_HISTORICAL_REFERENCES` once any Order Item references the Variant; deactivate it instead. `PUT /order` is all-or-nothing and `409 ORDER_MISMATCH` unless the list is exactly the Product's current Variants. Translation routes follow #108E (`409 LOCALE_NOT_ACTIVE`, `409 DEFAULT_TRANSLATION_REQUIRED`).
+**Rules:** at most one default Variant per Product; making a Variant the default clears the previous default in the same transaction; only an `ACTIVE` Variant can be the default (`400 VARIANT_DEFAULT_MUST_BE_ACTIVE`); deactivating the default clears it. Variant mutations serialize on the Product before reading siblings or deriving the minimum; the partial unique index remains a safeguard (`409 VARIANT_DEFAULT_CONFLICT`). With no ACTIVE Variant the existing base is retained. `DELETE` answers `409 VARIANT_HAS_HISTORICAL_REFERENCES` once any Order Item references the Variant; deactivate it instead. `PUT /order` is all-or-nothing and `409 ORDER_MISMATCH` unless the list is exactly the Product's current Variants. Translation routes follow #108E (`409 LOCALE_NOT_ACTIVE`, `409 DEFAULT_TRANSLATION_REQUIRED`).
 
 Not part of this slice: the Guest menu, cart, order creation and Staff / Kitchen order views (DEC-041 slices 3-4).
 
@@ -2443,22 +2443,67 @@ Platform routes (108P rules). `GET /admins`: every administrator (id, email, dis
 
 ---
 
-# 109. Product Activation (Settled, Day 1 Menu Vertical Slice Batch D -- see #108C)
+# 109. Product Activation (Phase 6B-1)
 
-`Product.status` is updated through the generic Product Update (`PATCH .../products/{productId}`, #108C) -- there is no separate dedicated activation endpoint. This matches the original conceptual sketch below exactly: `status` is configuration state, not an operational state-machine action.
+`POST .../products` with explicit `ACTIVE` and every actual `INACTIVE` → `ACTIVE` via `PATCH .../products/{productId}` use the same server checks. This includes legacy reactivation. No separate readiness or activation route, version precondition, setup count or create idempotency in this phase. No readiness requirement for an unchanged status, deactivation or routine edits to an already ACTIVE Product. Ordinary field, price and discount rules still apply.
 
 ```
 PATCH .../products/{productId}
-{
-  "status": "INACTIVE"
-}
+{ "name": "Sample", "basePrice": "0.00", "status": "ACTIVE" }
+```
+
+After authentication, CSRF, Restaurant access, `menu.manage` and all-branches authorization, validate the DTO and resolve scoped identities. Validate the **result** of all edits under lock, not a pre-edit snapshot. Existing errors take precedence (e.g. `404 CATEGORY_NOT_FOUND` for a foreign input or `409 PRODUCT_PRICE_MANAGED_BY_SIZES` for a changed base with ACTIVE sizes). Commit everything together or nothing. A missing default translation cannot be created by PATCH; repair it via translation PUT (#108E). An inactive parent or `SOLD_OUT` does not block activation; it does not imply Guest visibility or orderability.
+
+**409 PRODUCT_NOT_READY**: no write. `error.details.checks` contains only failed checks, once each, in this order, without IDs or private diagnostics. Correct the data and reread before trying again.
+
+| Code | Failure |
+| --- | --- |
+| `DEFAULT_LOCALE_INACTIVE` | Current default Locale is not active in this Restaurant. |
+| `PRODUCT_NAME_REQUIRED` | Missing or blank actual default-locale Product name; no fallback. |
+| `PRODUCT_CATEGORY_INVALID` | Resulting Product → Category → Menu does not resolve inside this Restaurant. Neither ACTIVE nor primary ancestry is required. |
+| `PRODUCT_PRICE_INVALID` | Base is not a finite Decimal in `0..999999999999.99` with at most two fractional digits. Zero is valid. |
+| `SIZE_NAME_REQUIRED` | Any ACTIVE Variant lacks a nonblank name in the actual default Locale. |
+| `SIZE_PRICE_INVALID` | Any ACTIVE Variant has an invalid absolute price (same bounds as base). |
+| `SIZE_DEFAULT_INVALID` | Multiple defaults across all Variants or an inactive default. Zero defaults is valid. |
+| `SIZE_BASE_PRICE_MISMATCH` | ACTIVE sizes exist and any price is invalid or the base differs from the minimum ACTIVE full price before discounts. Ties are valid. |
+
+```json
+{"error":{"code":"PRODUCT_NOT_READY","message":"Review the product before activation.","details":{"checks":[{"code":"SIZE_NAME_REQUIRED","passed":false}]}}}
+```
+
+**503 PRODUCT_WRITE_RETRY**: the PATCH lock set changed and no write occurred. Reload and retry explicitly. Other 5xx, timeouts or lost responses do not prove rollback; reconcile before retrying. Row locks serialize competing writes, not a user's review across requests: later unversioned edits can still overwrite earlier ones.
+
+OpenAPI 3.1 component excerpt for the changed request fields and the `409 PRODUCT_NOT_READY` response branch (not other conflicts). Both `status` fields are optional, not nullable. The standard error envelope wraps `details` as shown above.
+
+```yaml
+components:
+  schemas:
+    CreateProductStatus: { type: string, enum: [ACTIVE, INACTIVE], default: INACTIVE }
+    UpdateProductStatus: { type: string, enum: [ACTIVE, INACTIVE] }
+    ProductDisplayOrder: { type: integer, format: int32, minimum: 0, maximum: 2147483647 }
+    ProductNotReadyDetails:
+      type: object
+      required: [checks]
+      properties:
+        checks:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: object
+            required: [code, passed]
+            properties:
+              code:
+                type: string
+                enum: [DEFAULT_LOCALE_INACTIVE, PRODUCT_NAME_REQUIRED, PRODUCT_CATEGORY_INVALID, PRODUCT_PRICE_INVALID, SIZE_NAME_REQUIRED, SIZE_PRICE_INVALID, SIZE_DEFAULT_INVALID, SIZE_BASE_PRICE_MISMATCH]
+              passed: { type: boolean, const: false }
 ```
 
 ---
 
 # 110. Product Availability (Settled, Day 1 Menu Vertical Slice Batch D -- see #108C)
 
-The focused availability endpoint is now settled exactly as sketched:
+This endpoint changes only `availability`; it never activates a Product. Conversely, activation preserves `SOLD_OUT` as well as `AVAILABLE`.
 
 `PATCH /api/v1/restaurants/{restaurantId}/products/{productId}/availability`
 

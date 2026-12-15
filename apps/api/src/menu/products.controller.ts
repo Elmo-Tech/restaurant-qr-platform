@@ -14,6 +14,7 @@ import {
   Put,
   Query,
   Req,
+  ServiceUnavailableException,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -46,6 +47,7 @@ import {
   LOCALE_NOT_ACTIVE_RESPONSE,
 } from './menu-translation.helper';
 import type { TranslationView } from './menu-translation.helper';
+import type { ProductReadinessCheck } from './product-readiness';
 import { ProductsService } from './products.service';
 import type {
   ProductDiscountErrorCode,
@@ -56,13 +58,25 @@ import type { ProductAvailability } from '../generated/prisma/client';
 const DISCOUNT_ERROR_MESSAGES: Record<ProductDiscountErrorCode, string> = {
   DISCOUNT_VALUE_INVALID:
     'A percentage discount must be above 0% and at most 100%, and a fixed discount must be above zero.',
-  DISCOUNT_EXCEEDS_PRICE: 'A fixed discount cannot be larger than the product price.',
-  DISCOUNT_DATES_INVALID: 'The discount end date cannot be before its start date.',
+  DISCOUNT_EXCEEDS_PRICE:
+    'A fixed discount cannot be larger than the product price.',
+  DISCOUNT_DATES_INVALID:
+    'The discount end date cannot be before its start date.',
 };
 
 /** Product Discounts V1: stable, machine-readable validation errors for an invalid discount. */
 function discountErrorResponse(code: ProductDiscountErrorCode) {
   return { error: { code, message: DISCOUNT_ERROR_MESSAGES[code] } };
+}
+
+function productNotReadyResponse(checks: ProductReadinessCheck[]) {
+  return {
+    error: {
+      code: 'PRODUCT_NOT_READY',
+      message: 'Review the product before activation.',
+      details: { checks },
+    },
+  };
 }
 
 /**
@@ -178,7 +192,8 @@ export class ProductsController {
    * default-locale `ProductTranslation` content; the client never selects a
    * locale. `primaryImageAssetPath` is never client-writable and is always
    * persisted as `null`. `status`/`availability` are independent fields,
-   * never derived from one another.
+   * never derived from one another. Omitted status defaults to INACTIVE in
+   * the service; explicit ACTIVE may return 409 PRODUCT_NOT_READY.
    */
   @Post()
   @HttpCode(HttpStatus.CREATED)
@@ -214,6 +229,9 @@ export class ProductsController {
     if (result.outcome === 'invalidDiscount') {
       throw new BadRequestException(discountErrorResponse(result.code));
     }
+    if (result.outcome === 'notReady') {
+      throw new ConflictException(productNotReadyResponse(result.checks));
+    }
 
     return { data: result.data };
   }
@@ -224,7 +242,8 @@ export class ProductsController {
    * `productId` identity/ownership resolution happens entirely inside
    * `ProductsService` (malformed/unknown/foreign all converge on the
    * identical `PRODUCT_NOT_FOUND`), only after this guard chain has already
-   * succeeded.
+   * succeeded. INACTIVE → ACTIVE is atomic with all edits. A failed check
+   * returns 409 PRODUCT_NOT_READY; a changed lock set returns 503 PRODUCT_WRITE_RETRY.
    */
   @Patch(':productId')
   @HttpCode(HttpStatus.OK)
@@ -266,6 +285,17 @@ export class ProductsController {
     }
     if (result.outcome === 'priceManagedBySizes') {
       throw new ConflictException(PRICE_MANAGED_BY_SIZES_RESPONSE);
+    }
+    if (result.outcome === 'notReady') {
+      throw new ConflictException(productNotReadyResponse(result.checks));
+    }
+    if (result.outcome === 'writeRetry') {
+      throw new ServiceUnavailableException({
+        error: {
+          code: 'PRODUCT_WRITE_RETRY',
+          message: 'No changes were saved. Reload the product and try again.',
+        },
+      });
     }
 
     return { data: result.data };

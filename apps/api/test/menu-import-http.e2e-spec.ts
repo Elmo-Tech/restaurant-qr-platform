@@ -449,6 +449,16 @@ describeSandbox('Menu import (e2e)', () => {
     ).expect(200);
     expect(data(done).categoriesCreated).toBe(1);
     expect(await prisma.category.count({ where: { menuId: menu.id } })).toBe(2);
+    // Import publishes the reviewer's choice independently of Staff POST defaults.
+    expect(
+      await prisma.product.findFirstOrThrow({
+        where: {
+          restaurantId: restaurant.id,
+          translations: { some: { locale: 'en', name: 'Mystery' } },
+        },
+        select: { status: true, availability: true },
+      }),
+    ).toEqual({ status: 'ACTIVE', availability: 'AVAILABLE' });
   });
 
   it('discarding clears the Draft and frees the restaurant for a new import', async () => {

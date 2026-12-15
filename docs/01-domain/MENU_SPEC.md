@@ -227,6 +227,20 @@ INACTIVE means:
 
 Product should not be hard deleted if it is referenced by historical Orders.
 
+## Staff creation and activation (Phase 6B-1)
+
+Omitting `status` on Staff Product creation creates a real `INACTIVE` Product, not a draft or a database default. Explicit `INACTIVE` and compatible explicit `ACTIVE` requests remain supported; `null` is invalid. Menu Import still defaults to `ACTIVE` and honors the reviewer's choice. Platform onboarding remains a separate writer.
+
+The Backend checks **explicit ACTIVE creation and every actual INACTIVE → ACTIVE transition**, including reactivation through a mixed Product PATCH. It checks the resulting configuration, not stale values or a client checklist:
+
+- The Restaurant default Locale is active. The Product has a nonblank name in an actual translation for that Locale, resolves through Category and Menu within the same Restaurant, and has a valid base price (#13).
+- Every ACTIVE Variant has a nonblank name in that same Locale and a valid full price. The base equals the cheapest ACTIVE price before discounts (ties allowed). With no ACTIVE Variants, including all-inactive history, the retained base is the single price. There is no expected size count in this phase.
+- A default Variant is optional. Across all Variants there may be at most one default and it must be ACTIVE (DEC-041). Do not manufacture a default. This is distinct from the Guest requirement to select exactly one size when ACTIVE sizes exist.
+
+Serialize readiness-sensitive writes on the same tenant-scoped Product before reading its children. Validate and commit the edits and activation together or persist none of them. A missing default translation cannot be repaired by a PATCH that updates zero rows; use the translation PUT. See [API conventions §109](../02-technical/API_CONVENTIONS.md#109-product-activation-phase-6b-1) for failure codes.
+
+This is a transition check, not ongoing enforcement. No scan or automatic change of existing Products. Ordinary edits, `ACTIVE` → `ACTIVE`, deactivation and availability changes do not require readiness. Description, images, other languages, add-ons, suggestions and discounts are not required; normal write validation still applies. Activation neither changes availability nor guarantees Guest visibility or orderability: parent status and primary Menu selection remain independent.
+
 ---
 
 # 11. Product Availability
@@ -236,7 +250,7 @@ Availability is separate from Product active state.
 Examples:
 
 ACTIVE + AVAILABLE
-→ Product shown and orderable
+→ Product eligible to be shown and ordered, subject to Guest Menu and Order rules
 
 ACTIVE + SOLD_OUT
 → Product may remain visible but cannot be ordered
@@ -279,7 +293,7 @@ The backend is authoritative for price.
 
 Frontend-displayed prices are informational until validated during Order submission.
 
-**Settled (Day 1 Menu Vertical Slice Batch D, API_CONVENTIONS.md #108C):** the Staff Product Create/Update HTTP contract for `basePrice` is a decimal string (e.g. `"250.00"`), never a JSON number, validated for at most 2 fractional digits and at most 12 integer digits (`Decimal(14,2)`'s representable range) before persistence. Every Product API response serializes `basePrice` as an exact 2-fractional-digit decimal string. This settles the Staff configuration side only -- authoritative Order-submission price validation remains a separate, future concern.
+The Staff Product Create/Update HTTP contract for `basePrice` is a decimal string (e.g. `"250.00"`), never a JSON number. Both base and full Variant prices must be finite and in `0`–`999999999999.99` with at most two fractional digits (`Decimal(14,2)`). Zero is valid; blank input is not zero. Product responses serialize `basePrice` with exactly two fractional digits. See API_CONVENTIONS.md #108C and #108C-2.
 
 ---
 

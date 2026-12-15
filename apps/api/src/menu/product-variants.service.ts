@@ -4,6 +4,7 @@ import { PrismaService } from '../database/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import type { ProductVariantStatus } from '../generated/prisma/client';
 import { isRestaurantLocaleActive } from './menu-translation.helper';
+import { lockProduct, lockProductLocale } from './product-write-locks';
 
 /** Product Variants V1 (DEC-041): Staff configuration of a Product's sizes. */
 
@@ -138,15 +139,15 @@ type VariantRow = Prisma.ProductVariantGetPayload<{
  */
 async function syncProductBasePrice(
   tx: Prisma.TransactionClient,
-  productId: string,
+  { productId, restaurantId }: AuthorizedProductScope,
 ): Promise<void> {
   const cheapest = await tx.productVariant.aggregate({
-    where: { productId, status: 'ACTIVE' },
+    where: { restaurantId, productId, status: 'ACTIVE' },
     _min: { price: true },
   });
   if (cheapest._min.price !== null) {
     await tx.product.update({
-      where: { id: productId },
+      where: { id: productId, restaurantId },
       data: { basePrice: cheapest._min.price },
     });
   }
@@ -250,49 +251,51 @@ export class ProductVariantsService {
   async createVariant(
     input: CreateProductVariantInput,
   ): Promise<CreateProductVariantResult> {
-    const product = await this.findProduct(input);
-    if (!product) return { outcome: 'productNotFound' };
-
-    if (input.isDefault && input.status !== 'ACTIVE') {
-      return { outcome: 'defaultMustBeActive' };
-    }
-
-    const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
-      where: { id: input.restaurantId },
-      select: { defaultLocale: true },
-    });
-
     try {
-      const view = await this.prisma.$transaction(async (tx) => {
-        if (input.isDefault) {
-          await tx.productVariant.updateMany({
-            where: { productId: product.id, isDefault: true },
-            data: { isDefault: false },
+      return await this.prisma.$transaction(
+        async (tx): Promise<CreateProductVariantResult> => {
+          const restaurant = await lockProductLocale(tx, input.restaurantId);
+          const product = await lockProduct(tx, input);
+          if (!product) return { outcome: 'productNotFound' };
+          if (input.isDefault && input.status !== 'ACTIVE') {
+            return { outcome: 'defaultMustBeActive' };
+          }
+          if (input.isDefault) {
+            await tx.productVariant.updateMany({
+              where: {
+                restaurantId: input.restaurantId,
+                productId: product.id,
+                isDefault: true,
+              },
+              data: { isDefault: false },
+            });
+          }
+          const created = await tx.productVariant.create({
+            data: {
+              restaurantId: input.restaurantId,
+              productId: product.id,
+              status: input.status,
+              price: new Prisma.Decimal(input.price),
+              displayOrder: input.displayOrder,
+              isDefault: input.isDefault,
+              discountApplies: input.discountApplies,
+            },
+            select: VARIANT_SAFE_SELECT,
           });
-        }
-        const created = await tx.productVariant.create({
-          data: {
-            restaurantId: input.restaurantId,
-            productId: product.id,
-            status: input.status,
-            price: new Prisma.Decimal(input.price),
-            displayOrder: input.displayOrder,
-            isDefault: input.isDefault,
-            discountApplies: input.discountApplies,
-          },
-          select: VARIANT_SAFE_SELECT,
-        });
-        await tx.productVariantTranslation.create({
-          data: {
-            productVariantId: created.id,
-            locale: restaurant.defaultLocale,
-            name: input.name,
-          },
-        });
-        await syncProductBasePrice(tx, product.id);
-        return toView(created, input.name, true);
-      });
-      return { outcome: 'created', data: view };
+          await tx.productVariantTranslation.create({
+            data: {
+              productVariantId: created.id,
+              locale: restaurant.defaultLocale,
+              name: input.name,
+            },
+          });
+          await syncProductBasePrice(tx, input);
+          return {
+            outcome: 'created',
+            data: toView(created, input.name, true),
+          };
+        },
+      );
     } catch (error) {
       // Two concurrent "make default" requests: the partial unique index is the backstop.
       if (isUniqueConstraintError(error)) return { outcome: 'defaultConflict' };
@@ -303,12 +306,12 @@ export class ProductVariantsService {
   async updateVariant(
     input: UpdateProductVariantInput,
   ): Promise<UpdateProductVariantResult> {
-    const product = await this.findProduct(input);
-    if (!product) return { outcome: 'productNotFound' };
-
     try {
       return await this.prisma.$transaction(
         async (tx): Promise<UpdateProductVariantResult> => {
+          const restaurant = await lockProductLocale(tx, input.restaurantId);
+          const product = await lockProduct(tx, input);
+          if (!product) return { outcome: 'productNotFound' };
           const existing = await this.findVariant(tx, input, product.id);
           if (!existing) return { outcome: 'variantNotFound' };
 
@@ -326,6 +329,7 @@ export class ProductVariantsService {
           if (nextDefault && !existing.isDefault) {
             await tx.productVariant.updateMany({
               where: {
+                restaurantId: input.restaurantId,
                 productId: product.id,
                 isDefault: true,
                 id: { not: existing.id },
@@ -345,10 +349,6 @@ export class ProductVariantsService {
           if (input.discountApplies !== undefined)
             data.discountApplies = input.discountApplies;
 
-          const restaurant = await tx.restaurant.findUniqueOrThrow({
-            where: { id: input.restaurantId },
-            select: { defaultLocale: true },
-          });
           if (input.name !== undefined) {
             await tx.productVariantTranslation.upsert({
               where: {
@@ -377,7 +377,7 @@ export class ProductVariantsService {
                 })
               : existing;
 
-          await syncProductBasePrice(tx, product.id);
+          await syncProductBasePrice(tx, input);
           const translation = await tx.productVariantTranslation.findUnique({
             where: {
               productVariantId_locale: {
@@ -410,12 +410,11 @@ export class ProductVariantsService {
   async deleteVariant(
     scope: AuthorizedVariantScope,
   ): Promise<DeleteProductVariantResult> {
-    const product = await this.findProduct(scope);
-    if (!product) return { outcome: 'productNotFound' };
-
     try {
       return await this.prisma.$transaction(
         async (tx): Promise<DeleteProductVariantResult> => {
+          const product = await lockProduct(tx, scope);
+          if (!product) return { outcome: 'productNotFound' };
           const existing = await this.findVariant(tx, scope, product.id);
           if (!existing) return { outcome: 'variantNotFound' };
           if (
@@ -441,7 +440,7 @@ export class ProductVariantsService {
             });
           }
           await tx.productVariant.delete({ where: { id: existing.id } });
-          await syncProductBasePrice(tx, product.id);
+          await syncProductBasePrice(tx, scope);
           return { outcome: 'deleted' };
         },
       );
@@ -459,11 +458,10 @@ export class ProductVariantsService {
   async reorderVariants(
     input: ReorderProductVariantsInput,
   ): Promise<ReorderProductVariantsResult> {
-    const product = await this.findProduct(input);
-    if (!product) return { outcome: 'productNotFound' };
-
     return this.prisma.$transaction(
       async (tx): Promise<ReorderProductVariantsResult> => {
+        const product = await lockProduct(tx, input);
+        if (!product) return { outcome: 'productNotFound' };
         const current = await tx.productVariant.findMany({
           where: { productId: product.id, restaurantId: input.restaurantId },
           select: { id: true, displayOrder: true },
@@ -508,11 +506,11 @@ export class ProductVariantsService {
   async putTranslation(
     input: PutVariantTranslationInput,
   ): Promise<PutVariantTranslationResult> {
-    const product = await this.findProduct(input);
-    if (!product) return { outcome: 'productNotFound' };
-
     return this.prisma.$transaction(
       async (tx): Promise<PutVariantTranslationResult> => {
+        await lockProductLocale(tx, input.restaurantId, input.locale);
+        const product = await lockProduct(tx, input);
+        if (!product) return { outcome: 'productNotFound' };
         const variant = await this.findVariant(tx, input, product.id);
         if (!variant) return { outcome: 'variantNotFound' };
         if (
@@ -565,18 +563,18 @@ export class ProductVariantsService {
   async deleteTranslation(
     input: DeleteVariantTranslationInput,
   ): Promise<DeleteVariantTranslationResult> {
-    const product = await this.findProduct(input);
-    if (!product) return { outcome: 'productNotFound' };
-
     return this.prisma.$transaction(
       async (tx): Promise<DeleteVariantTranslationResult> => {
+        const restaurant = await lockProductLocale(
+          tx,
+          input.restaurantId,
+          input.locale,
+        );
+        const product = await lockProduct(tx, input);
+        if (!product) return { outcome: 'productNotFound' };
         const variant = await this.findVariant(tx, input, product.id);
         if (!variant) return { outcome: 'variantNotFound' };
 
-        const restaurant = await tx.restaurant.findUniqueOrThrow({
-          where: { id: input.restaurantId },
-          select: { defaultLocale: true },
-        });
         if (input.locale === restaurant.defaultLocale)
           return { outcome: 'defaultTranslationRequired' };
         if (

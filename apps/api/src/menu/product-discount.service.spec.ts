@@ -6,6 +6,12 @@ import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { ProductsService } from './products.service';
 
+jest.mock('./product-write-locks', () => ({
+  lockProductLocale: () => ({ defaultLocale: 'en', defaultLocaleActive: true }),
+  lockProductCategories: () => ({ id: 'category-1', menuValid: true }),
+  lockProduct: () => ({ id: 'product-1' }),
+}));
+
 /**
  * Product Discounts V1: write-side validation and persistence in
  * `ProductsService`, plus the DTO contract. Prisma is mocked (the real-database
@@ -39,7 +45,6 @@ function build(existing = ROW) {
     Promise.resolve({ ...existing, ...data }),
   );
   const tx = {
-    category: { findFirst: jest.fn().mockResolvedValue({ id: 'category-1' }) },
     // No sizes: the Product price is editable (DEC-041).
     productVariant: { count: jest.fn().mockResolvedValue(0) },
     product: {
@@ -50,7 +55,7 @@ function build(existing = ROW) {
     productTranslation: {
       create: jest.fn().mockResolvedValue({ locale: 'en', name: 'Burger', description: null }),
       updateMany: jest.fn(),
-      findFirstOrThrow: jest
+      findFirst: jest
         .fn()
         .mockResolvedValue({ locale: 'en', name: 'Burger', description: null }),
     },

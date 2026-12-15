@@ -1,5 +1,6 @@
 import { assertSandboxIdentity, SANDBOX_URL } from './support/sandbox-guard';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
@@ -472,6 +473,211 @@ describeSandbox('Product variants (e2e)', () => {
     }
     await send('patch', productUrl, cookie, { basePrice: '55.00' }).expect(200);
     expect(await basePrice()).toBe('55.00');
+  });
+
+  describe('Product activation with sizes', () => {
+    async function setupInactiveProduct() {
+      const { restaurant, product } = await seed();
+      const cookie = await login(restaurant.id, 'OWNER');
+      const url = `/api/v1/restaurants/${restaurant.id}/products/${product.id}`;
+      await send('patch', url, cookie, { status: 'INACTIVE' }).expect(200);
+      const activate = (edits = {}) =>
+        send('patch', url, cookie, { status: 'ACTIVE', ...edits });
+      return { restaurant, product, cookie, url, activate };
+    }
+
+    it('checks actual size translations and full prices in order; zero and no default are valid', async () => {
+      const { restaurant, product, cookie, url, activate } =
+        await setupInactiveProduct();
+      // Legacy row: secondary translation only and a stale Product base.
+      const size = await prisma.productVariant.create({
+        data: {
+          restaurantId: restaurant.id,
+          productId: product.id,
+          status: 'ACTIVE',
+          price: '0',
+          isDefault: false,
+          displayOrder: 0,
+          translations: { create: { locale: 'ar', name: 'صغير' } },
+        },
+      });
+      const managed = await activate({ basePrice: '0' }).expect(409);
+      expect(managed.body).toMatchObject({
+        error: { code: 'PRODUCT_PRICE_MANAGED_BY_SIZES' },
+      });
+      const refused = await activate({ name: 'Do not persist' }).expect(409);
+      expect(refused.body).toEqual({
+        error: {
+          code: 'PRODUCT_NOT_READY',
+          message: 'Review the product before activation.',
+          details: {
+            checks: [
+              { code: 'SIZE_NAME_REQUIRED', passed: false },
+              { code: 'SIZE_BASE_PRICE_MISMATCH', passed: false },
+            ],
+          },
+        },
+      });
+      const sizeUrl = `${url}/variants/${size.id}`;
+      await send('patch', sizeUrl, cookie, { name: 'Small' }).expect(200);
+      const active = await activate({ basePrice: '0.00' }).expect(200);
+      expect(active.body).toMatchObject({
+        data: {
+          status: 'ACTIVE',
+          basePrice: '0.00',
+          translation: { name: 'Margherita' },
+        },
+      });
+      expect(
+        await prisma.productVariant.findUniqueOrThrow({
+          where: { id: size.id },
+        }),
+      ).toMatchObject({ isDefault: false });
+
+      // All-inactive history is single price, not a missing required size.
+      await send('patch', url, cookie, { status: 'INACTIVE' }).expect(200);
+      await send('patch', sizeUrl, cookie, { status: 'INACTIVE' }).expect(200);
+      await prisma.productVariantTranslation.deleteMany({
+        where: { productVariantId: size.id },
+      });
+      const single = await activate().expect(200);
+      expect(single.body).toMatchObject({
+        data: { status: 'ACTIVE', basePrice: '0.00' },
+      });
+    });
+
+    it('isolates readiness and the derived minimum from a mismatched tenant child', async () => {
+      const foreign = await seed();
+      const { product, cookie, url, activate } = await setupInactiveProduct();
+      // Deliberately inconsistent legacy fixture: the two FKs are independent.
+      await prisma.productVariant.create({
+        data: {
+          restaurantId: foreign.restaurant.id,
+          productId: product.id,
+          status: 'ACTIVE',
+          price: '0',
+          isDefault: false,
+          displayOrder: 0,
+        },
+      });
+      await send(
+        'post',
+        `${url}/variants`,
+        cookie,
+        variant('Own size', '15', 1),
+      ).expect(201);
+      const activated = await activate().expect(200);
+      expect(activated.body).toMatchObject({
+        data: { status: 'ACTIVE', basePrice: '15.00' },
+      });
+    });
+
+    // Observe actual wait edges in a fresh snapshot, not elapsed request times.
+    async function blockedBy(blocker: number): Promise<number> {
+      const deadline = Date.now() + 3_000;
+      do {
+        const rows = await prisma.$queryRaw<{ pid: number }[]>`
+          SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+            AND ${blocker}::int = ANY(pg_blocking_pids(pid))`;
+        if (rows.length) return rows[0].pid;
+        await delay(15);
+      } while (Date.now() < deadline);
+      throw new Error('Expected a PostgreSQL waiter on the blocked writer');
+    }
+
+    async function raceRequests(
+      run: (start: (req: request.Test) => void) => Promise<void>,
+    ) {
+      const pending: Promise<request.Response>[] = [];
+      try {
+        await run((req) => {
+          const started = req.timeout({ deadline: 9_000 }).then((res) => res);
+          void started.catch(() => undefined);
+          pending.push(started);
+        });
+      } finally {
+        // Release the held row before draining requests, even on assertion failure.
+        await Promise.allSettled(pending);
+      }
+      return Promise.all(pending);
+    }
+
+    it('rechecks the transition after a concurrent deactivation, even if the pre-read saw ACTIVE', async () => {
+      const { restaurant, product } = await seed();
+      const cookie = await login(restaurant.id, 'OWNER');
+      const url = `/api/v1/restaurants/${restaurant.id}/products/${product.id}`;
+      await prisma.productTranslation.deleteMany({
+        where: { productId: product.id },
+      });
+      const [response] = await raceRequests((start) =>
+        prisma.$transaction(async (blocker) => {
+          const [{ pid }] = await blocker.$queryRaw<{ pid: number }[]>`
+            UPDATE products SET status = 'INACTIVE' WHERE id = ${product.id}::uuid
+            RETURNING pg_backend_pid() AS pid`;
+          start(send('patch', url, cookie, { status: 'ACTIVE' }));
+          await blockedBy(pid);
+        }),
+      );
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        error: {
+          code: 'PRODUCT_NOT_READY',
+          details: {
+            checks: [{ code: 'PRODUCT_NAME_REQUIRED', passed: false }],
+          },
+        },
+      });
+    }, 12_000);
+
+    it('locks the Product before mutating a size; waiting activation checks the committed size', async () => {
+      const { restaurant, product, cookie, url, activate } =
+        await setupInactiveProduct();
+      const size = await prisma.productVariant.create({
+        data: {
+          restaurantId: restaurant.id,
+          productId: product.id,
+          status: 'INACTIVE',
+          price: '0',
+          isDefault: false,
+          displayOrder: 0,
+        },
+      });
+      const [changed, refused] = await raceRequests((start) =>
+        prisma.$transaction(
+          async (blocker) => {
+            // Pause the HTTP size writer after it acquires the parent but before its child update.
+            const [{ pid }] = await blocker.$queryRaw<{ pid: number }[]>`
+            SELECT pg_backend_pid() AS pid FROM product_variants
+            WHERE id = ${size.id}::uuid FOR UPDATE`;
+            start(
+              send('patch', `${url}/variants/${size.id}`, cookie, {
+                status: 'ACTIVE',
+              }),
+            );
+            const writer = await blockedBy(pid);
+            const unlocked = await prisma.$queryRaw`
+            SELECT id FROM products WHERE id = ${product.id}::uuid FOR UPDATE SKIP LOCKED`;
+            expect(unlocked).toEqual([]);
+            start(activate());
+            await blockedBy(writer);
+          },
+          { timeout: 8_000 },
+        ),
+      );
+      expect(changed.status).toBe(200);
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({
+        error: {
+          code: 'PRODUCT_NOT_READY',
+          details: { checks: [{ code: 'SIZE_NAME_REQUIRED', passed: false }] },
+        },
+      });
+      const stored = await prisma.product.findUniqueOrThrow({
+        where: { id: product.id },
+      });
+      expect(stored.status).toBe('INACTIVE');
+      expect(stored.basePrice.toFixed(2)).toBe('0.00');
+    }, 15_000);
   });
 
   it('reorders the full set and refuses a stale or foreign list', async () => {
