@@ -1,6 +1,6 @@
 # Phase 6 — Menu & Products: audit and implementation plan
 
-Status: **Phase 6A complete and merged (2026-12-09)**. 6A-9 docs #135; 6A-10 #136 and #137 (`46a8847aa333a6e8801315d0a39643603cc2e180`) under DEC-079. **Phase 6B-0 paused by owner on 2026-12-10** for branded Help icon and branch WhatsApp setup follow-ups; see [Development handoff](../00-product/DEVELOPMENT_HANDOFF.md). Resume contract review only when the owner explicitly resumes. F3/F4 and Loyalty stay paused. Independent multi-number WhatsApp pairing/tracking requires separate design approval. No 6B implementation, new schema, migration or deployment authorized.
+Status (2026-12-15): **Phase 6A complete; do not reopen. Phase 6B-0 resumed for documentation only.** The [Product Creation Contract Review](PHASE_6B_PRODUCT_CREATION_CONTRACT.md) supersedes this original audit's 6B recommendations, PR sequence and approval requests. See the [Development handoff](../00-product/DEVELOPMENT_HANDOFF.md) for verified releases and paused tracks. No implementation, migration, merge or deployment authorized.
 
 Basis: `main` at `92444f031acb6ff49adbd0cf89bbf62bc9889370` (Phase 5 merged). Source of truth for intent: `docs/03-ui-ux/wayta-approved/MENU_PRODUCTS_APPROVED_UX.md` and the Phase 6A / 6B paragraphs of `WAYTA_RESTAURANT_UX_MASTER_PLAN.md`.
 
@@ -8,7 +8,9 @@ Method: three read-only code audits (staff Web workspace; backend Product contra
 
 Tags: **[FE]** frontend-only (no API, schema or dependency change). **[XL]** cross-layer (API contract and/or data), needs explicit review.
 
-## Implementation status (updated 2026-12-09)
+## Implementation status (6A evidence as recorded on 2026-12-09; 6B updated 2026-12-15)
+
+Deployment and pending-decision labels in the 6A history are snapshots at those checkpoints. The handoff records later deployments; D7 is now settled (`ACTIVE`).
 
 | Step | State | Evidence |
 | --- | --- | --- |
@@ -21,7 +23,7 @@ Tags: **[FE]** frontend-only (no API, schema or dependency change). **[XL]** cro
 | **6A-8 Import review and image-flow recovery** | **Merged, not deployed.** PR #131, merge commit `d5b10bf43887144a85d80ec480e8384c363ee8a8` (parents: `d02e3799e0918b58c38707fa8e88a7dde59e69e7` and the approved head `c8ae084fa2115656a150526d368031c37a210f59`). Frontend only: approval recovery settled from the job's own status, `FOOD_IMAGE_CHANGED` localized and a failed edit-mode image assignment that keeps the choice and retries only the image, bounded non-overlapping import polling with back-off, and a usable mobile review footer with 44 px targets. D7 stays pending (the review's default status remains `ACTIVE`). Details in section 4, 6A-8. | PR #131 |
 | **6A-9 Documentation drift** | Merged via #135 (`657ecbca4a8a4b1c590b6a22f7ec1b3993230f7b`). | Smart Image Matching handoff, MENU_SPEC sections 8/9, owner-approved image amendments |
 | **6A-10 Product navigator (was: desktop split editor)** | **Decided 2026-12-09 (DEC-079): D9 revised to Approach B, optional collapsed-by-default Product Navigator, overlay-only; no persistent split, no pinned navigation.** **PR 1** ([#136](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/136), **merged 2026-12-09**, merge commit `31b1b9453934aa99fac4da5505d2feffca7f0b27`: evidence, DEC-079, handoff, three layout fixes — sticky header over the sticky Guest preview, cut-off preview size names, Help launcher over the preview end; no navigator; evidence in `docs/03-ui-ux/wayta-approved/evidence/menu-6a-10-pr1/`). **PR 2** (the navigator and the measured section-jump offset): **Merged [#137](https://github.com/Elmo-Tech/restaurant-qr-platform/pull/137) on 2026-12-09 (`46a8847aa333a6e8801315d0a39643603cc2e180`); reviewed head `1b48d0409e1805b3bf335e77f53af1c01f8b2da8`, 15/15 CI, 575/575 Menu and 71/71 Help browser verified on Node 24. Phase 6A closed. Production not verified**; evidence in `docs/03-ui-ux/wayta-approved/evidence/menu-6a-10-pr2/`. | Section 4 below, [REVIEW.md](../03-ui-ux/wayta-approved/evidence/menu-6a-10-design-review/REVIEW.md) |
-| 6B-0 and later | Paused 2026-12-10; resume contract review only after owner approval. | Section 5 and development handoff |
+| 6B-0 | Resumed 2026-12-15; contract under review. 6B-1 requires explicit approval. | [Decision table and delivery gates](PHASE_6B_PRODUCT_CREATION_CONTRACT.md) |
 
 ## 1. Summary
 
@@ -264,7 +266,9 @@ Backend has no ordering version to merge two writers (that is 6B/D5).
 
 ## 5. Phase 6B — Create → Complete → Review → Activate [XL]
 
-### 5.1 Current contract (**verified** = checked by me in the code; unmarked = from the backend audit with `path:line`, not re-read by me)
+> **Historical proposal, not current instructions.** Sections 5–9 below retain the original alternatives and audit limits. Use the [6B-0 review](PHASE_6B_PRODUCT_CREATION_CONTRACT.md) instead: guided create is INACTIVE, zero prices remain valid, duplicate protection and concurrency are required, D7 stays ACTIVE, D8 is deferred, DEC-079 stands and saves remain sequential. Refetch alone, `expectedUpdatedAt`, a mandatory default size and unconditional API rollback are not the recommended contract.
+
+### 5.1 Original baseline (**verified** = checked by me in the code; unmarked = from the backend audit with `path:line`, not re-read by me)
 - `POST /restaurants/:id/products`: `status` and `availability` are **required** in the DTO (`create-product.dto.ts:68-76`, **verified**), no DB default (audit), either value accepted; `basePrice` may be `"0"` (audit). The web sends `status: 'ACTIVE'` by default (`ProductEditor.tsx:94,539`, **verified**).
 - No readiness validation on create or on a switch to ACTIVE (`products.service.ts:437-498,605-607`, audit). No explicit activate route (**verified**: the product controller's routes are list, create, patch, availability, order, image, translations); `PATCH status` is a plain write and transitions are unrestricted (audit).
 - No `Idempotency-Key` and no version precondition anywhere under `apps/api/src/menu` (**verified** by search); no uniqueness on product or variant, so a retried create duplicates (audit, `schema.prisma`).
@@ -272,7 +276,7 @@ Backend has no ordering version to merge two writers (that is 6B/D5).
 - Guest visibility (audit, `public-menu.service.ts`): only primary + ACTIVE menu, ACTIVE category, ACTIVE product (and ACTIVE sizes / groups / options); SOLD_OUT stays visible; an ACTIVE product with price 0, no image or no secondary translation is **not** hidden. Ordering needs product ACTIVE and AVAILABLE.
 - Image is nullable and not required for activation; there is no rule tying activation to translations (audit).
 
-### 5.2 Decisions required from the owner (one reviewed contract before any 6B code)
+### 5.2 Original decision options (superseded by the 6B-0 review)
 
 | # | Decision | Options | Recommendation |
 | --- | --- | --- | --- |
@@ -287,7 +291,7 @@ Backend has no ordering version to merge two writers (that is 6B/D5).
 | D9 | Split editor shape | **Decided 2026-12-09 (DEC-079):** Approach B — optional, collapsed-by-default Product Navigator, overlay-only (not a persistent split, not pinned). Options weighed: A focused editor / B navigator / C persistent split | Revised from the original recommendation (route-preserving split). Evidence: REVIEW.md. Delivered as two PRs (section 4, 6A-10) |
 | D10 | One-shot atomic create (product + sizes + translations) | Single transaction vs sequential with reconciliation | Sequential with reconciliation; no bundle endpoint |
 
-### 5.3 PR sequence
+### 5.3 Original PR sequence (superseded)
 
 - **6B-0 — Contract review (docs-only):** review and obtain owner decisions on D1–D8 and D10; retain D9 as decided by DEC-079; the readiness check set with stable error codes; request / response shapes; compatibility and rollout order; the test plan. **Gate:** owner sign-off.
 - **6B-1 — API: readiness, activate, default INACTIVE** [XL]
@@ -302,12 +306,14 @@ Backend has no ordering version to merge two writers (that is 6B/D5).
 - **6B-5 — Web: section recovery** [FE]: refetch-before-retry for add-on preset / group, translations, image and sizes after uncertain failures; a "continue where you stopped" path using the persisted product id.
 - **6B-6 — Cross-layer verification and rollout runbook** (no deploy): real-PostgreSQL HTTP e2e of the full create → complete → review → activate path, mixed-version tests, runbook.
 
-### 5.4 Compatibility, rollout, rollback
+### 5.4 Original compatibility, rollout, rollback assumptions (superseded)
 - **Order:** API first (additive: `status` optional, new routes), then web. An old web against the new API keeps working (it sends `status` explicitly); its `PATCH status: ACTIVE` may now receive `409 PRODUCT_NOT_READY` and show a generic error — an accepted, temporary degradation unless the owner prefers a softer D2.
 - **Rollback:** web revert is harmless; products created INACTIVE stay INACTIVE and safe. API rollback is safe for data (no migration in 6B-1). 6B-2 / 6B-3 migrations are forward-only; rolling the API back leaves the added column / table unused.
 - **Not changed:** guest-visibility rules, pricing, promotions, orders, tenant / Branch isolation, permissions.
 
 ## 6. Test strategy and CI wiring
+
+The baseline wiring below has already landed in `.github/workflows/wayta-feature-regression.yml` (Menu units, `menu-products-postgres`, Menu M0). Extend it rather than recreating it. See the 6B-0 review for the additional required tests.
 
 | Layer | Plan |
 | --- | --- |
@@ -321,6 +327,8 @@ Backend has no ordering version to merge two writers (that is 6B/D5).
 
 ## 7. Spec / code conflicts to report (not silently resolved)
 
+**Disposition at 6B-0:** preserve Restaurant-wide scope under AUTH_TENANCY_SPEC §65N; D1 applies to the new guided path, not Import. Items 3 and 4 were reconciled by #135. See the [contract review](PHASE_6B_PRODUCT_CREATION_CONTRACT.md) for evidence, other conflicts and owner gates.
+
 1. **Branch Product Overrides:** `AGENTS.md` §30 and `MENU_SPEC.md` describe them; there is no model or code (`schema.prisma`, `apps/api` — **verified**). Menu availability is restaurant-wide today. The approved UX record forbids inventing branch-specific stock. Needs an owner decision on whether Phase 6 stays restaurant-wide (assumed here).
 2. **Approved "starts INACTIVE" vs code default ACTIVE** — intentional, resolved by 6B.
 3. **`MENU_SPEC.md:210`** says the primary image is not client-writable; the code writes it.
@@ -331,7 +339,7 @@ Backend has no ordering version to merge two writers (that is 6B/D5).
 - **Out of scope for Phase 6:** Branch-level product state; hard delete / archive of Menu, Category or Product; bulk product mutations; draft persistence beyond an INACTIVE product (no `DRAFT` enum); Offers, Promotions, Menu Design, QR sharing (Phase 9); the two release-readiness tasks (Backend Branch-filter correctness, API entitlement enforcement) — separate tasks; the GuestHero lint errors; deployment.
 - **Not read by the audits (no claims made):** `ProductPreview`, `use-addons-preview`, `discount.ts`, `use-translations-editor`; `ModifiersSection` beyond lines 252–430; `VariantsSection` beyond 1–140; `CategoryNavigation` lines 220–560 and 820–1142; `MenuContextBar` 500–756; `menu-import.service.ts` 390–510 and 630–875; the option / preset DTOs and some HTTP status codes; `BranchManagementAccessGuard` usage; what `food-image-taxonomy-http.e2e-spec.ts` covers beyond the assign / archive / delete races. Product-variants guard chains were taken from e2e test titles. Nothing about page overflow or runtime behaviour was measured; no HTTP e2e suite was run.
 
-## 9. Approval requested
+## 9. Original approval request (superseded; 6A closed)
 
 1. Approve (or amend) the Phase 6A PR list and order, starting with **6A-0**.
 2. Decide **D1–D10** (and the section 7 conflicts) so **6B-0** can be written as the single reviewed contract; until then 6B-1 and later are not started.
