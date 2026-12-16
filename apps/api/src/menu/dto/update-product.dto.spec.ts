@@ -10,9 +10,24 @@ async function validateBody(body: Record<string, unknown>) {
 
 describe('UpdateProductDto', () => {
   it('accepts a fully empty body -- every field is genuinely optional', async () => {
-    const { errors } = await validateBody({});
+    const { instance, errors } = await validateBody({});
 
     expect(errors).toHaveLength(0);
+    expect(instance.status).toBeUndefined();
+  });
+
+  it('accepts activation with a trimmed name and a zero price', async () => {
+    const { instance, errors } = await validateBody({
+      status: 'ACTIVE',
+      name: '  Sample  ',
+      basePrice: '0',
+    });
+    expect(errors).toHaveLength(0);
+    expect(instance).toMatchObject({
+      status: 'ACTIVE',
+      name: 'Sample',
+      basePrice: '0',
+    });
   });
 
   it('distinguishes omitted description (unchanged) from explicit null (clear)', async () => {
@@ -48,19 +63,25 @@ describe('UpdateProductDto', () => {
     );
   });
 
-  it('rejects a malformed basePrice when supplied', async () => {
-    const { errors } = await validateBody({ basePrice: '-1.00' });
+  it.each(['-1.00', '1.234', '1000000000000', '', 0])(
+    'rejects an invalid basePrice %p alongside activation',
+    async (basePrice) => {
+      const { errors } = await validateBody({ status: 'ACTIVE', basePrice });
 
-    expect(errors.some((error) => error.property === 'basePrice')).toBe(true);
-  });
+      expect(errors.some((error) => error.property === 'basePrice')).toBe(true);
+    },
+  );
 
-  it('rejects a negative displayOrder when supplied', async () => {
-    const { errors } = await validateBody({ displayOrder: -1 });
+  it.each([-1, 2_147_483_648])(
+    'rejects an out-of-range displayOrder %p',
+    async (displayOrder) => {
+      const { errors } = await validateBody({ displayOrder });
 
-    expect(errors.some((error) => error.property === 'displayOrder')).toBe(
-      true,
-    );
-  });
+      expect(errors.some((error) => error.property === 'displayOrder')).toBe(
+        true,
+      );
+    },
+  );
 
   it.each([
     'categoryId',
@@ -71,7 +92,7 @@ describe('UpdateProductDto', () => {
     'allowCustomerNotes',
     'featured',
   ] as const)(
-    'rejects explicit null for %s (only description may be explicitly cleared)',
+    'rejects explicit null for %s (only description and discount may be explicitly cleared)',
     async (field) => {
       const { errors } = await validateBody({ [field]: null });
 

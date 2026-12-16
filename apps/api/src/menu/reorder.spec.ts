@@ -149,11 +149,16 @@ describe('CategoriesService.reorderCategories', () => {
 
 describe('ProductsService.reorderProducts', () => {
   function build(rows: { id: string; displayOrder: number }[], categoryExists = true) {
-    const tx = buildTx(rows);
-    if (!categoryExists) tx.parentFindFirst.mockResolvedValue(null);
+    const tx = {
+      lock: jest
+        .fn()
+        .mockResolvedValueOnce(categoryExists ? [{ id: CATEGORY_ID }] : [])
+        .mockResolvedValueOnce(rows),
+      childUpdate: jest.fn(),
+    };
     const client = {
-      category: { findFirst: tx.parentFindFirst },
-      product: { findMany: tx.childFindMany, update: tx.childUpdate },
+      $queryRaw: tx.lock,
+      product: { update: tx.childUpdate },
     };
     const prisma = {
       $transaction: jest.fn((cb: (c: typeof client) => unknown) =>
@@ -191,14 +196,14 @@ describe('ProductsService.reorderProducts', () => {
       productIds: [A, B],
     });
 
-    expect(tx.parentFindFirst).toHaveBeenCalledWith({
-      where: { id: CATEGORY_ID, restaurantId: RESTAURANT_ID },
-      select: { id: true },
-    });
-    expect(tx.childFindMany).toHaveBeenCalledWith({
-      where: { categoryId: CATEGORY_ID, restaurantId: RESTAURANT_ID },
-      select: { id: true, displayOrder: true },
-    });
+    for (const position of [1, 2]) {
+      expect(tx.lock).toHaveBeenNthCalledWith(
+        position,
+        expect.anything(),
+        RESTAURANT_ID,
+        CATEGORY_ID,
+      );
+    }
   });
 
   it('refuses a stale list, writing nothing', async () => {

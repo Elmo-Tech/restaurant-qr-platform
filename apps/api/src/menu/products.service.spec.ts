@@ -1,5 +1,12 @@
 import { Prisma } from '../generated/prisma/client';
 import { ProductsService } from './products.service';
+import {
+  lockProduct,
+  lockProductCategories,
+  lockProductLocale,
+} from './product-write-locks';
+
+jest.mock('./product-write-locks');
 
 /** Isolates the one unavoidable `any`-erasure point (`jest.Mock.mock.calls` is untyped) behind a single typed helper. */
 function firstCallArgs(mockFn: jest.Mock): Record<string, unknown> {
@@ -34,11 +41,23 @@ function buildPrismaMock() {
     .fn()
     .mockResolvedValue({ defaultLocale: DEFAULT_LOCALE });
   const productFindMany = jest.fn().mockResolvedValue([]);
-  const categoryFindFirst = jest.fn().mockResolvedValue({ id: 'category-1' });
-  // Mirrors a real `select: PRODUCT_SAFE_SELECT` query -- `updateProduct`'s
-  // ownership check now selects every response field (not just `id`), so a
-  // fully-empty-body no-op can return this row directly without a second
-  // read.
+  const categoryLock = jest
+    .mocked(lockProductCategories)
+    .mockReset()
+    .mockResolvedValue({ id: 'category-1', menuValid: true });
+  const productLock = jest
+    .mocked(lockProduct)
+    .mockReset()
+    .mockResolvedValue({ id: 'product-1' });
+  const localeLock = jest
+    .mocked(lockProductLocale)
+    .mockReset()
+    .mockResolvedValue({
+      defaultLocale: DEFAULT_LOCALE,
+      defaultLocaleActive: true,
+    });
+  const variants = jest.fn().mockResolvedValue([]);
+  // The locked read selects every response field, including for a no-op.
   const productFindFirst = jest.fn().mockResolvedValue({ ...SAFE_PRODUCT_ROW });
   const productCreate = jest.fn();
   const productUpdate = jest.fn();
@@ -46,7 +65,7 @@ function buildPrismaMock() {
   const productTranslationUpdateMany = jest
     .fn()
     .mockResolvedValue({ count: 1 });
-  const productTranslationFindFirstOrThrow = jest.fn();
+  const productTranslationFindFirst = jest.fn();
   const productTranslationFindMany = jest.fn().mockResolvedValue([]);
   const productTranslationFindUnique = jest.fn().mockResolvedValue(null);
   const productTranslationUpsert = jest.fn();
@@ -57,15 +76,18 @@ function buildPrismaMock() {
     .fn()
     .mockResolvedValue({ isActive: true });
 
-  const imageRowLock = jest.fn().mockResolvedValue([
-    { id: 'product-1', primaryImageAssetPath: null },
-  ]);
+  const imageRowLock = jest
+    .fn()
+    .mockResolvedValue([{ id: 'product-1', primaryImageAssetPath: null }]);
 
   const txClient = {
     $queryRaw: imageRowLock,
     restaurant: { findUniqueOrThrow: restaurantFindUniqueOrThrow },
     restaurantLocale: { findUnique: restaurantLocaleFindUnique },
-    category: { findFirst: categoryFindFirst },
+    productVariant: {
+      findMany: variants,
+      count: jest.fn().mockResolvedValue(0),
+    },
     product: {
       findFirst: productFindFirst,
       create: productCreate,
@@ -74,7 +96,7 @@ function buildPrismaMock() {
     productTranslation: {
       create: productTranslationCreate,
       updateMany: productTranslationUpdateMany,
-      findFirstOrThrow: productTranslationFindFirstOrThrow,
+      findFirst: productTranslationFindFirst,
       findMany: productTranslationFindMany,
       findUnique: productTranslationFindUnique,
       upsert: productTranslationUpsert,
@@ -89,7 +111,9 @@ function buildPrismaMock() {
   return {
     prisma: {
       restaurant: { findUniqueOrThrow: restaurantFindUniqueOrThrow },
-      branch: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Africa/Cairo' }) },
+      branch: {
+        findFirst: jest.fn().mockResolvedValue({ timezone: 'Africa/Cairo' }),
+      },
       product: {
         findMany: productFindMany,
         findFirst: productFindFirst,
@@ -101,13 +125,16 @@ function buildPrismaMock() {
     restaurantFindUniqueOrThrow,
     restaurantLocaleFindUnique,
     productFindMany,
-    categoryFindFirst,
+    categoryLock,
+    productLock,
+    localeLock,
+    variants,
     productFindFirst,
     productCreate,
     productUpdate,
     productTranslationCreate,
     productTranslationUpdateMany,
-    productTranslationFindFirstOrThrow,
+    productTranslationFindFirst,
     productTranslationFindMany,
     productTranslationFindUnique,
     productTranslationUpsert,
@@ -213,16 +240,43 @@ describe('ProductsService', () => {
 
       await service.createProduct(baseInput);
 
-      expect(mock.categoryFindFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'category-1', restaurantId: RESTAURANT_ID },
-        }),
+      expect(mock.categoryLock).toHaveBeenCalledWith(
+        expect.anything(),
+        RESTAURANT_ID,
+        'category-1',
       );
+    });
+
+    it('defaults an omitted status to INACTIVE while explicit ACTIVE must be ready', async () => {
+      const mock = buildPrismaMock();
+      mock.localeLock.mockResolvedValue({
+        defaultLocale: DEFAULT_LOCALE,
+        defaultLocaleActive: false,
+      });
+      const service = buildService(mock);
+      await expect(service.createProduct(baseInput)).resolves.toEqual({
+        outcome: 'notReady',
+        checks: [{ code: 'DEFAULT_LOCALE_INACTIVE', passed: false }],
+      });
+      expect(mock.productCreate).not.toHaveBeenCalled();
+      mock.productCreate.mockResolvedValue({
+        ...SAFE_PRODUCT_ROW,
+        status: 'INACTIVE',
+      });
+      mock.productTranslationCreate.mockResolvedValue({
+        locale: DEFAULT_LOCALE,
+        name: baseInput.name,
+        description: null,
+      });
+      await service.createProduct({ ...baseInput, status: undefined });
+      expect(firstCallArgs(mock.productCreate).data).toMatchObject({
+        status: 'INACTIVE',
+      });
     });
 
     it('unknown/foreign categoryId -> categoryNotFound, no Product or translation ever written', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue(null);
+      mock.categoryLock.mockResolvedValue(null);
       const service = buildService(mock);
 
       const result = await service.createProduct(baseInput);
@@ -297,6 +351,61 @@ describe('ProductsService', () => {
   });
 
   describe('updateProduct', () => {
+    const activation = {
+      restaurantId: RESTAURANT_ID,
+      productId: WELL_FORMED_UUID,
+      status: 'ACTIVE' as const,
+    };
+
+    it('uses locked status and real translations, not the pre-read or a proposed missing row', async () => {
+      const mock = buildPrismaMock();
+      mock.productFindFirst
+        .mockResolvedValueOnce(SAFE_PRODUCT_ROW)
+        .mockResolvedValue({ ...SAFE_PRODUCT_ROW, status: 'INACTIVE' });
+      mock.productTranslationFindFirst.mockResolvedValue(null);
+      mock.variants.mockResolvedValue([
+        {
+          status: 'ACTIVE',
+          isDefault: false,
+          price: new Prisma.Decimal(0),
+          translations: [],
+        },
+      ]);
+      await expect(
+        buildService(mock).updateProduct({
+          ...activation,
+          name: 'Replacement',
+        }),
+      ).resolves.toEqual({
+        outcome: 'notReady',
+        checks: [
+          { code: 'PRODUCT_NAME_REQUIRED', passed: false },
+          { code: 'SIZE_NAME_REQUIRED', passed: false },
+          { code: 'SIZE_BASE_PRICE_MISMATCH', passed: false },
+        ],
+      });
+      expect(mock.variants).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            restaurantId: RESTAURANT_ID,
+            productId: SAFE_PRODUCT_ROW.id,
+          },
+        }),
+      );
+      expect(mock.productUpdate).not.toHaveBeenCalled();
+      expect(mock.productTranslationUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses a changed Category lock set without editing or validating stale ancestry', async () => {
+      const mock = buildPrismaMock();
+      mock.productFindFirst.mockResolvedValueOnce({ categoryId: 'previous' });
+      await expect(
+        buildService(mock).updateProduct(activation),
+      ).resolves.toEqual({ outcome: 'writeRetry' });
+      expect(mock.productUpdate).not.toHaveBeenCalled();
+      expect(mock.variants).not.toHaveBeenCalled();
+    });
+
     it('a malformed productId -> productNotFound with zero database queries', async () => {
       const mock = buildPrismaMock();
       const service = buildService(mock);
@@ -314,7 +423,7 @@ describe('ProductsService', () => {
     it('resolves the Product by id AND restaurantId together, never id alone', async () => {
       const mock = buildPrismaMock();
       mock.productUpdate.mockResolvedValue(SAFE_PRODUCT_ROW);
-      mock.productTranslationFindFirstOrThrow.mockResolvedValue({
+      mock.productTranslationFindFirst.mockResolvedValue({
         locale: DEFAULT_LOCALE,
         name: 'برجر',
         description: null,
@@ -349,7 +458,7 @@ describe('ProductsService', () => {
 
     it('a category move resolves the target Category by id AND restaurantId; unknown/foreign -> categoryNotFound', async () => {
       const mock = buildPrismaMock();
-      mock.categoryFindFirst.mockResolvedValue(null);
+      mock.categoryLock.mockResolvedValue(null);
       const service = buildService(mock);
 
       const result = await service.updateProduct({
@@ -359,10 +468,11 @@ describe('ProductsService', () => {
       });
 
       expect(result).toEqual({ outcome: 'categoryNotFound' });
-      expect(mock.categoryFindFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'foreign-category', restaurantId: RESTAURANT_ID },
-        }),
+      expect(mock.categoryLock).toHaveBeenCalledWith(
+        expect.anything(),
+        RESTAURANT_ID,
+        'category-1',
+        'foreign-category',
       );
       expect(mock.productUpdate).not.toHaveBeenCalled();
     });
@@ -370,7 +480,7 @@ describe('ProductsService', () => {
     it('only supplied fields are included in the Product update data', async () => {
       const mock = buildPrismaMock();
       mock.productUpdate.mockResolvedValue(SAFE_PRODUCT_ROW);
-      mock.productTranslationFindFirstOrThrow.mockResolvedValue({
+      mock.productTranslationFindFirst.mockResolvedValue({
         locale: DEFAULT_LOCALE,
         name: 'برجر',
         description: null,
@@ -391,7 +501,7 @@ describe('ProductsService', () => {
     it('supplying name/description updates the default-locale translation via updateMany, then re-reads it for the response', async () => {
       const mock = buildPrismaMock();
       mock.productUpdate.mockResolvedValue(SAFE_PRODUCT_ROW);
-      mock.productTranslationFindFirstOrThrow.mockResolvedValue({
+      mock.productTranslationFindFirst.mockResolvedValue({
         locale: DEFAULT_LOCALE,
         name: 'New Name',
         description: null,
@@ -422,7 +532,7 @@ describe('ProductsService', () => {
 
     it('omitting every field is a true no-op -- zero writes, current row returned unchanged (corrected: no longer an empty-data update call)', async () => {
       const mock = buildPrismaMock();
-      mock.productTranslationFindFirstOrThrow.mockResolvedValue({
+      mock.productTranslationFindFirst.mockResolvedValue({
         locale: DEFAULT_LOCALE,
         name: 'برجر',
         description: null,
@@ -576,10 +686,12 @@ describe('ProductsService', () => {
 
     it('persists the new path via Product.update and reports the previous path for cleanup', async () => {
       const mock = buildPrismaMock();
-      mock.imageRowLock.mockResolvedValue([{
-        id: 'product-1',
-        primaryImageAssetPath: '/media/old-file.jpg',
-      }]);
+      mock.imageRowLock.mockResolvedValue([
+        {
+          id: 'product-1',
+          primaryImageAssetPath: '/media/old-file.jpg',
+        },
+      ]);
       mock.productUpdate.mockResolvedValue({
         id: 'product-1',
         primaryImageAssetPath: '/media/new-file.jpg',
@@ -606,10 +718,12 @@ describe('ProductsService', () => {
 
     it('reports null as the previous path when the Product had no image yet', async () => {
       const mock = buildPrismaMock();
-      mock.imageRowLock.mockResolvedValue([{
-        id: 'product-1',
-        primaryImageAssetPath: null,
-      }]);
+      mock.imageRowLock.mockResolvedValue([
+        {
+          id: 'product-1',
+          primaryImageAssetPath: null,
+        },
+      ]);
       mock.productUpdate.mockResolvedValue({
         id: 'product-1',
         primaryImageAssetPath: '/media/new-file.jpg',
@@ -657,10 +771,12 @@ describe('ProductsService', () => {
 
     it('clears primaryImageAssetPath to null and reports the previous path', async () => {
       const mock = buildPrismaMock();
-      mock.imageRowLock.mockResolvedValue([{
-        id: 'product-1',
-        primaryImageAssetPath: '/media/old-file.jpg',
-      }]);
+      mock.imageRowLock.mockResolvedValue([
+        {
+          id: 'product-1',
+          primaryImageAssetPath: '/media/old-file.jpg',
+        },
+      ]);
       const service = buildService(mock);
 
       const result = await service.clearProductImage({
@@ -680,10 +796,12 @@ describe('ProductsService', () => {
 
     it('is idempotent: no write when the image is already null', async () => {
       const mock = buildPrismaMock();
-      mock.imageRowLock.mockResolvedValue([{
-        id: 'product-1',
-        primaryImageAssetPath: null,
-      }]);
+      mock.imageRowLock.mockResolvedValue([
+        {
+          id: 'product-1',
+          primaryImageAssetPath: null,
+        },
+      ]);
       const service = buildService(mock);
 
       const result = await service.clearProductImage({
@@ -810,7 +928,7 @@ describe('ProductsService', () => {
 
     it('unknown/foreign productId -> productNotFound, zero writes', async () => {
       const mock = buildPrismaMock();
-      mock.productFindFirst.mockResolvedValue(null);
+      mock.productLock.mockResolvedValue(null);
       const service = buildService(mock);
 
       const result = await service.putProductTranslation(BASE_INPUT);
@@ -877,7 +995,8 @@ describe('ProductsService', () => {
 
     it('the default locale can be written (writing the default locale is allowed by policy)', async () => {
       const mock = buildPrismaMock();
-      mock.restaurantFindUniqueOrThrow.mockResolvedValue({
+      mock.localeLock.mockResolvedValue({
+        defaultLocaleActive: true,
         defaultLocale: 'en',
       });
       mock.productTranslationFindUnique.mockResolvedValue(null);
@@ -915,10 +1034,10 @@ describe('ProductsService', () => {
 
       await service.putProductTranslation(BASE_INPUT);
 
-      expect(mock.productFindFirst).toHaveBeenCalledWith({
-        where: { id: WELL_FORMED_UUID, restaurantId: RESTAURANT_ID },
-        select: { id: true },
-      });
+      expect(mock.productLock).toHaveBeenCalledWith(
+        expect.anything(),
+        BASE_INPUT,
+      );
       expect(mock.restaurantLocaleFindUnique).toHaveBeenCalledWith({
         where: {
           restaurantId_locale: { restaurantId: RESTAURANT_ID, locale: 'ar' },
@@ -950,7 +1069,7 @@ describe('ProductsService', () => {
 
     it('unknown/foreign productId -> productNotFound', async () => {
       const mock = buildPrismaMock();
-      mock.productFindFirst.mockResolvedValue(null);
+      mock.productLock.mockResolvedValue(null);
       const service = buildService(mock);
 
       const result = await service.deleteProductTranslation(BASE_INPUT);
@@ -961,7 +1080,8 @@ describe('ProductsService', () => {
 
     it('the default locale can never be deleted -> defaultTranslationRequired, regardless of row existence, zero writes', async () => {
       const mock = buildPrismaMock();
-      mock.restaurantFindUniqueOrThrow.mockResolvedValue({
+      mock.localeLock.mockResolvedValue({
+        defaultLocaleActive: true,
         defaultLocale: 'ar',
       });
       const service = buildService(mock);
@@ -975,7 +1095,8 @@ describe('ProductsService', () => {
 
     it('an inactive secondary locale -> localeNotActive, zero writes', async () => {
       const mock = buildPrismaMock();
-      mock.restaurantFindUniqueOrThrow.mockResolvedValue({
+      mock.localeLock.mockResolvedValue({
+        defaultLocaleActive: true,
         defaultLocale: 'en',
       });
       mock.restaurantLocaleFindUnique.mockResolvedValue({ isActive: false });
@@ -989,7 +1110,8 @@ describe('ProductsService', () => {
 
     it('an active secondary locale with an existing row -> deletes it and touches Product.updatedAt', async () => {
       const mock = buildPrismaMock();
-      mock.restaurantFindUniqueOrThrow.mockResolvedValue({
+      mock.localeLock.mockResolvedValue({
+        defaultLocaleActive: true,
         defaultLocale: 'en',
       });
       mock.productTranslationDeleteMany.mockResolvedValue({ count: 1 });
@@ -1009,7 +1131,8 @@ describe('ProductsService', () => {
 
     it('an active secondary locale with NO existing row -> safe 204 no-op, never creates anything, no timestamp touch', async () => {
       const mock = buildPrismaMock();
-      mock.restaurantFindUniqueOrThrow.mockResolvedValue({
+      mock.localeLock.mockResolvedValue({
+        defaultLocaleActive: true,
         defaultLocale: 'en',
       });
       mock.productTranslationDeleteMany.mockResolvedValue({ count: 0 });
@@ -1028,10 +1151,10 @@ describe('ProductsService', () => {
 
       await service.deleteProductTranslation(BASE_INPUT);
 
-      expect(mock.productFindFirst).toHaveBeenCalledWith({
-        where: { id: WELL_FORMED_UUID, restaurantId: RESTAURANT_ID },
-        select: { id: true },
-      });
+      expect(mock.productLock).toHaveBeenCalledWith(
+        expect.anything(),
+        BASE_INPUT,
+      );
     });
   });
 });

@@ -7,6 +7,12 @@ import type {
   ProductStatus,
 } from '../generated/prisma/client';
 import { createProductPublicId } from './product-public-id';
+import { activationFailure, type ProductNotReady } from './product-readiness';
+import {
+  lockProduct,
+  lockProductCategories,
+  lockProductLocale,
+} from './product-write-locks';
 import {
   dateOnlyString,
   dateOnlyToDate,
@@ -207,7 +213,9 @@ function discountColumns(discount: ProductDiscountInput | null): {
     discountType: discount.type,
     discountValue: new Prisma.Decimal(discount.value),
     discountEnabled: discount.enabled,
-    discountStartsOn: discount.startsOn ? dateOnlyToDate(discount.startsOn) : null,
+    discountStartsOn: discount.startsOn
+      ? dateOnlyToDate(discount.startsOn)
+      : null,
     discountEndsOn: discount.endsOn ? dateOnlyToDate(discount.endsOn) : null,
   };
 }
@@ -250,7 +258,7 @@ export interface CreateProductInput {
   categoryId: string;
   name: string;
   description: string | null;
-  status: ProductStatus;
+  status?: ProductStatus;
   availability: ProductAvailability;
   basePrice: string;
   displayOrder: number;
@@ -262,6 +270,7 @@ export interface CreateProductInput {
 
 export type CreateProductResult =
   | { outcome: 'created'; data: ProductWithTranslation }
+  | ProductNotReady
   | { outcome: 'categoryNotFound' }
   | { outcome: 'invalidDiscount'; code: ProductDiscountErrorCode };
 
@@ -288,6 +297,8 @@ export interface UpdateProductInput {
 
 export type UpdateProductResult =
   | { outcome: 'updated'; data: ProductWithTranslation }
+  | ProductNotReady
+  | { outcome: 'writeRetry' }
   | { outcome: 'productNotFound' }
   | { outcome: 'categoryNotFound' }
   | { outcome: 'invalidDiscount'; code: ProductDiscountErrorCode }
@@ -435,13 +446,11 @@ export class ProductsService {
   }
 
   async createProduct(input: CreateProductInput): Promise<CreateProductResult> {
-    const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
-      where: { id: input.restaurantId },
-      select: { defaultLocale: true },
-    });
+    const status = input.status === undefined ? 'INACTIVE' : input.status;
+    const basePrice = new Prisma.Decimal(input.basePrice);
     const discount = input.discount ?? null;
     if (discount !== null) {
-      const code = validateDiscount(discount, new Prisma.Decimal(input.basePrice));
+      const code = validateDiscount(discount, basePrice);
       if (code !== null) {
         return { outcome: 'invalidDiscount', code };
       }
@@ -449,16 +458,24 @@ export class ProductsService {
     const today = await this.referenceToday(input.restaurantId);
 
     return this.prisma.$transaction(async (tx) => {
-      // Category identity + Tenant check together, before any write: an
-      // unknown or foreign-Restaurant Category collapses to the identical
-      // categoryNotFound outcome -- never a distinguishable cross-Tenant
-      // existence leak.
-      const category = await tx.category.findFirst({
-        where: { id: input.categoryId, restaurantId: input.restaurantId },
-        select: { id: true },
-      });
+      const restaurant = await lockProductLocale(tx, input.restaurantId);
+      const category = await lockProductCategories(
+        tx,
+        input.restaurantId,
+        input.categoryId,
+      );
       if (!category) {
         return { outcome: 'categoryNotFound' };
+      }
+      if (status === 'ACTIVE') {
+        const failure = activationFailure({
+          defaultLocaleActive: restaurant.defaultLocaleActive,
+          categoryValid: category.menuValid,
+          name: input.name,
+          basePrice,
+          variants: [],
+        });
+        if (failure) return failure;
       }
 
       const product = await tx.product.create({
@@ -466,11 +483,10 @@ export class ProductsService {
           restaurantId: input.restaurantId,
           categoryId: category.id,
           publicId: createProductPublicId(),
-          status: input.status,
+          status,
           availability: input.availability,
-          basePrice: new Prisma.Decimal(input.basePrice),
-          // Image upload/storage infrastructure is intentionally deferred
-          // (DATABASE_SPEC.md #62A) -- always persisted as null.
+          basePrice,
+          // Images are assigned separately, never through this DTO.
           primaryImageAssetPath: null,
           displayOrder: input.displayOrder,
           allowCustomerNotes: input.allowCustomerNotes,
@@ -506,44 +522,54 @@ export class ProductsService {
       return { outcome: 'productNotFound' };
     }
 
-    const restaurant = await this.prisma.restaurant.findUniqueOrThrow({
-      where: { id: input.restaurantId },
-      select: { defaultLocale: true },
-    });
     const today = await this.referenceToday(input.restaurantId);
 
     return this.prisma.$transaction(async (tx) => {
-      // Product identity + Tenant check together, in one query -- never
-      // `findUnique({ id })` followed by a separate ownership comparison, so
-      // a foreign-Restaurant Product can never even be loaded before being
-      // hidden. Selects every field the response needs so the no-op branch
-      // below (neither parent nor translation fields supplied) never needs
-      // a second read.
+      const restaurant = await lockProductLocale(tx, input.restaurantId);
+      const where = { id: input.productId, restaurantId: input.restaurantId };
+      // Discover the lock set only. A concurrent move must not cause us to
+      // validate a stale Category or acquire an earlier lock out of order.
+      const before = await tx.product.findFirst({
+        where,
+        select: { categoryId: true },
+      });
+      if (!before) return { outcome: 'productNotFound' };
+      const category = await lockProductCategories(
+        tx,
+        input.restaurantId,
+        before.categoryId,
+        input.categoryId,
+      );
+      if (!(await lockProduct(tx, input)))
+        return { outcome: 'productNotFound' };
       const existing = await tx.product.findFirst({
-        where: { id: input.productId, restaurantId: input.restaurantId },
+        where,
         select: PRODUCT_SAFE_SELECT,
       });
       if (!existing) {
         return { outcome: 'productNotFound' };
       }
-
-      if (input.categoryId !== undefined) {
-        const category = await tx.category.findFirst({
-          where: { id: input.categoryId, restaurantId: input.restaurantId },
-          select: { id: true },
-        });
-        if (!category) {
-          return { outcome: 'categoryNotFound' };
-        }
+      if (existing.categoryId !== before.categoryId)
+        return { outcome: 'writeRetry' };
+      if (input.categoryId !== undefined && !category) {
+        return { outcome: 'categoryNotFound' };
       }
 
       // Product Variants (DEC-041): while the Product has active sizes its price
       // is the cheapest size's price and is maintained from the sizes, never typed.
+      const variantScope = {
+        productId: existing.id,
+        restaurantId: input.restaurantId,
+      };
+      const nextPrice =
+        input.basePrice === undefined
+          ? existing.basePrice
+          : new Prisma.Decimal(input.basePrice);
       if (
         input.basePrice !== undefined &&
-        !new Prisma.Decimal(input.basePrice).equals(existing.basePrice) &&
+        !nextPrice.equals(existing.basePrice) &&
         (await tx.productVariant.count({
-          where: { productId: existing.id, status: 'ACTIVE' },
+          where: { ...variantScope, status: 'ACTIVE' },
         })) > 0
       ) {
         return { outcome: 'priceManagedBySizes' };
@@ -554,10 +580,6 @@ export class ProductsService {
       // above it, and a discount can never be written invalid.
       let discountData: ReturnType<typeof discountColumns> | null = null;
       if (input.discount !== undefined || input.basePrice !== undefined) {
-        const nextPrice =
-          input.basePrice !== undefined
-            ? new Prisma.Decimal(input.basePrice)
-            : existing.basePrice;
         let nextDiscount: ProductDiscountInput | null;
         if (input.discount !== undefined) {
           nextDiscount = input.discount;
@@ -586,6 +608,39 @@ export class ProductsService {
         }
       }
 
+      const translationWhere = {
+        productId: existing.id,
+        locale: restaurant.defaultLocale,
+      };
+      if (existing.status === 'INACTIVE' && input.status === 'ACTIVE') {
+        const current = await tx.productTranslation.findFirst({
+          where: translationWhere,
+          select: { name: true },
+        });
+        const variants = await tx.productVariant.findMany({
+          where: variantScope,
+          select: {
+            status: true,
+            price: true,
+            isDefault: true,
+            translations: {
+              where: { locale: restaurant.defaultLocale },
+              select: { name: true },
+            },
+          },
+        });
+        // PATCH updates but does not insert a translation. A missing row
+        // requires the scoped translation PUT, even if PATCH includes a name.
+        const failure = activationFailure({
+          defaultLocaleActive: restaurant.defaultLocaleActive,
+          categoryValid: category?.menuValid ?? false,
+          name: current ? (input.name ?? current.name) : undefined,
+          basePrice: nextPrice,
+          variants,
+        });
+        if (failure) return failure;
+      }
+
       // Explicit field-by-field `data` object, never a spread of `input` --
       // matches `updateBranch`'s established convention so no future field
       // ever silently becomes persistence authority (`availability`,
@@ -606,7 +661,7 @@ export class ProductsService {
         productData.status = input.status;
       }
       if (input.basePrice !== undefined) {
-        productData.basePrice = new Prisma.Decimal(input.basePrice);
+        productData.basePrice = nextPrice;
       }
       if (input.displayOrder !== undefined) {
         productData.displayOrder = input.displayOrder;
@@ -656,10 +711,7 @@ export class ProductsService {
 
       if (hasTranslationChanges) {
         await tx.productTranslation.updateMany({
-          where: {
-            productId: existing.id,
-            locale: restaurant.defaultLocale,
-          },
+          where: translationWhere,
           data: translationData,
         });
       }
@@ -667,14 +719,22 @@ export class ProductsService {
       // Always re-read the current default-locale translation for the
       // response, whether or not it was just modified -- Update returns the
       // complete current safe Product shape (settled contract #18).
-      const translation = await tx.productTranslation.findFirstOrThrow({
-        where: { productId: existing.id, locale: restaurant.defaultLocale },
+      const translation = await tx.productTranslation.findFirst({
+        where: translationWhere,
         select: { locale: true, name: true, description: true },
       });
 
       return {
         outcome: 'updated',
-        data: toProductWithTranslation(updatedProduct, translation, today),
+        data: toProductWithTranslation(
+          updatedProduct,
+          translation ?? {
+            locale: restaurant.defaultLocale,
+            name: '',
+            description: null,
+          },
+          today,
+        ),
       };
     });
   }
@@ -863,10 +923,8 @@ export class ProductsService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      const product = await tx.product.findFirst({
-        where: { id: input.productId, restaurantId: input.restaurantId },
-        select: { id: true },
-      });
+      await lockProductLocale(tx, input.restaurantId, input.locale);
+      const product = await lockProduct(tx, input);
       if (!product) {
         return { outcome: 'productNotFound' };
       }
@@ -944,18 +1002,16 @@ export class ProductsService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      const product = await tx.product.findFirst({
-        where: { id: input.productId, restaurantId: input.restaurantId },
-        select: { id: true },
-      });
+      const restaurant = await lockProductLocale(
+        tx,
+        input.restaurantId,
+        input.locale,
+      );
+      const product = await lockProduct(tx, input);
       if (!product) {
         return { outcome: 'productNotFound' };
       }
 
-      const restaurant = await tx.restaurant.findUniqueOrThrow({
-        where: { id: input.restaurantId },
-        select: { defaultLocale: true },
-      });
       if (input.locale === restaurant.defaultLocale) {
         return { outcome: 'defaultTranslationRequired' };
       }
@@ -993,18 +1049,20 @@ export class ProductsService {
     input: ReorderProductsInput,
   ): Promise<ReorderProductsResult> {
     return this.prisma.$transaction(async (tx) => {
-      const category = await tx.category.findFirst({
-        where: { id: input.categoryId, restaurantId: input.restaurantId },
-        select: { id: true },
-      });
+      // Exclude creates and moves while checking the exact set and writing order.
+      const [category] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM public.categories WHERE restaurant_id = ${input.restaurantId}::uuid
+        AND id = ${input.categoryId}::uuid FOR UPDATE`;
       if (!category) {
         return { outcome: 'categoryNotFound' } as const;
       }
 
-      const current = await tx.product.findMany({
-        where: { categoryId: input.categoryId, restaurantId: input.restaurantId },
-        select: { id: true, displayOrder: true },
-      });
+      const current = await tx.$queryRaw<
+        { id: string; displayOrder: number }[]
+      >`
+        SELECT id, display_order AS "displayOrder" FROM public.products
+        WHERE restaurant_id = ${input.restaurantId}::uuid AND category_id = ${category.id}::uuid
+        ORDER BY id FOR UPDATE`;
       const currentIds = new Set(current.map((row) => row.id));
       const sameSet =
         input.productIds.length === currentIds.size &&
@@ -1013,7 +1071,9 @@ export class ProductsService {
         return { outcome: 'orderMismatch' } as const;
       }
 
-      const orderById = new Map(current.map((row) => [row.id, row.displayOrder]));
+      const orderById = new Map(
+        current.map((row) => [row.id, row.displayOrder]),
+      );
       for (const [position, id] of input.productIds.entries()) {
         if (orderById.get(id) === position) continue;
         await tx.product.update({
@@ -1027,5 +1087,4 @@ export class ProductsService {
       } as const;
     });
   }
-
 }

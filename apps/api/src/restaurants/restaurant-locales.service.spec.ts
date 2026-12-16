@@ -12,7 +12,7 @@ function buildPrismaMock() {
   const restaurantLocaleUpdateMany = jest.fn().mockResolvedValue({ count: 0 });
 
   const txClient = {
-    restaurant: { findUniqueOrThrow: restaurantFindUniqueOrThrow },
+    $queryRaw: jest.fn().mockResolvedValue([{ defaultLocale: DEFAULT_LOCALE }]),
     restaurantLocale: {
       upsert: restaurantLocaleUpsert,
       updateMany: restaurantLocaleUpdateMany,
@@ -32,6 +32,7 @@ function buildPrismaMock() {
       $transaction,
     },
     restaurantFindUniqueOrThrow,
+    lockRestaurant: txClient.$queryRaw,
     restaurantLocaleFindMany,
     restaurantLocaleUpsert,
     restaurantLocaleUpdateMany,
@@ -270,9 +271,6 @@ describe('RestaurantLocalesService.setLocaleState -- disable', () => {
 
   it('disabling the current default locale returns defaultLocaleRequired and never writes', async () => {
     const mock = buildPrismaMock();
-    mock.restaurantFindUniqueOrThrow.mockResolvedValue({
-      defaultLocale: 'en',
-    });
     const service = buildService(mock);
 
     const result = await service.setLocaleState({
@@ -288,9 +286,6 @@ describe('RestaurantLocalesService.setLocaleState -- disable', () => {
 
   it('enabling the current default locale is allowed (already active, idempotent)', async () => {
     const mock = buildPrismaMock();
-    mock.restaurantFindUniqueOrThrow.mockResolvedValue({
-      defaultLocale: 'en',
-    });
     const service = buildService(mock);
 
     const result = await service.setLocaleState({
@@ -314,10 +309,10 @@ describe('RestaurantLocalesService.setLocaleState -- Tenant isolation', () => {
       isActive: true,
     });
 
-    expect(mock.restaurantFindUniqueOrThrow).toHaveBeenCalledWith({
-      where: { id: RESTAURANT_ID },
-      select: { defaultLocale: true },
-    });
+    expect(mock.lockRestaurant).toHaveBeenCalledWith(
+      expect.any(Array),
+      RESTAURANT_ID,
+    );
   });
 
   it('the disable updateMany is scoped by restaurantId, never affecting another Restaurant', async () => {
@@ -380,6 +375,9 @@ describe('RestaurantLocalesService default locale (DEC-037)', () => {
     const missing = { ...NONE_MISSING, ...options.missing };
     const count = (value: number) => jest.fn().mockResolvedValue(value);
     const client = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValue([{ defaultLocale: options.defaultLocale ?? 'en' }]),
       restaurant: {
         findUniqueOrThrow: jest
           .fn()
@@ -446,6 +444,10 @@ describe('RestaurantLocalesService default locale (DEC-037)', () => {
 
     await service.setDefaultLocale({ restaurantId: RESTAURANT_ID }, 'ar');
 
+    expect(client.$queryRaw).toHaveBeenCalledWith(
+      expect.any(Array),
+      RESTAURANT_ID,
+    );
     expect(client.product.count).toHaveBeenCalledWith({
       where: {
         restaurantId: RESTAURANT_ID,
@@ -506,6 +508,7 @@ describe('RestaurantLocalesService default locale (DEC-037)', () => {
       outcome: 'ok',
       data: { locale: 'ar', ready: false, totalMissing: 1 },
     });
+    expect(client.$queryRaw).not.toHaveBeenCalled();
     expect(client.restaurant.update).not.toHaveBeenCalled();
   });
 

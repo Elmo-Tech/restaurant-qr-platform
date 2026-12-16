@@ -65,11 +65,41 @@ describe('CreateProductDto', () => {
     expect(errors.some((error) => error.property === 'name')).toBe(true);
   });
 
-  it('rejects a status outside ACTIVE/INACTIVE', async () => {
-    const { errors } = await validateBody({ ...VALID_BODY, status: 'HIDDEN' });
+  it('leaves omitted status for the service without defaulting availability', async () => {
+    const body: Record<string, unknown> = { ...VALID_BODY };
+    delete body.status;
+    const { instance, errors } = await validateBody(body);
+    expect(errors).toHaveLength(0);
+    expect(instance.status).toBeUndefined();
 
-    expect(errors.some((error) => error.property === 'status')).toBe(true);
+    delete body.availability;
+    const missing = await validateBody(body);
+    expect(missing.errors.map((error) => error.property)).toEqual([
+      'availability',
+    ]);
   });
+
+  it.each(['ACTIVE', 'INACTIVE'])(
+    'accepts explicit %s with SOLD_OUT and zero',
+    async (status) => {
+      const { instance, errors } = await validateBody({
+        ...VALID_BODY,
+        status,
+        availability: 'SOLD_OUT',
+        basePrice: '0.00',
+      });
+      expect(errors).toHaveLength(0);
+      expect(instance.status).toBe(status);
+    },
+  );
+
+  it.each([null, '', 'HIDDEN', false])(
+    'rejects invalid status %p',
+    async (status) => {
+      const { errors } = await validateBody({ ...VALID_BODY, status });
+      expect(errors.map((error) => error.property)).toEqual(['status']);
+    },
+  );
 
   it('rejects an availability outside AVAILABLE/SOLD_OUT', async () => {
     const { errors } = await validateBody({
@@ -82,7 +112,7 @@ describe('CreateProductDto', () => {
     );
   });
 
-  it.each(['-1.00', '10.505', '1e5', 'abc', '', 10])(
+  it.each(['-1.00', '10.505', '1000000000000', '1e5', 'abc', '', 10])(
     'rejects a malformed basePrice: %s',
     async (basePrice) => {
       const { errors } = await validateBody({ ...VALID_BODY, basePrice });
@@ -91,29 +121,26 @@ describe('CreateProductDto', () => {
     },
   );
 
-  it('accepts a well-formed basePrice', async () => {
-    const { errors } = await validateBody({ ...VALID_BODY, basePrice: '0' });
+  it.each(['0', '999999999999.99'])(
+    'accepts basePrice %s at the displayOrder limit',
+    async (basePrice) => {
+      const { errors } = await validateBody({
+        ...VALID_BODY,
+        basePrice,
+        displayOrder: 2_147_483_647,
+      });
 
-    expect(errors).toHaveLength(0);
-  });
+      expect(errors).toHaveLength(0);
+    },
+  );
 
-  it('rejects a negative or non-integer displayOrder', async () => {
-    const { errors: negativeErrors } = await validateBody({
-      ...VALID_BODY,
-      displayOrder: -1,
-    });
-    expect(
-      negativeErrors.some((error) => error.property === 'displayOrder'),
-    ).toBe(true);
-
-    const { errors: fractionalErrors } = await validateBody({
-      ...VALID_BODY,
-      displayOrder: 0.5,
-    });
-    expect(
-      fractionalErrors.some((error) => error.property === 'displayOrder'),
-    ).toBe(true);
-  });
+  it.each([-1, 0.5, 2_147_483_648])(
+    'rejects invalid displayOrder %p',
+    async (displayOrder) => {
+      const { errors } = await validateBody({ ...VALID_BODY, displayOrder });
+      expect(errors.map((error) => error.property)).toEqual(['displayOrder']);
+    },
+  );
 
   it('rejects a non-boolean allowCustomerNotes/featured', async () => {
     const { errors } = await validateBody({

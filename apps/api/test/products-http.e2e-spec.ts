@@ -94,6 +94,7 @@ describeSandbox('Products (e2e)', () => {
         where: { menu: { restaurantId } },
       });
       await prisma.menu.deleteMany({ where: { restaurantId } });
+      await prisma.restaurantLocale.deleteMany({ where: { restaurantId } });
       await prisma.restaurantMembershipBranch.deleteMany({
         where: { membership: { restaurantId } },
       });
@@ -136,6 +137,7 @@ describeSandbox('Products (e2e)', () => {
         name: 'Cairo Bites',
         status: 'ACTIVE',
         defaultLocale,
+        locales: { create: { locale: defaultLocale, isActive: true } },
         currencyCode: 'EGP',
       },
     });
@@ -167,7 +169,13 @@ describeSandbox('Products (e2e)', () => {
         restaurantId: params.restaurantId,
         userId: params.userId,
         role: params.role ?? 'OWNER',
-        roleId: (await ensureStarterRole(prisma, params.restaurantId, params.role ?? 'OWNER')).id,
+        roleId: (
+          await ensureStarterRole(
+            prisma,
+            params.restaurantId,
+            params.role ?? 'OWNER',
+          )
+        ).id,
         status: 'ACTIVE',
         allBranches: params.allBranches ?? true,
       },
@@ -573,7 +581,7 @@ describeSandbox('Products (e2e)', () => {
         restaurantId: foreignRestaurant.id,
         cookiePair: foreignCookie,
         origin: APPROVED_ORIGIN,
-        body: validBody(foreignCategory.id),
+        body: { ...validBody(foreignCategory.id), status: 'INACTIVE' },
       }).expect(201);
       const foreignProductId = (foreignProduct.body as { data: { id: string } })
         .data.id;
@@ -583,7 +591,7 @@ describeSandbox('Products (e2e)', () => {
         productId: foreignProductId,
         cookiePair,
         origin: APPROVED_ORIGIN,
-        body: { featured: true },
+        body: { featured: true, status: 'ACTIVE' },
       }).expect(404);
 
       expect(response.body).toEqual(PRODUCT_NOT_FOUND_BODY);
@@ -596,7 +604,7 @@ describeSandbox('Products (e2e)', () => {
         restaurantId: restaurant.id,
         cookiePair,
         origin: APPROVED_ORIGIN,
-        body: validBody(category.id),
+        body: { ...validBody(category.id), status: 'INACTIVE' },
       }).expect(201);
       const productId = (created.body as { data: { id: string } }).data.id;
       const foreignRestaurant = await createRestaurant();
@@ -611,7 +619,7 @@ describeSandbox('Products (e2e)', () => {
         productId,
         cookiePair,
         origin: APPROVED_ORIGIN,
-        body: { categoryId: foreignCategory.id },
+        body: { categoryId: foreignCategory.id, status: 'ACTIVE' },
       }).expect(404);
 
       expect(response.body).toEqual(CATEGORY_NOT_FOUND_BODY);
@@ -619,6 +627,7 @@ describeSandbox('Products (e2e)', () => {
         where: { id: productId },
       });
       expect(persisted.categoryId).toBe(category.id);
+      expect(persisted.status).toBe('INACTIVE');
     });
 
     it("List never returns another Restaurant's Products", async () => {
@@ -750,7 +759,7 @@ describeSandbox('Products (e2e)', () => {
   });
 
   describe('MONEY', () => {
-    it.each(['0', '0.00', '10', '10.5', '10.50', '250.00'])(
+    it.each(['0', '0.00', '10', '10.5', '10.50', '250.00', '999999999999.99'])(
       'accepts valid decimal string %s',
       async (basePrice) => {
         const { restaurant, category, cookiePair } =
@@ -815,6 +824,261 @@ describeSandbox('Products (e2e)', () => {
       expect((response.body as { error: { code: string } }).error.code).toBe(
         'VALIDATION_ERROR',
       );
+    });
+  });
+
+  describe('Guarded activation', () => {
+    const notReady = (...codes: string[]) => ({
+      error: {
+        code: 'PRODUCT_NOT_READY',
+        message: 'Review the product before activation.',
+        details: { checks: codes.map((code) => ({ code, passed: false })) },
+      },
+    });
+
+    async function setupProduct(status: 'ACTIVE' | 'INACTIVE' = 'INACTIVE') {
+      const { restaurant, category, menu, cookiePair } =
+        await setupAuthorizedContext();
+      const staff = {
+        restaurantId: restaurant.id,
+        cookiePair,
+        origin: APPROVED_ORIGIN,
+      };
+      const created = await postCreateProduct({
+        ...staff,
+        body: { ...validBody(category.id), status, availability: 'SOLD_OUT' },
+      }).expect(201);
+      const productId = (created.body as { data: { id: string } }).data.id;
+      const patch = (body: Record<string, unknown>) =>
+        patchUpdateProduct({ ...staff, productId, body });
+      return { staff, category, menu, productId, patch };
+    }
+
+    it('defaults only omitted status to INACTIVE; null and unknown status are not omission', async () => {
+      const { restaurant, category, cookiePair } =
+        await setupAuthorizedContext();
+      const staff = {
+        restaurantId: restaurant.id,
+        cookiePair,
+        origin: APPROVED_ORIGIN,
+      };
+      const body = {
+        ...validBody(category.id),
+        basePrice: '0',
+        availability: 'SOLD_OUT',
+      };
+      for (const status of [null, 'DRAFT']) {
+        const rejected = await postCreateProduct({
+          ...staff,
+          body: { ...body, status },
+        }).expect(400);
+        expect(rejected.body).toMatchObject({
+          error: {
+            code: 'VALIDATION_ERROR',
+            details: { fields: [{ field: 'status', code: 'INVALID_VALUE' }] },
+          },
+        });
+      }
+      const created = await postCreateProduct({
+        ...staff,
+        body: { ...body, status: undefined },
+      }).expect(201);
+      expect(created.body).toMatchObject({
+        data: {
+          status: 'INACTIVE',
+          availability: 'SOLD_OUT',
+          basePrice: '0.00',
+        },
+      });
+      const rows = await prisma.product.findMany({
+        where: { restaurantId: restaurant.id },
+      });
+      expect(rows).toMatchObject([
+        { status: 'INACTIVE', availability: 'SOLD_OUT' },
+      ]);
+      const activated = await patchUpdateProduct({
+        ...staff,
+        productId: rows[0].id,
+        body: { status: 'ACTIVE', availability: 'AVAILABLE' },
+      }).expect(200);
+      expect(activated.body).toMatchObject({
+        data: { status: 'ACTIVE', availability: 'SOLD_OUT', basePrice: '0.00' },
+      });
+    });
+
+    it('rejects a non-finite stored base even though PostgreSQL NaN passes a nonnegative check', async () => {
+      const { productId, patch } = await setupProduct();
+      await prisma.$executeRaw`UPDATE products SET base_price = 'NaN'::numeric WHERE id = ${productId}::uuid`;
+      const rejected = await patch({ status: 'ACTIVE' }).expect(409);
+      expect(rejected.body).toEqual(notReady('PRODUCT_PRICE_INVALID'));
+      await patch({ status: 'ACTIVE', basePrice: '0' }).expect(200);
+    });
+
+    it('rejects explicit ACTIVE creation without an active default locale and commits nothing', async () => {
+      const { restaurant, category, cookiePair } =
+        await setupAuthorizedContext();
+      await prisma.restaurantLocale.deleteMany({
+        where: { restaurantId: restaurant.id },
+      });
+      const response = await postCreateProduct({
+        restaurantId: restaurant.id,
+        cookiePair,
+        origin: APPROVED_ORIGIN,
+        body: validBody(category.id),
+      }).expect(409);
+      expect(response.body).toEqual(notReady('DEFAULT_LOCALE_INACTIVE'));
+      expect(await countProducts(restaurant.id)).toBe(0);
+    });
+
+    it('keeps legacy ACTIVE edits, no-op and deactivation available; a missing translation requires explicit repair', async () => {
+      const { staff, productId, patch } = await setupProduct('ACTIVE');
+      // Another language is neither an activation name nor a write target for PATCH.
+      await prisma.productTranslation.updateMany({
+        where: { productId },
+        data: { locale: 'en' },
+      });
+      const unchanged = await patch({}).expect(200);
+      expect(unchanged.body).toMatchObject({
+        data: {
+          status: 'ACTIVE',
+          translation: { locale: 'ar', name: '', description: null },
+        },
+      });
+      await patch({ status: 'ACTIVE', featured: true }).expect(200);
+      await patch({ status: 'INACTIVE' }).expect(200);
+      const refused = await patch({
+        status: 'ACTIVE',
+        name: 'Attempted repair',
+        featured: false,
+      }).expect(409);
+      expect(refused.body).toEqual(notReady('PRODUCT_NAME_REQUIRED'));
+      const stored = await prisma.product.findUniqueOrThrow({
+        where: { id: productId },
+        include: { translations: true },
+      });
+      expect(stored).toMatchObject({
+        status: 'INACTIVE',
+        featured: true,
+        translations: [
+          { locale: 'en', name: validBody(stored.categoryId).name },
+        ],
+      });
+
+      await request(app.getHttpServer())
+        .put(
+          `/api/v1/restaurants/${staff.restaurantId}/products/${productId}/translations/ar`,
+        )
+        .set('Cookie', staff.cookiePair)
+        .set('Origin', staff.origin)
+        .send({ name: 'منتج' })
+        .expect(200);
+      await patch({ status: 'ACTIVE' }).expect(200);
+    });
+
+    it('rolls back the whole mixed PATCH; checks the resulting name and Category even under hidden parents', async () => {
+      const { staff, productId, menu, patch } = await setupProduct();
+      const { restaurantId } = staff;
+      const target = await createCategoryFixture(restaurantId, menu.id);
+      await prisma.category.update({
+        where: { id: target.id },
+        data: { status: 'INACTIVE' },
+      });
+      await prisma.menu.update({
+        where: { id: menu.id },
+        data: { status: 'INACTIVE', isPrimary: false },
+      });
+      await prisma.restaurantLocale.updateMany({
+        where: { restaurantId },
+        data: { isActive: false },
+      });
+      await prisma.productTranslation.updateMany({
+        where: { productId },
+        data: { name: '   ' },
+      });
+      const read = () =>
+        prisma.product.findUniqueOrThrow({
+          where: { id: productId },
+          include: { translations: true },
+        });
+      const before = await read();
+      const edits = {
+        status: 'ACTIVE',
+        categoryId: target.id,
+        name: '  Repaired  ',
+        description: null,
+        basePrice: '10.50',
+        featured: true,
+        discount: { enabled: true, type: 'FIXED_AMOUNT', value: '1' },
+      };
+      const rejected = await patch(edits).expect(409);
+      expect(rejected.body).toEqual(notReady('DEFAULT_LOCALE_INACTIVE'));
+      expect(await read()).toEqual(before);
+      await prisma.restaurantLocale.updateMany({
+        where: { restaurantId },
+        data: { isActive: true },
+      });
+      const repaired = await patch(edits).expect(200);
+      expect(repaired.body).toMatchObject({
+        data: {
+          status: 'ACTIVE',
+          categoryId: target.id,
+          availability: 'SOLD_OUT',
+          basePrice: '10.50',
+          featured: true,
+          translation: { name: 'Repaired', description: null },
+          discount: { value: '1.00' },
+        },
+      });
+    });
+
+    it('rejects broken stored Menu ancestry without exposing foreign IDs, but allows a scoped move and activation', async () => {
+      const { staff, category, patch } = await setupProduct();
+      const foreignMenu = await createMenuFixture(
+        (await createRestaurant()).id,
+      );
+      await prisma.category.update({
+        where: { id: category.id },
+        data: { menuId: foreignMenu.id },
+      });
+      const refused = await patch({ status: 'ACTIVE' }).expect(409);
+      expect(refused.body).toEqual(notReady('PRODUCT_CATEGORY_INVALID'));
+      const replacement = await createCategoryFixture(
+        staff.restaurantId,
+        category.menuId,
+      );
+      await patch({ status: 'ACTIVE', categoryId: replacement.id }).expect(200);
+    });
+
+    it('requires CSRF, menu.manage and all Branches before activation', async () => {
+      const { staff, productId } = await setupProduct();
+      const { restaurantId } = staff;
+      const body = { status: 'ACTIVE' };
+      const csrf = await patchUpdateProduct({
+        ...staff,
+        productId,
+        body,
+        origin: 'https://foreign.example',
+      }).expect(403);
+      expect(csrf.body).toEqual(CSRF_VALIDATION_FAILED_BODY);
+      for (const role of ['CASHIER', 'MANAGER'] as const) {
+        const user = await createTestUser();
+        await createMembership({
+          restaurantId,
+          userId: user.id,
+          role,
+          allBranches: role !== 'MANAGER',
+        });
+        const denied = await patchUpdateProduct({
+          ...staff,
+          productId,
+          body,
+          cookiePair: await loginAndGetCookie(user.email),
+        }).expect(403);
+        expect(denied.body).toEqual(PERMISSION_DENIED_BODY);
+      }
+      expect(
+        await prisma.product.findUniqueOrThrow({ where: { id: productId } }),
+      ).toMatchObject({ status: 'INACTIVE' });
     });
   });
 

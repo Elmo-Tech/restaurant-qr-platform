@@ -7,12 +7,17 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   Min,
   ValidateIf,
 } from 'class-validator';
 import { IsMoneyDecimalString } from '../money-decimal';
-import { ProductDiscountDto, ProductDiscountProperty } from './product-discount.dto';
 import {
+  ProductDiscountDto,
+  ProductDiscountProperty,
+} from './product-discount.dto';
+import {
+  MAX_PRODUCT_DISPLAY_ORDER,
   PRODUCT_STATUSES,
   type ProductStatusInput,
 } from './create-product.dto';
@@ -49,9 +54,8 @@ function trimToNull(value: unknown): unknown {
  * explicit `null` must still fail validation as invalid (`400
  * VALIDATION_ERROR`) -- `@IsOptional()` would incorrectly treat both
  * `undefined` and `null` as "skip validation", which is exactly the
- * `description` behavior (explicit `null` legitimately clears the field)
- * but is the wrong behavior for every other field here, none of which has
- * a "clear" concept.
+ * intended behavior only for `description` and `discount` (explicit `null`
+ * clears the field).
  *
  * `categoryId`, when supplied, is client-selected resource identity, NOT
  * tenant authority -- the service resolves it with both `id = categoryId`
@@ -73,6 +77,7 @@ export class UpdateProductDto {
   @IsString()
   description?: string | null;
 
+  /** Omission leaves status unchanged; INACTIVE → ACTIVE requires readiness. */
   @ValidateIf((o: UpdateProductDto) => o.status !== undefined)
   @IsIn(PRODUCT_STATUSES, {
     message: `status must be one of: ${PRODUCT_STATUSES.join(', ')}`,
@@ -86,6 +91,7 @@ export class UpdateProductDto {
   @ValidateIf((o: UpdateProductDto) => o.displayOrder !== undefined)
   @IsInt({ message: 'displayOrder must be an integer' })
   @Min(0, { message: 'displayOrder must not be negative' })
+  @Max(MAX_PRODUCT_DISPLAY_ORDER)
   displayOrder?: number;
 
   @ValidateIf((o: UpdateProductDto) => o.allowCustomerNotes !== undefined)

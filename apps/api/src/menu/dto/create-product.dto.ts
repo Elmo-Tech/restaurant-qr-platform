@@ -7,10 +7,15 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { IsMoneyDecimalString } from '../money-decimal';
-import { ProductDiscountDto, ProductDiscountProperty } from './product-discount.dto';
+import {
+  ProductDiscountDto,
+  ProductDiscountProperty,
+} from './product-discount.dto';
 
 /** Trims a string value; leaves non-string values untouched for @IsString() to reject. */
 function trim(value: unknown): unknown {
@@ -34,11 +39,13 @@ export type ProductStatusInput = (typeof PRODUCT_STATUSES)[number];
 export const PRODUCT_AVAILABILITIES = ['AVAILABLE', 'SOLD_OUT'] as const;
 export type ProductAvailabilityInput = (typeof PRODUCT_AVAILABILITIES)[number];
 
+export const MAX_PRODUCT_DISPLAY_ORDER = 2_147_483_647; // PostgreSQL integer
+
 /**
- * Day 1 Menu Vertical Slice, Batch D: client-writable fields for Product
+ * Client-writable fields for Product
  * creation are exactly `categoryId`, `name`, `description`, `status`,
  * `availability`, `basePrice`, `displayOrder`, `allowCustomerNotes`,
- * `featured`. Unknown fields (including `id`, `publicId`, `restaurantId`,
+ * `featured`, `discount`. Unknown fields (including `id`, `publicId`, `restaurantId`,
  * `locale`, `primaryImageAssetPath`, `createdAt`, `updatedAt`) are silently
  * stripped by the existing global `ValidationPipe({ whitelist: true })`
  * (main.ts) -- this DTO does not change that app-wide policy.
@@ -65,10 +72,12 @@ export class CreateProductDto {
   @IsString()
   description?: string | null;
 
+  /** Omission defaults to INACTIVE in the service; null is not omission. */
+  @ValidateIf((o: CreateProductDto) => o.status !== undefined)
   @IsIn(PRODUCT_STATUSES, {
     message: `status must be one of: ${PRODUCT_STATUSES.join(', ')}`,
   })
-  status!: ProductStatusInput;
+  status?: ProductStatusInput;
 
   @IsIn(PRODUCT_AVAILABILITIES, {
     message: `availability must be one of: ${PRODUCT_AVAILABILITIES.join(', ')}`,
@@ -80,6 +89,7 @@ export class CreateProductDto {
 
   @IsInt({ message: 'displayOrder must be an integer' })
   @Min(0, { message: 'displayOrder must not be negative' })
+  @Max(MAX_PRODUCT_DISPLAY_ORDER)
   displayOrder!: number;
 
   @IsBoolean()

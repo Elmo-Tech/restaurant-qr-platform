@@ -239,6 +239,8 @@ jobs:
         run: >-
           npm exec --workspace=apps/api -- jest --runInBand --runTestsByPath
           src/menu/products.service.spec.ts
+          src/menu/product-readiness.spec.ts
+          src/menu/reorder.spec.ts
           src/menu/products.controller.spec.ts
           src/menu/dto/create-product.dto.spec.ts
           src/menu/dto/update-product.dto.spec.ts
